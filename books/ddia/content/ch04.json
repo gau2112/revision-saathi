@@ -1,0 +1,953 @@
+{
+ "id": "ch04",
+ "title": "Encoding and Evolution",
+ "pages": [
+  129,
+  162
+ ],
+ "minutes": 40,
+ "big_idea": "Old and new code and data always overlap, so every format that crosses a process boundary needs backward and forward compatibility. Schema-driven binary formats (Protocol Buffers, Thrift, Avro) make those rules explicit and compact, and each data-flow mode (database, service call, message) inherits the rules.",
+ "why_it_matters": "In design interviews, API versioning, queue event schemas and zero-downtime upgrades all reduce to this. Silent data loss and breaking clients on rollout are common production failures.",
+ "eli5": "Think of a post office that keeps changing its forms. Letters written on last year's form are still in the pigeonholes, and some clerks still use the old form while others use the new one. If every new form only adds optional boxes, old clerks can ignore the extra boxes, and new clerks can fill blank ones with a standard answer. Numbered boxes (tags) or a printed form catalogue (schema registry) keep everyone reading the same meaning.",
+ "walkthrough": [
+  {
+   "concept": "Why old and new must coexist",
+   "section": "Introduction",
+   "page": 130,
+   "explain": "Systems change, and changing a feature usually changes the stored data shape too. But code never changes everywhere at once. Servers are upgraded a few at a time (a rolling upgrade) so there is no downtime, and phone apps update whenever the user gets around to it. So for a while old and new code, and old and new data formats, live side by side. Two properties keep that safe. Backward compatibility: new code can read data written by old code. Forward compatibility: old code can read data written by new code. Backward is easy, since you know the past formats. Forward is harder, because old code must ignore things it has never heard of.",
+   "example": "During a rolling upgrade of a registration service, half the nodes write a new 'preferred language' field while the other half still run old code and must read those records.",
+   "diagram": "time ->  node A (v1)   node B (v2)\n  v1 writes -> v2 reads   BACKWARD\n  v2 writes -> v1 reads   FORWARD",
+   "pitfall": "Thinking compatibility only means 'new reads old'; the forward direction is what bites during rollouts.",
+   "remember": "Backward: new code reads old data. Forward: old code reads new data. Rollouts need both."
+  },
+  {
+   "concept": "Encoding and decoding",
+   "section": "Formats for Encoding Data",
+   "page": 131,
+   "explain": "In memory, data lives in objects, lists and hash tables full of pointers, tuned for the CPU. A pointer means nothing to another process, so to save to disk or send over a network you must translate into a self-contained byte sequence. That translation is encoding (also called serialization or marshalling); the reverse is decoding. This has nothing to do with encryption. The book avoids the word serialization because transactions (Chapter 7) use it for something unrelated. Every format in the chapter is a different answer to the same question: which bytes, and how do two programs of different ages agree on their meaning?",
+   "example": "A Python dict holding a learner's record is turned into bytes before being put on a queue, and turned back into a dict by the consumer.",
+   "pitfall": "Confusing encoding with encryption, or transaction serialization with data serialization.",
+   "remember": "Encoding turns pointer-rich memory structures into portable bytes; decoding reverses it."
+  },
+  {
+   "concept": "Language-specific formats",
+   "section": "Formats for Encoding Data",
+   "page": 131,
+   "explain": "Most languages ship a built-in way to dump objects to bytes: Java Serializable, Ruby Marshal, Python pickle. They are convenient but have deep problems. They lock your data to one language and block integration with other organisations. Decoding must instantiate arbitrary classes, so an attacker who controls the bytes may run code on your machine. Versioning and efficiency are afterthoughts, and Java's built-in format is notorious for slowness and bloat. The advice: use them only for short-lived, internal purposes, never for data that is stored long term or crosses a trust or language boundary.",
+   "example": "Reading a pickle file uploaded by a partner portal could execute attacker code; a JSON or Avro file cannot.",
+   "pitfall": "Assuming convenience is free: decoding untrusted bytes with these libraries is a security hole.",
+   "remember": "Built-in serialization is fine only for transient, trusted, same-language data."
+  },
+  {
+   "concept": "JSON, XML, CSV and their binary variants",
+   "section": "JSON, XML and binary variants",
+   "page": 132,
+   "explain": "Text formats are language-independent and human-readable, and they are the default for data exchange between organisations, where getting everyone to agree matters more than efficiency. Their flaws are subtle. Numbers are ambiguous: XML and CSV cannot tell a number from digit-strings, and JSON has no integer type or precision, so integers above 2^53 lose accuracy in JavaScript (the book notes tweet IDs are sent both as number and string). None supports raw binary, so people use Base64. Schemas are optional and complex, and CSV has none. Binary JSON variants like MessagePack still carry every field name, so the 81-byte JSON record shrinks only to 66 bytes.",
+   "example": "A 64-bit transaction ID in a JSON response may be silently rounded by a browser; sending it as a string avoids that.",
+   "pitfall": "Believing a 'binary JSON' is dramatically smaller; without a schema it still repeats every field name.",
+   "remember": "Text formats suit exchange between organisations; binary JSON barely saves space without a schema."
+  },
+  {
+   "concept": "Thrift and Protocol Buffers: field tags",
+   "section": "Thrift and Protocol Buffers",
+   "page": 135,
+   "explain": "Both require a schema written in an interface definition language, where every field gets a number, its tag. A code generator then produces classes for your language. In the encoded bytes there are no field names: each field is just its tag, a type indicator and (if needed) a length, then the value. Unset fields are simply left out. That is why the same record shrinks to 59 bytes in Thrift BinaryProtocol, 34 in CompactProtocol and 33 in Protocol Buffers, the compact forms packing type and tag into one byte and using variable-length integers, where 1337 needs two bytes instead of eight. 'required' versus 'optional' is only a runtime check, not part of the bytes.",
+   "example": "The Person schema gives userName tag 1, favoriteNumber tag 2, interests tag 3; the bytes carry 1, 2, 3, never the names.",
+   "diagram": "[tag=1|type|len|'Martin'][tag=2|type|varint]\n[tag=3|type|len|'daydreaming']\n[tag=3|type|len|'hacking']\nno field names, unset fields omitted",
+   "pitfall": "Treating the field name as identity: on the wire only the tag matters, so renaming is free but renumbering is destructive.",
+   "remember": "On the wire a field is its tag number plus type; names never travel."
+  },
+  {
+   "concept": "Schema evolution with tags",
+   "section": "Thrift and Protocol Buffers",
+   "page": 138,
+   "explain": "Because each field is identified by tag, evolution rules are clear. You may rename a field but never change its tag. You may add a field with a fresh tag: old code sees an unknown tag and skips it, using the type annotation to know how many bytes to skip, which gives forward compatibility. New code reading old data is fine as long as the added field is optional or has a default, never required, which gives backward compatibility. Removing a field is the mirror image: only optional ones, and never reuse the tag, since old data may still contain it. Changing type is risky: widening a 32-bit to 64-bit works for new readers, but old readers truncate big values.",
+   "example": "Adding tag 4 'preferred_language' as optional lets old and new servers keep exchanging records during a rollout.",
+   "pitfall": "Reusing the tag of a deleted field for something new; old stored data would be misread.",
+   "remember": "Add with a new tag and optional; remove only optional; never reuse or change a tag."
+  },
+  {
+   "concept": "Avro: writer's and reader's schema",
+   "section": "Avro",
+   "page": 141,
+   "explain": "Avro's schema has no tag numbers, and the encoded bytes have no field markers or types at all: just values concatenated in schema order, giving the smallest encoding at 32 bytes. To decode you must know exactly the schema used to write. The trick is that the reader's schema need not be identical to the writer's, only compatible. The library compares both side by side and resolves by field name: order can differ, writer-only fields are ignored, reader-only fields are filled from the default in the reader's schema. So you may only add or remove fields that have a default. Null is not implicitly allowed: use a union with null. Renaming works through aliases, but is backward-only.",
+   "example": "A new reader schema adds 'country' with default 'IN'; old records read fine and show 'IN'.",
+   "diagram": "writer: {userName, favoriteNumber, interests}\nreader: {userName, interests, country=\"IN\"}\n  same name   -> matched, order irrelevant\n  writer-only -> ignored\n  reader-only -> default filled",
+   "pitfall": "Assuming Avro data is self-describing; without the writer's schema the bytes are meaningless.",
+   "remember": "Avro resolves writer and reader schemas by name; defaults make adds and removals safe."
+  },
+  {
+   "concept": "Getting the writer's schema; Avro vs tags",
+   "section": "Avro",
+   "page": 143,
+   "explain": "If every record carried its schema, savings would vanish, so the schema travels differently by context. In a big file, put it once at the start (Avro object container file). In a database holding records written over years, prefix each record with a version number and keep a table of schema versions; the version can be a counter or a schema hash. On a network connection, negotiate the version at setup. A schema registry also documents history and lets you check compatibility before deployment. Because Avro has no tags, it suits dynamically generated schemas: dumping a relational table just maps columns to fields by name, whereas tag-based formats would need someone to assign tags and never reuse old ones.",
+   "example": "A nightly export of a reporting table generates a fresh Avro schema each run; added columns just appear as new fields.",
+   "pitfall": "Embedding the full schema in every message, which defeats the compactness.",
+   "remember": "Ship the schema once per file, a version number per record, or per connection."
+  },
+  {
+   "concept": "Data flow through databases",
+   "section": "Data flow through databases",
+   "page": 147,
+   "explain": "Compatibility is a relationship between whoever encodes and whoever decodes. With a database, the writer may be an older or newer version of your own app, so you need backward compatibility (your future self reads old rows) and forward compatibility (a not-yet-upgraded node reads a row a new node wrote). A snag: an old node reads a new record into model objects, edits one field and writes back, losing the unknown field it never modelled. Formats preserve unknowns; your application layer must too. Also, data outlives code: a server fleet is replaced in minutes but five-year-old rows remain in the old encoding, and rewriting a huge dataset is costly, so databases add columns with null defaults lazily. Archival snapshots are rewritten in the latest schema.",
+   "example": "A new release adds a photo field; an old pod edits the user's points and, via its model class, silently deletes the photo.",
+   "diagram": "new v2 writes {a,b,photo}\nold v1 reads -> model(a,b)  <- photo dropped\nold v1 writes {a,b'}  photo LOST",
+   "pitfall": "Believing a schema change only affects new rows; old rows live on in the old shape.",
+   "remember": "Data outlives code; old nodes must not drop fields they do not understand."
+  },
+  {
+   "concept": "Services: REST, SOAP and RPC",
+   "section": "Data flow through services: REST and RPC",
+   "page": 151,
+   "explain": "Services expose an API over the network, and servers can themselves be clients, which is how microservices decompose a system. The goal is independent deployment, so old and new clients and servers coexist. REST is a design philosophy built on HTTP: URLs for resources, simple formats, HTTP caching and content negotiation. SOAP is an XML protocol with WSDL and heavy tooling, now declining outside large enterprises. RPC tries to make a remote call look like a local function, which is flawed: it can time out with unknown outcome, retries may duplicate actions unless made idempotent, latency varies wildly, and types differ across languages. Modern frameworks such as gRPC admit this with futures and streams. RPC fits internal traffic; REST dominates public APIs. For evolution, assume servers upgrade first: backward compatibility on requests, forward compatibility on responses.",
+   "example": "A citizen-facing app calls a public JSON API; adding an optional query parameter and a new response field does not break existing clients.",
+   "pitfall": "Treating a remote call as if it were a local function: timeouts leave you not knowing whether it happened.",
+   "remember": "RPC is not a local call; plan for timeouts, retries and idempotency."
+  },
+  {
+   "concept": "Message passing and actors",
+   "section": "Message passing data flow",
+   "page": 154,
+   "explain": "Message brokers sit between RPC and databases: delivery is quick like RPC, but the message goes through an intermediary that stores it, like a database. The broker buffers when the receiver is down or overloaded, redelivers after a crash, hides the receiver's address, can fan out to many consumers, and decouples sender from receiver. The flow is normally one-way and the sender does not wait. Brokers do not impose an encoding, so a compatible format lets producers and consumers be upgraded independently in any order; a consumer that republishes must preserve unknown fields. Distributed actor frameworks fuse an actor model with a broker. Rolling upgrades still need compatible encodings: Akka's default serialization has none, and Orleans' default requires a whole new cluster.",
+   "example": "A partner progress event goes onto a queue; the reporting consumer, running an older version, must tolerate new fields from the producer.",
+   "pitfall": "Assuming a queue removes the compatibility problem; producer and consumer versions still differ.",
+   "remember": "Brokers decouple timing and addressing, not data format compatibility."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Text formats vs schema-driven binary formats",
+   "page": 146,
+   "options": [
+    {
+     "name": "JSON / XML / CSV",
+     "good": "Human-readable, universal tooling, easy to agree on between organisations",
+     "bad": "Ambiguous numbers, no native binary, verbose, schema optional",
+     "use_when": "Exchanging data across organisations or for debugging and public APIs"
+    },
+    {
+     "name": "Thrift / Protocol Buffers / Avro",
+     "good": "Compact, fast, clear compatibility rules, schema doubles as documentation, code generation",
+     "bad": "Not human-readable, needs schema and tooling",
+     "use_when": "Internal high-volume data and services you control"
+    }
+   ]
+  },
+  {
+   "topic": "Protocol Buffers/Thrift vs Avro",
+   "page": 144,
+   "options": [
+    {
+     "name": "Tag-numbered (Protocol Buffers, Thrift)",
+     "good": "Fields can be added and removed with simple rules; field names can change freely",
+     "bad": "Tags must be assigned and never reused; awkward for generated schemas",
+     "use_when": "Hand-designed APIs with generated code in typed languages"
+    },
+    {
+     "name": "Avro (name-matched, writer plus reader schema)",
+     "good": "Smallest bytes, no tags, easy to generate from database tables",
+     "bad": "Needs the exact writer's schema to decode; schema must be stored or shipped",
+     "use_when": "Big data files, database dumps, pipelines with changing schemas"
+    }
+   ]
+  },
+  {
+   "topic": "RPC vs REST vs message broker",
+   "page": 153,
+   "options": [
+    {
+     "name": "RPC (e.g. gRPC)",
+     "good": "Fast binary encoding, generated clients",
+     "bad": "Hides network failure modes; harder to debug",
+     "use_when": "Service-to-service calls inside one organisation"
+    },
+    {
+     "name": "REST over HTTP/JSON",
+     "good": "Easy to test with curl, huge ecosystem, fits public APIs",
+     "bad": "Larger payloads, no enforced schema",
+     "use_when": "Public or cross-organisation APIs"
+    },
+    {
+     "name": "Message broker",
+     "good": "Buffers, redelivers, decouples sender and receiver, fan-out",
+     "bad": "Usually one-way; delivery semantics vary",
+     "use_when": "Events and work that need not be answered immediately"
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Encoding",
+   "meaning": "Turning in-memory data into a byte sequence for storage or transmission; also serialization or marshalling.",
+   "page": 131
+  },
+  {
+   "term": "Decoding",
+   "meaning": "Turning bytes back into in-memory data structures; parsing or deserialization.",
+   "page": 131
+  },
+  {
+   "term": "Backward compatibility",
+   "meaning": "Newer code can read data written by older code.",
+   "page": 130
+  },
+  {
+   "term": "Forward compatibility",
+   "meaning": "Older code can read data written by newer code, by ignoring what it does not know.",
+   "page": 130
+  },
+  {
+   "term": "Rolling upgrade",
+   "meaning": "Deploying a new version to a few nodes at a time, checking health, until all are upgraded.",
+   "page": 130
+  },
+  {
+   "term": "Field tag",
+   "meaning": "Number in a Thrift or Protocol Buffers schema that identifies a field in the encoded bytes.",
+   "page": 137
+  },
+  {
+   "term": "Varint",
+   "meaning": "Variable-length integer: small numbers take fewer bytes, top bit of each byte says if more follow.",
+   "page": 137
+  },
+  {
+   "term": "Interface definition language (IDL)",
+   "meaning": "Notation for writing a schema, from which code generators produce classes.",
+   "page": 135
+  },
+  {
+   "term": "Writer's schema",
+   "meaning": "The schema version the encoding application used when it wrote the data.",
+   "page": 141
+  },
+  {
+   "term": "Reader's schema",
+   "meaning": "The schema the decoding application expects; resolved against the writer's schema.",
+   "page": 142
+  },
+  {
+   "term": "Schema resolution",
+   "meaning": "Avro's matching of writer and reader schemas by field name, ignoring extras and filling defaults.",
+   "page": 142
+  },
+  {
+   "term": "Union type",
+   "meaning": "Avro type allowing one of several branches; the way to make a field nullable.",
+   "page": 143
+  },
+  {
+   "term": "Object container file",
+   "meaning": "Avro file format storing the writer's schema once, then many records.",
+   "page": 143
+  },
+  {
+   "term": "Schema registry",
+   "meaning": "A store of every schema version, used to decode old data and check compatibility.",
+   "page": 144
+  },
+  {
+   "term": "Code generation",
+   "meaning": "Producing classes from a schema, useful in statically typed languages.",
+   "page": 145
+  },
+  {
+   "term": "Data outlives code",
+   "meaning": "Old data stays in the old format long after the code that wrote it is replaced.",
+   "page": 148
+  },
+  {
+   "term": "REST",
+   "meaning": "Design philosophy built on HTTP: URLs for resources, simple formats, HTTP features for caching and auth.",
+   "page": 151
+  },
+  {
+   "term": "SOAP",
+   "meaning": "XML-based protocol for network API calls, described by WSDL, with a large family of extra standards.",
+   "page": 151
+  },
+  {
+   "term": "RPC",
+   "meaning": "Remote procedure call: making a network request look like a local function call.",
+   "page": 152
+  },
+  {
+   "term": "Idempotence",
+   "meaning": "Property that performing an action twice has the same effect as once; makes retries safe.",
+   "page": 152
+  },
+  {
+   "term": "Message broker",
+   "meaning": "Intermediary that stores messages between sender and receiver; also message queue.",
+   "page": 154
+  },
+  {
+   "term": "Actor model",
+   "meaning": "Concurrency model where independent actors communicate by asynchronous messages, one at a time.",
+   "page": 156
+  },
+  {
+   "term": "Location transparency",
+   "meaning": "Making a remote call look the same as a local one.",
+   "page": 152
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "Define backward compatibility.",
+   "back": "Newer code can read data that was written by older code.",
+   "page": 130,
+   "tag": "compat"
+  },
+  {
+   "type": "basic",
+   "front": "Define forward compatibility.",
+   "back": "Older code can read data written by newer code, usually by ignoring fields it does not recognise.",
+   "page": 130,
+   "tag": "compat"
+  },
+  {
+   "type": "basic",
+   "front": "Why is forward compatibility usually harder than backward?",
+   "back": "Backward means handling formats you already know. Forward means code written earlier must cope with changes it could not foresee, by skipping unknown additions.",
+   "page": 130,
+   "tag": "compat"
+  },
+  {
+   "type": "basic",
+   "front": "Why do old and new code coexist in a system?",
+   "back": "Rolling upgrades deploy gradually, and client apps update when users choose, so versions overlap in time.",
+   "page": 130,
+   "tag": "compat"
+  },
+  {
+   "type": "basic",
+   "front": "Why are pickle-style built-in serializers risky for untrusted input?",
+   "back": "Decoding may instantiate arbitrary classes, so an attacker supplying bytes can potentially run arbitrary code.",
+   "page": 131,
+   "tag": "formats"
+  },
+  {
+   "type": "basic",
+   "front": "Name two drawbacks of language-specific encodings besides security.",
+   "back": "They tie data to one language, and versioning and efficiency are neglected, so compatibility and size suffer.",
+   "page": 132,
+   "tag": "formats"
+  },
+  {
+   "type": "basic",
+   "front": "Why does JSON struggle with 64-bit IDs?",
+   "back": "JSON does not separate integers from floats or fix precision; integers above 2^53 lose accuracy when parsed as doubles, as in JavaScript.",
+   "page": 132,
+   "tag": "json"
+  },
+  {
+   "type": "basic",
+   "front": "How do JSON and XML carry binary data?",
+   "back": "As Base64 text, which works but is hacky; the schema must say the value is Base64.",
+   "page": 132,
+   "tag": "json"
+  },
+  {
+   "type": "basic",
+   "front": "Why does MessagePack barely shrink JSON?",
+   "back": "It has no schema, so every field name is still stored in the bytes; 81 bytes of JSON become 66.",
+   "page": 134,
+   "tag": "json"
+  },
+  {
+   "type": "basic",
+   "front": "Why is JSON still fine for data exchange between organisations?",
+   "back": "Agreement is the hard part, so a universally supported format outweighs elegance or efficiency.",
+   "page": 133,
+   "tag": "json"
+  },
+  {
+   "type": "basic",
+   "front": "What replaces field names in Thrift and Protocol Buffers encodings?",
+   "back": "Field tags: numbers from the schema that identify each field in the encoded bytes.",
+   "page": 137,
+   "tag": "tags"
+  },
+  {
+   "type": "basic",
+   "front": "Why can you rename a field in Protocol Buffers but not renumber it?",
+   "back": "Encoded data never contains names, only tag numbers, so a renamed field is invisible but a new tag invalidates existing data.",
+   "page": 138,
+   "tag": "tags"
+  },
+  {
+   "type": "basic",
+   "front": "How does old Protocol Buffers code handle an unknown tag?",
+   "back": "It skips it, using the datatype annotation to know how many bytes to skip. This gives forward compatibility.",
+   "page": 139,
+   "tag": "tags"
+  },
+  {
+   "type": "basic",
+   "front": "Why must a field added after launch not be required?",
+   "back": "New code reading old records would fail the required check because old writers never set the field.",
+   "page": 139,
+   "tag": "tags"
+  },
+  {
+   "type": "basic",
+   "front": "Why must you never reuse a deleted field's tag?",
+   "back": "Old data may still contain that tag, and new code would misinterpret it as the new field.",
+   "page": 139,
+   "tag": "tags"
+  },
+  {
+   "type": "basic",
+   "front": "What risk comes from widening a 32-bit integer field to 64-bit?",
+   "back": "New code reads old data fine, but old code reading big new values truncates them into its 32-bit variable.",
+   "page": 139,
+   "tag": "tags"
+  },
+  {
+   "type": "basic",
+   "front": "Protocol Buffers has no list type. How are multiple values encoded?",
+   "back": "With a repeated marker: the same field tag simply appears several times in the record.",
+   "page": 139,
+   "tag": "tags"
+  },
+  {
+   "type": "basic",
+   "front": "How do Protocol Buffers' repeated fields help evolution?",
+   "back": "An optional field can become repeated: new code reading old data sees zero or one element; old code sees only the last.",
+   "page": 139,
+   "tag": "tags"
+  },
+  {
+   "type": "basic",
+   "front": "In Avro, what is the writer's schema versus the reader's schema?",
+   "back": "Writer's: the schema used to encode the data. Reader's: the schema the decoding application expects. They need only be compatible.",
+   "page": 142,
+   "tag": "avro"
+  },
+  {
+   "type": "basic",
+   "front": "Avro vs Protocol Buffers: how do they match fields on decode?",
+   "back": "Avro matches by field name between writer and reader schemas; Protocol Buffers and Thrift match by tag number.",
+   "page": 142,
+   "tag": "avro"
+  },
+  {
+   "type": "basic",
+   "front": "Why is Avro's encoding the smallest in the chapter?",
+   "back": "It stores only values in schema order, with no field names, tags or type markers; the schema supplies the meaning.",
+   "page": 141,
+   "tag": "avro"
+  },
+  {
+   "type": "basic",
+   "front": "Why does Avro require a union for nullable fields?",
+   "back": "Null is not a default for every type; a union with null makes nullability explicit, which prevents bugs.",
+   "page": 143,
+   "tag": "avro"
+  },
+  {
+   "type": "basic",
+   "front": "Why is Avro friendlier than Protocol Buffers to generated schemas?",
+   "back": "It has no tag numbers to assign by hand and never reuse; columns map straight to named fields.",
+   "page": 144,
+   "tag": "avro"
+  },
+  {
+   "type": "basic",
+   "front": "Why is a record's version number prefix useful in a database?",
+   "back": "The reader can look up the writer's schema for that version in a schema table and decode records written over many years.",
+   "page": 144,
+   "tag": "avro"
+  },
+  {
+   "type": "basic",
+   "front": "Why does 'data outlives code' matter?",
+   "back": "Servers are replaced within minutes, but old rows stay in their original encoding, so new code must read every historical format.",
+   "page": 148,
+   "tag": "db"
+  },
+  {
+   "type": "basic",
+   "front": "What goes wrong when old code updates a record written by newer code?",
+   "back": "If it decodes into model objects and re-encodes, fields it does not model are lost on write-back.",
+   "page": 147,
+   "tag": "db"
+  },
+  {
+   "type": "basic",
+   "front": "Why does RPC's location transparency fail?",
+   "back": "A remote call can time out with unknown outcome, may need retries, has variable latency, and needs type translation, unlike a local call.",
+   "page": 152,
+   "tag": "rpc"
+  },
+  {
+   "type": "basic",
+   "front": "Why must retried network requests be idempotent?",
+   "back": "The first request may have succeeded with only the response lost; a retry without deduplication performs the action twice.",
+   "page": 152,
+   "tag": "rpc"
+  },
+  {
+   "type": "basic",
+   "front": "RPC vs REST: which dominates public APIs, and why?",
+   "back": "REST: easy to debug with curl, supported everywhere, vast tooling. RPC frameworks mostly serve internal service-to-service calls.",
+   "page": 153,
+   "tag": "rpc"
+  },
+  {
+   "type": "basic",
+   "front": "For RPC upgrades, which compatibility directions are needed?",
+   "back": "Assuming servers upgrade first, backward compatibility on requests and forward compatibility on responses.",
+   "page": 154,
+   "tag": "rpc"
+  },
+  {
+   "type": "basic",
+   "front": "Name three benefits of a message broker over direct RPC.",
+   "back": "Buffering when the receiver is down, redelivery after crashes, and decoupling sender from receiver's address; also fan-out.",
+   "page": 155,
+   "tag": "messaging"
+  },
+  {
+   "type": "cloze",
+   "text": "The translation from in-memory objects to bytes is called {{c1::encoding}}, and the reverse is {{c2::decoding}}.",
+   "page": 131,
+   "tag": "formats"
+  },
+  {
+   "type": "cloze",
+   "text": "{{c1::Backward}} compatibility means new code reads data from old code.",
+   "page": 130,
+   "tag": "compat"
+  },
+  {
+   "type": "cloze",
+   "text": "{{c1::Forward}} compatibility means old code reads data written by new code.",
+   "page": 130,
+   "tag": "compat"
+  },
+  {
+   "type": "cloze",
+   "text": "In Thrift and Protocol Buffers, the encoded bytes contain {{c1::field tags}} instead of field names.",
+   "page": 137,
+   "tag": "tags"
+  },
+  {
+   "type": "cloze",
+   "text": "Thrift CompactProtocol uses {{c1::variable-length integers}}, so 1337 needs only two bytes.",
+   "page": 137,
+   "tag": "tags"
+  },
+  {
+   "type": "cloze",
+   "text": "Integers larger than 2^{{c1::53}} cannot be exactly represented in a double-precision float.",
+   "page": 132,
+   "tag": "json"
+  },
+  {
+   "type": "cloze",
+   "text": "With Avro, you may only add or remove a field that has a {{c1::default value}}.",
+   "page": 142,
+   "tag": "avro"
+  },
+  {
+   "type": "cloze",
+   "text": "Avro writes the writer's schema once at the start of an {{c1::object container file}}.",
+   "page": 143,
+   "tag": "avro"
+  },
+  {
+   "type": "cloze",
+   "text": "The phrase '{{c1::data outlives code}}' means old data persists in old formats after code is replaced.",
+   "page": 148,
+   "tag": "db"
+  },
+  {
+   "type": "cloze",
+   "text": "Message brokers are also called {{c1::message queues}} or message-oriented middleware.",
+   "page": 154,
+   "tag": "messaging"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "State the two compatibility directions and say which one a rolling upgrade needs.",
+   "hint": "Think about which nodes read which writes.",
+   "answer": "Backward compatibility means new code reads data written by old code; forward compatibility means old code reads data written by new code. A rolling upgrade needs both, because for a while new and old nodes both write and read the same databases, queues and API traffic. If either direction fails, the mixed-version window causes errors or lost data.",
+   "page": 130
+  },
+  {
+   "level": "recall",
+   "q": "List four problems with language-specific serialization formats and when they are still acceptable.",
+   "hint": "Think security, portability, versioning, speed.",
+   "answer": "They bind data to one language, enable remote code execution when decoding untrusted bytes, neglect forward and backward compatibility, and are often slow and bulky. They are acceptable only for transient purposes, such as a short-lived cache or an in-process hand-off between trusted components of the same language.",
+   "page": 131
+  },
+  {
+   "level": "recall",
+   "q": "Why do Protocol Buffers encodings leave out field names, and what does that permit you to change safely?",
+   "hint": "What identifies a field on the wire?",
+   "answer": "The bytes carry only tag numbers and types, so names are only for humans and generated code. You can rename a field freely. You cannot change its tag, and you cannot reuse a removed tag, because stored data still holds the old numbers. Leaving out names is also what makes the encoding compact.",
+   "page": 138
+  },
+  {
+   "level": "apply",
+   "q": "A schema has tags 1 userName, 2 favoriteNumber. A team adds tag 3 'photoURL' as required. What breaks, and what is the fix?",
+   "hint": "Who reads records written before tag 3 existed?",
+   "answer": "New code reading old records finds no photoURL and the required check fails, breaking backward compatibility. Fix: make it optional (or give it a default) and handle absence in code. Old code reading new data is fine because it skips tag 3 using the type annotation, so forward compatibility holds either way.",
+   "page": 139
+  },
+  {
+   "level": "apply",
+   "q": "An Avro writer's schema has {name, points}. The reader's schema has {points, name, country} with no default for country. What happens, and how do you fix it?",
+   "hint": "Which direction is this and what fills the gap?",
+   "answer": "Reading will fail because country has no matching writer field and no default. Field order does not matter since Avro matches by name. Fix: declare a default in the reader schema, for example 'IN', or a union with null defaulting to null. Then old records read cleanly with the default filled in.",
+   "page": 142
+  },
+  {
+   "level": "apply",
+   "q": "A service times out calling a payment API and retries. Name the risk and the protocol-level defence.",
+   "hint": "Was the first call lost or only its reply?",
+   "answer": "The first request may have succeeded and only the response was lost, so a blind retry could charge twice. The defence is idempotence: attach a unique request key so the server recognises and ignores duplicates, returning the first result. A timeout never tells you whether the action happened, which is why this matters.",
+   "page": 152
+  },
+  {
+   "level": "design",
+   "q": "Design the event format for partner progress updates in a national learning portal, with dozens of partners and monthly changes. Choose encoding, versioning and evolution rules.",
+   "hint": "Consider unknown fields, defaults, registry, replays.",
+   "answer": "Use a schema-based format such as Avro or Protocol Buffers in the queue, with a version id in each message and a schema registry that checks compatibility before deployment. Rules: new fields optional with defaults, never reuse tags or remove required fields, consumers ignore unknown fields and republishers preserve them. For external partners posting JSON, validate against a published schema and translate at the edge into the internal format. Keep old versions readable because events are replayed to rebuild dashboards.",
+   "page": 144
+  },
+  {
+   "level": "design",
+   "q": "A mobile app and an API are upgraded independently, and users may stay on old app versions for months. Plan the API's compatibility and versioning strategy.",
+   "hint": "You cannot force clients to upgrade.",
+   "answer": "Servers upgrade first, so keep requests backward compatible: new request parameters optional, old ones accepted. Responses are forward compatible: only add fields, never rename or repurpose, and clients ignore unknowns. For breaking changes, run versioned endpoints in parallel (version in URL or header), track usage per version, announce deprecation and sunset only when usage is near zero. Use IDs as strings to avoid number precision loss.",
+   "page": 154
+  },
+  {
+   "level": "design",
+   "q": "Your database stores millions of user rows written over five years. A new release adds fields and old pods still run. Describe how to avoid data loss and expensive migrations.",
+   "hint": "Think of read-modify-write by old code.",
+   "answer": "Prefer additive changes: add columns or fields with null or default values and fill lazily on read, instead of rewriting all rows. Store a schema version per record. Make old code preserve unknown fields on update, for example by patching only the changed column or carrying the raw document, not re-serialising a lossy model. Run a rolling deployment, then backfill in the background if needed, and test forward and backward compatibility in CI.",
+   "page": 148
+  },
+  {
+   "level": "design",
+   "q": "Choose between direct RPC and a message broker for 'learner finished a course; issue certificate, update dashboard, notify learner'. Justify.",
+   "hint": "Who needs an answer, and what if a consumer is down?",
+   "answer": "Use a broker with an event 'course completed'. The learner does not wait for certificate or dashboard, consumers can be down and receive the message later, and more consumers can be added without changing the sender. Use idempotent consumers since redelivery can cause duplicates, and a versioned, compatible encoding so producers and consumers deploy independently. Use RPC only where an immediate answer is required.",
+   "page": 155
+  }
+ ],
+ "quiz": [
+  {
+   "q": "During a rolling upgrade, an old node reads a record written by a new node. Which property is needed?",
+   "options": [
+    "Backward compatibility",
+    "Forward compatibility",
+    "Atomicity",
+    "Idempotence"
+   ],
+   "answer": 1,
+   "why": "Old code reading data from newer code is forward compatibility; backward is the reverse.",
+   "page": 130
+  },
+  {
+   "q": "Why does MessagePack save little over JSON?",
+   "options": [
+    "It cannot encode numbers",
+    "It still includes every field name",
+    "It compresses with gzip",
+    "It uses text digits"
+   ],
+   "answer": 1,
+   "why": "Without a schema, field names must stay in the bytes, so 81 bytes only fall to 66.",
+   "page": 134
+  },
+  {
+   "q": "In a Protocol Buffers schema, which change is unsafe for existing data?",
+   "options": [
+    "Renaming a field",
+    "Adding a new optional field with a fresh tag",
+    "Removing an optional field",
+    "Changing a field's tag number"
+   ],
+   "answer": 3,
+   "why": "Tags appear in the encoded bytes, so changing one makes old data decode as the wrong field.",
+   "page": 138
+  },
+  {
+   "q": "Why can't you add a required field after the initial deployment?",
+   "options": [
+    "Old code would crash on unknown tags",
+    "Tags would collide",
+    "New code reading old data would fail the required check",
+    "The encoding gets larger"
+   ],
+   "answer": 2,
+   "why": "Records written earlier lack the field, so the check fails for new readers.",
+   "page": 139
+  },
+  {
+   "q": "Avro data is decoded correctly when...",
+   "options": [
+    "The reader guesses types from the bytes",
+    "Field tags match",
+    "The writer's schema is known and resolved against the reader's",
+    "Both schemas are identical byte by byte"
+   ],
+   "answer": 2,
+   "why": "Bytes carry no markers; the writer's schema supplies structure, and resolution by name handles differences.",
+   "page": 142
+  },
+  {
+   "q": "An Avro reader schema adds a field 'country' with default 'IN'. An old record is read. What results?",
+   "options": [
+    "An error",
+    "country = 'IN' is filled in",
+    "The field is dropped",
+    "The record is rejected as unknown"
+   ],
+   "answer": 1,
+   "why": "Reader-only fields take their default from the reader's schema.",
+   "page": 142
+  },
+  {
+   "q": "Why is Avro easier than Protocol Buffers for dumping changing database tables?",
+   "options": [
+    "It is human-readable",
+    "It encodes larger integers",
+    "It requires no schema",
+    "It needs no tag numbers, so columns map to named fields automatically"
+   ],
+   "answer": 3,
+   "why": "Hand-assigned tags are error prone for generated schemas; Avro matches by name.",
+   "page": 144
+  },
+  {
+   "q": "An old app version reads a row, edits one field and writes it back. The row had a newer field. What often happens?",
+   "options": [
+    "The database keeps the field automatically",
+    "The write is rejected",
+    "The unknown field is lost if it goes through model objects",
+    "The field is moved to the end"
+   ],
+   "answer": 2,
+   "why": "Decoding into a lossy model and re-encoding drops what it does not know.",
+   "page": 148
+  },
+  {
+   "q": "Which is a real difference between a remote call and a local function call?",
+   "options": [
+    "Remote calls never fail",
+    "A timeout leaves you not knowing whether it executed",
+    "Remote calls always return faster",
+    "Remote calls pass pointers efficiently"
+   ],
+   "answer": 1,
+   "why": "Unknown outcome after timeout is why retries need idempotence.",
+   "page": 152
+  },
+  {
+   "q": "For a service whose servers upgrade before clients, which compatibility is needed?",
+   "options": [
+    "Forward on requests, backward on responses",
+    "Neither",
+    "Both only on responses",
+    "Backward on requests, forward on responses"
+   ],
+   "answer": 3,
+   "why": "Old clients send requests to new servers (backward), and new servers send responses to old clients (forward).",
+   "page": 154
+  },
+  {
+   "q": "Which statement about message brokers is correct?",
+   "options": [
+    "They require an RPC reply",
+    "They enforce a single data model",
+    "They buffer and redeliver messages, decoupling sender and receiver",
+    "They remove the need for compatible encodings"
+   ],
+   "answer": 2,
+   "why": "Brokers add buffering and decoupling but impose no encoding, so compatibility remains your job.",
+   "page": 155
+  }
+ ],
+ "quick_revision": [
+  "Rolling upgrades and slow client updates mean old and new code and data coexist.",
+  "Backward compatibility: new code reads old data. Forward: old code reads new data.",
+  "Encoding turns memory structures into bytes; it is not encryption.",
+  "Built-in language serializers: language lock-in, code execution risk, poor versioning; use only transiently.",
+  "JSON numbers are ambiguous: integers above 2^53 lose precision in JavaScript; send big IDs as strings.",
+  "JSON has no raw binary; Base64 is the workaround.",
+  "Binary JSON variants keep field names, so the saving is small (81 to 66 bytes).",
+  "Thrift and Protocol Buffers put schema field tags, not names, in bytes: 59, 34 and 33 bytes.",
+  "Rename fields freely; never change or reuse a tag number.",
+  "Add fields with new tags as optional or defaulted; remove only optional ones.",
+  "Unknown tags are skipped using the type annotation: forward compatibility.",
+  "Widening integer types can truncate when old code reads new values.",
+  "Avro has no tags or type markers: values only, 32 bytes, decoded using the schema.",
+  "Avro resolves writer's and reader's schemas by name; defaults fill gaps, extras are ignored.",
+  "Schema travels once per file, version id per record, or negotiated per connection; keep a registry.",
+  "Avro suits generated schemas such as database dumps because it needs no tags.",
+  "Databases: data outlives code; old nodes must preserve unknown fields on update.",
+  "RPC is not a local call: timeouts, retries, idempotence, variable latency, type mismatches.",
+  "REST dominates public APIs; RPC frameworks dominate internal calls; servers upgrade first.",
+  "Brokers buffer, redeliver and decouple but do not solve encoding compatibility."
+ ],
+ "handson": [
+  {
+   "title": "JSON versus a hand-rolled tagged binary encoding",
+   "concept": "Thrift and Protocol Buffers: field tags",
+   "page": 137,
+   "goal": "See how tags and varints shrink a record and why field names disappear from the bytes.",
+   "lang": "python",
+   "code": "import json, struct\n\nrec = {\"userName\": \"Martin\", \"favoriteNumber\": 1337,\n       \"interests\": [\"daydreaming\", \"hacking\"]}\n\ndef s(text):                       # length-prefixed UTF-8 string\n    b = text.encode(\"utf-8\")\n    return struct.pack(\">B\", len(b)) + b\n\ndef varint(n):                     # 7 bits per byte, top bit = more to come\n    out = bytearray()\n    while True:\n        low = n & 0x7F\n        n >>= 7\n        out.append(low | (0x80 if n else 0))\n        if not n:\n            return bytes(out)\n\ndef encode(r, compact=False):\n    num = varint(r[\"favoriteNumber\"]) if compact else struct.pack(\">q\", r[\"favoriteNumber\"])\n    out = bytes([1]) + s(r[\"userName\"])            # tag 1: string\n    out += bytes([2]) + num                        # tag 2: number\n    out += bytes([3, len(r[\"interests\"])])         # tag 3: list of strings\n    out += b\"\".join(s(i) for i in r[\"interests\"])\n    return out + b\"\\x00\"                           # end of record\n\nas_json = json.dumps(rec, separators=(\",\", \":\")).encode()\nfixed = encode(rec)\nsmall = encode(rec, compact=True)\nprint(\"JSON (no spaces):\", len(as_json), \"bytes\")\nprint(\"tagged, 8-byte int:\", len(fixed), \"bytes\")\nprint(\"tagged, varint int:\", len(small), \"bytes\")\nprint(\"field names stored in binary?\", b\"userName\" in small)\nprint(\"first bytes:\", small[:9].hex(\" \"))\n",
+   "run": "python handson.py",
+   "expect": "JSON is 81 bytes, tagged with a fixed 8-byte int is 40, with varint 34; field names are not in the binary; the first bytes are tag 01, length 06, then Martin.",
+   "try_next": "Change favoriteNumber to 1 or 10**12 and watch the varint size change."
+  },
+  {
+   "title": "Forward and backward compatibility with tags",
+   "concept": "Schema evolution with tags",
+   "page": 139,
+   "goal": "Watch an old reader skip an unknown tag and a new reader fill a default.",
+   "lang": "python",
+   "code": "import struct\n\ndef put(tag, value):\n    if isinstance(value, str):\n        b = value.encode()\n        return bytes([tag, 1, len(b)]) + b          # type 1 = string\n    return bytes([tag, 2]) + struct.pack(\">q\", value)  # type 2 = int\n\ndef decode(data, known, defaults=None):\n    \"\"\"Read tagged fields; skip tags we do not know; fill defaults.\"\"\"\n    out, pos = dict(defaults or {}), 0\n    while pos < len(data):\n        tag, typ = data[pos], data[pos + 1]\n        pos += 2\n        if typ == 1:\n            n = data[pos]\n            val, pos = data[pos + 1:pos + 1 + n].decode(), pos + 1 + n\n        else:\n            val, pos = struct.unpack(\">q\", data[pos:pos + 8])[0], pos + 8\n        if tag in known:\n            out[known[tag]] = val\n        else:\n            print(\"  (skipped unknown tag\", tag, \"- type tells us the size)\")\n    return out\n\nOLD = {1: \"name\", 2: \"points\"}\nNEW = {1: \"name\", 2: \"points\", 3: \"photo\"}\nold_record = put(1, \"Asha\") + put(2, 40)\nnew_record = put(1, \"Ravi\") + put(2, 55) + put(3, \"http://x/r.png\")\n\nprint(\"FORWARD: old reader, new data\")\nprint(\" \", decode(new_record, OLD))\nprint(\"BACKWARD: new reader, old data\")\nprint(\" \", decode(old_record, NEW, defaults={\"photo\": \"default.png\"}))\n",
+   "run": "python handson.py",
+   "expect": "Old reader prints a skipped-tag message and returns name and points; new reader returns the record with photo set to default.png.",
+   "try_next": "Make the decoder ignore the type byte and watch decoding go wrong."
+  },
+  {
+   "title": "Versioned message envelope across two releases",
+   "concept": "Avro: writer's and reader's schema",
+   "page": 143,
+   "goal": "Resolve writer's and reader's schemas by field name, using a version byte and registry.",
+   "lang": "python",
+   "code": "import struct\n\n# Registry of every schema version ever released: (field, type, default)\nREGISTRY = {\n    1: [(\"name\", \"s\", None), (\"points\", \"i\", None)],\n    2: [(\"points\", \"i\", None), (\"name\", \"s\", None), (\"country\", \"s\", \"IN\")],\n}\n\ndef write(version, rec):\n    out = struct.pack(\">B\", version)               # envelope: version first\n    for name, typ, _ in REGISTRY[version]:\n        v = rec[name]\n        out += struct.pack(\">i\", v) if typ == \"i\" else bytes([len(v.encode())]) + v.encode()\n    return out\n\ndef read(data, reader_version):\n    writer = REGISTRY[data[0]]                      # look up writer's schema\n    pos, got = 1, {}\n    for name, typ, _ in writer:                     # values only, in writer order\n        if typ == \"i\":\n            got[name], pos = struct.unpack(\">i\", data[pos:pos + 4])[0], pos + 4\n        else:\n            n = data[pos]\n            got[name], pos = data[pos + 1:pos + 1 + n].decode(), pos + 1 + n\n    result = {}\n    for name, _, default in REGISTRY[reader_version]:   # match by NAME\n        if name in got:\n            result[name] = got[name]\n        elif default is not None:\n            result[name] = default\n        else:\n            raise ValueError(\"no default for missing field \" + name)\n    return result\n\nr1 = write(1, {\"name\": \"Asha\", \"points\": 40})\nr2 = write(2, {\"name\": \"Ravi\", \"points\": 55, \"country\": \"NP\"})\nprint(\"v2 reader, v1 record:\", read(r1, 2))\nprint(\"v1 reader, v2 record:\", read(r2, 1))\nREGISTRY[3] = [(\"name\", \"s\", None), (\"points\", \"i\", None), (\"tier\", \"s\", None)]\ntry:\n    read(r1, 3)\nexcept ValueError as e:\n    print(\"v3 breaks backward compat:\", e)\n",
+   "run": "python handson.py",
+   "expect": "v2 reader fills country 'IN' for a v1 record; v1 reader ignores country in a v2 record; v3 adds a field with no default and raises an error.",
+   "try_next": "Give tier a default of 'basic' in schema 3 and the error disappears."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "India public platform",
+   "system": "National payments API evolution (illustrative)",
+   "concept": "Services and API versioning",
+   "page": 154,
+   "how": "A national payments API used by thousands of banks and apps cannot force everyone to upgrade at once, so it adds optional request and response fields and keeps older versions running for long (illustrative).",
+   "lesson": "Public APIs evolve by additive change, with old versions kept alive for years."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Protocol Buffers and gRPC inside large internal systems",
+   "concept": "Thrift and Protocol Buffers: field tags",
+   "page": 135,
+   "how": "Protocol Buffers began at Google and gRPC runs over it; services share schema files and evolve by adding fields with fresh tags, which lets teams deploy independently.",
+   "lesson": "Tagged schemas let many teams release independently without lockstep upgrades."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Avro-based document database storage (Espresso)",
+   "concept": "Avro: writer's schema",
+   "page": 148,
+   "how": "The book notes that LinkedIn's Espresso stores records in Avro, with a version number per record and a schema list, so old and new records coexist.",
+   "lesson": "Version id plus schema table lets one database hold many generations of records."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Partner catalogue and progress feeds (illustrative)",
+   "concept": "Schema evolution across organisations",
+   "page": 133,
+   "how": "Dozens of partner course providers send catalogues with differing field names that change monthly. A portal would accept JSON at the edge, validate and translate it into one internal versioned schema with defaults (illustrative).",
+   "lesson": "Be liberal at the boundary, strict and versioned inside."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Progress events replayed to rebuild dashboards (illustrative)",
+   "concept": "Data outlives code",
+   "page": 148,
+   "how": "Reporting copies are rebuilt from months of events written by older producer versions, so the newest consumer must read every earlier event version and a registry of schemas is vital (illustrative).",
+   "lesson": "Anything replayed later must stay readable: keep schemas and defaults forever."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Paper forms gaining a new box",
+   "concept": "Backward and forward compatibility",
+   "page": 130,
+   "how": "When a form adds a PIN-code box, old forms without it still arrive and must be processed (backward). A branch with the old form must not reject a new one just because it has an extra line (forward).",
+   "lesson": "Handle missing fields with defaults and unknown extras by ignoring them."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Tweet IDs lost in JavaScript",
+   "concept": "JSON number ambiguity",
+   "page": 132,
+   "how": "Twitter's API returns each tweet ID as a JSON number and also as a string, because JavaScript clients parse numbers as floats and corrupt IDs above 2^53.",
+   "lesson": "Send large identifiers as strings; JSON numbers are not safe for 64-bit values."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Old code dropping new fields on write-back",
+   "concept": "Preserving unknown fields",
+   "page": 148,
+   "how": "In the book's scenario, an old app reads a record that has a newer photo field, edits one value and writes it back through its model class, deleting the photo silently.",
+   "lesson": "Rolling upgrades silently lose data unless old code preserves unknown fields."
+  }
+ ],
+ "connections": [
+  "Ch 1 Reliable, Scalable, Maintainable: this chapter delivers the evolvability goal, making change easy.",
+  "Ch 2 Data Models: schema-on-read documents versus schema-on-write relational tables; schema evolution gives schemaless flexibility with guarantees.",
+  "Ch 5 Replication: replicas on different versions during upgrades need compatible replication encoding.",
+  "Ch 8 Distributed Systems: timeouts and unknown outcomes explain why RPC differs from local calls.",
+  "Ch 10-11 Batch and Stream Processing: Avro files and message brokers appear again."
+ ],
+ "interview": [
+  {
+   "q": "How would you evolve an API and its data model without downtime for clients that update slowly?",
+   "points": [
+    "Rolling upgrades mean mixed versions, so need both backward and forward compatibility",
+    "Additive changes only: optional fields with defaults, never repurpose or renumber",
+    "Servers first: backward compatible requests, forward compatible responses",
+    "Version in URL or header for breaking changes, with parallel versions and deprecation",
+    "Clients ignore unknown fields; republishers preserve them"
+   ]
+  },
+  {
+   "q": "Compare JSON, Protocol Buffers and Avro for an event pipeline between internal services.",
+   "points": [
+    "JSON: readable, universal, but ambiguous numbers and no enforced schema, larger",
+    "Protocol Buffers: tags, compact, generated code, strict evolution rules",
+    "Avro: smallest, name-based resolution, needs writer's schema via registry or file header",
+    "Avro for pipelines and dumps; Protocol Buffers for service APIs; JSON at public edges",
+    "A registry checks compatibility in CI"
+   ]
+  },
+  {
+   "q": "Why is RPC not just a local function call, and how does that affect design?",
+   "points": [
+    "Timeouts give unknown outcome",
+    "Retries need idempotence keys",
+    "Latency is variable and slow",
+    "Types and encodings must be translated",
+    "Use futures, timeouts and explicit failure handling"
+   ]
+  },
+  {
+   "q": "When would you put a message broker between two services instead of calling directly?",
+   "points": [
+    "Receiver may be down or overloaded: buffering and redelivery",
+    "Fan-out to multiple consumers",
+    "Sender need not know receiver address",
+    "One-way flow, no immediate reply",
+    "Still needs compatible encodings and idempotent consumers"
+   ]
+  }
+ ]
+}

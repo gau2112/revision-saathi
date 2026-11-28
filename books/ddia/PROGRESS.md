@@ -6,7 +6,7 @@ Order: in sequence, one chapter per run.
 ch01 | Chapter 1. Reliable, Scalable and Maintainable Applications | pp. 23-46 | 7945 words | status: done 2026-11-28 (12 steps, 38 cards, 3 hands-on, 6 project links)
 ch02 | Chapter 2. Data Models and Query Languages | pp. 47-88 | 13077 words | status: done 2026-11-28 (12 steps, 45 cards, 3 hands-on, 8 real-world)
 ch03 | Chapter 3. Storage and Retrieval | pp. 89-128 | 13561 words | status: done 2026-11-28 (14 steps, 45 cards, 3 hands-on, 8 real-world)
-ch04 | Chapter 4. Encoding and Evolution | pp. 129-162 | 11985 words | status: todo
+ch04 | Chapter 4. Encoding and Evolution | pp. 129-162 | 11985 words | status: done 2026-11-28 (11 steps, 40 cards, 3 hands-on)
 ch05 | Chapter 5. Replication | pp. 167-212 | 16521 words | status: todo
 ch06 | Chapter 6. Partitioning | pp. 213-234 | 7300 words | status: todo
 ch07 | Chapter 7. Transactions | pp. 235-286 | 18195 words | status: todo
