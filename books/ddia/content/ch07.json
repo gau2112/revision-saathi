@@ -1,0 +1,938 @@
+{
+ "id": "ch07",
+ "title": "Transactions",
+ "pages": [
+  235,
+  286
+ ],
+ "minutes": 55,
+ "big_idea": "A transaction lets an application treat messy failures and concurrency as simple commit-or-abort-and-retry, but how much protection you get depends on the isolation level. Weak levels leave real races (lost updates, write skew, phantoms); only serializability closes them, via serial execution, two-phase locking or serializable snapshot isolation, each with different costs.",
+ "why_it_matters": "Any system holding money, seats, certificates or shared counters faces these races, and defaults like read committed quietly allow them. In design interviews you are expected to name the anomaly, pick the lightest mechanism that prevents it, and explain the performance cost.",
+ "eli5": "Imagine a bank counter where you hand over a form with several instructions. Atomicity means the clerk either does every instruction or tears the form up. Isolation is about two clerks serving two customers at the same shared ledger: weak isolation lets them scribble over each other, while strong isolation makes it as if they took turns. Snapshots are like giving each customer a photocopy of the ledger at their arrival time. Locks make others wait; the optimistic way lets everybody work, and checks at the end whether anyone's assumptions changed.",
+ "walkthrough": [
+  {
+   "concept": "Why transactions exist",
+   "section": "Transactions (intro)",
+   "page": 235,
+   "explain": "Many things go wrong at once in real systems: the database or app crashes mid-write, the network drops, several clients write the same data, and readers see half-finished updates. Handling each case in application code is huge work and hard to test. A transaction groups several reads and writes into one logical unit that either commits (all took effect) or aborts (none did). Because an abort leaves nothing behind, the app can simply retry. The database absorbs a whole class of faults and concurrency problems, which the book calls safety guarantees. Transactions are a design choice, not a law of nature: some systems weaken or drop them for speed or availability, so you must know exactly what you are giving up.",
+   "example": "A fee payment writes a receipt row and marks the dues row as paid. A crash between the two writes would leave the books wrong unless both sit in one transaction.",
+   "pitfall": "Believing transactions are either essential for every serious app or the enemy of scalability; both views are hyperbole.",
+   "remember": "A transaction turns messy partial failure into commit-or-abort, and abort means safe retry."
+  },
+  {
+   "concept": "ACID: atomicity, durability and the slippery C",
+   "section": "The meaning of ACID",
+   "page": 237,
+   "explain": "ACID stands for atomicity, consistency, isolation, durability, but each vendor reads it differently, so 'ACID compliant' is close to a marketing term. Atomicity here is not about concurrency; it means abortability: if a fault hits after some writes, the database undoes them so a retry cannot double-apply anything. Durability means committed data survives crashes, via writing to disk with a write-ahead log, or by copying to other nodes; the database must wait for that before saying 'committed'. No durability is perfect (correlated faults, firmware bugs, silent corruption), so combine disks, replicas and backups. Consistency is different in kind: it means the application's invariants hold, such as debits equal credits. That is the application's job; the database only helps through atomicity and isolation.",
+   "example": "A funds transfer is atomic if a crash after the debit but before the credit rolls the debit back. 'Total money stays constant' is the consistency invariant, which only your code defines.",
+   "pitfall": "Confusing atomicity in multithreaded code (no half-visible state) with ACID atomicity (all-or-nothing on failure).",
+   "remember": "Atomicity means abortability, durability is risk reduction, and consistency is the application's responsibility."
+  },
+  {
+   "concept": "Isolation and the lost update race",
+   "section": "Isolation",
+   "page": 239,
+   "explain": "Isolation means concurrent transactions should not step on each other. The textbook ideal is serializability: the result equals some one-at-a-time order, as if each transaction ran alone. The classic failure is two clients incrementing a counter: both read 42, both write 43, and one increment vanishes. Real databases rarely give full serializability because it costs performance, and some products label a weaker level 'serializable'. So isolation is a menu of levels, each protecting against some race conditions and not others. The rest of the chapter walks that menu from weakest to strongest, naming each anomaly and the mechanism that blocks it.",
+   "example": "Two admins approve the last seat in a batch at the same moment; both read 'seats left = 1' and both confirm, so the batch is oversold.",
+   "diagram": "time ->\nUser1: read 42 ---------> write 43\nUser2:      read 42 ---> write 43\nResult: 43, not 44 (lost update)",
+   "pitfall": "Assuming a database advertised as ACID automatically prevents every race condition.",
+   "remember": "Isolation is a spectrum; serializable is the only level promising no races."
+  },
+  {
+   "concept": "Single-object vs multi-object operations",
+   "section": "Single-object and multi-object operations",
+   "page": 241,
+   "explain": "Atomicity and isolation matter even for one object: you do not want half of a 20 kB document stored or a reader seeing a half-written value. Storage engines usually guarantee this per object using a log for crash recovery and a lock per object. Extras such as atomic increment and compare-and-set live at this level, and are sometimes marketed as 'lightweight transactions', which is misleading since a real transaction groups operations across several objects. Multi-object transactions are needed when rows reference each other through foreign keys, when denormalized copies (like an unread counter) must stay in sync, and when secondary indexes must match the data. Many NoSQL stores skip them because they are hard across partitions.",
+   "example": "Inserting an email and bumping the unread counter must commit together. If a reader sees the email but counter 0, isolation failed; if the counter update errors and the email stays, atomicity failed.",
+   "pitfall": "Thinking a multi-put API on a key-value store is a transaction; it may succeed for some keys and fail for others.",
+   "remember": "Single-object atomicity is table stakes; multi-object transactions keep related data in step."
+  },
+  {
+   "concept": "Handling aborts and retries",
+   "section": "Handling errors and aborts",
+   "page": 245,
+   "explain": "The whole point of aborting is that you can retry safely, yet many frameworks just throw the error to the user. Retrying is not free of traps. If the commit succeeded but the acknowledgement was lost, a retry runs the work twice unless the application deduplicates. If the failure was overload, immediate retries make it worse, so cap retries and use exponential backoff. Only transient errors (deadlock, serialization failure, brief network loss) deserve retry; a constraint violation will fail forever. Side effects outside the database, such as sending an email, are not undone by an abort, so a retry repeats them. And if the client dies while retrying, the work is lost.",
+   "example": "A certificate-issue transaction times out after commit. A blind retry issues a second certificate unless a unique request id lets the database reject the duplicate.",
+   "pitfall": "Treating retry as always safe; it needs idempotency, backoff, and a check that the error was transient.",
+   "remember": "Retry only transient failures, with backoff, and make the operation idempotent."
+  },
+  {
+   "concept": "Read committed: no dirty reads, no dirty writes",
+   "section": "Read committed",
+   "page": 247,
+   "explain": "Read committed is the basic level with two promises. No dirty reads: you only see data from committed transactions, so you never view half of a multi-object update or data that is later rolled back. No dirty writes: you never overwrite another transaction's uncommitted value. Without the second rule, two buyers racing for one car could win the listing row and invoice row in opposite order, so the sale goes to one person and the bill to another. Databases stop dirty writes with row-level locks held until commit or abort. For reads they usually avoid locks (a long write would stall every reader) and instead keep the old committed value and hand it to readers until the writer commits. It is the default in many databases, but it still allows lost updates.",
+   "example": "While one transaction is mid-way through moving a student from section A to B, another transaction reading the roster still sees the old committed roster.",
+   "pitfall": "Thinking read committed prevents the counter lost update; the second write there happens after commit, so it is not a dirty write.",
+   "remember": "Read committed: see only committed data, overwrite only committed data."
+  },
+  {
+   "concept": "Snapshot isolation and MVCC",
+   "section": "Snapshot isolation and repeatable read",
+   "page": 250,
+   "explain": "Read committed still allows read skew: you read account 1 before a transfer lands and account 2 after it, so money appears to vanish. This is harmless on refresh, but poisonous for backups, analytics scans and integrity checks that run for hours. Snapshot isolation fixes it: each transaction reads a consistent snapshot of everything committed at its start, however long it runs. It is implemented with multi-version concurrency control. Every row version records the transaction that created it and the one that deleted it; an update is a delete plus an insert. Visibility rules ignore writes by transactions that were in progress at your start, aborted, or started later. Readers never block writers and writers never block readers. Old versions are garbage collected when no snapshot needs them. Naming is a mess: Oracle calls it serializable, PostgreSQL and MySQL call it repeatable read.",
+   "example": "A nightly dashboard export runs for an hour on a snapshot while enrolments keep arriving, and its totals still add up.",
+   "diagram": "acct2 versions:\n [created=5, deleted=13, bal=500]  <- tx12 sees this\n [created=13, deleted=-,  bal=400]  <- tx12 ignores\ntx13 wrote it, and tx13 started after tx12",
+   "pitfall": "Trusting the name 'repeatable read' or 'serializable'; look up what each database really implements.",
+   "remember": "Snapshot isolation = consistent point-in-time view via row versions; readers and writers never block each other."
+  },
+  {
+   "concept": "Preventing lost updates",
+   "section": "Preventing lost updates",
+   "page": 255,
+   "explain": "Lost update arises from any read-modify-write cycle: counters, editing part of a JSON document, two people saving the same wiki page. Options, roughly in order of preference: (1) atomic operations such as UPDATE value = value + 1, executed under a lock or on a single thread; (2) explicit locking with SELECT ... FOR UPDATE when logic cannot be put in one statement, though forgetting one lock somewhere reintroduces the bug; (3) automatic detection, where the database aborts the loser under snapshot isolation (PostgreSQL repeatable read does this; MySQL InnoDB does not); (4) compare-and-set, updating only if the value still equals what you read, which is unsafe if the check reads an old snapshot. With replicas that accept writes on several nodes, locks do not apply; you merge conflicting versions, and commutative operations help, while last-write-wins silently loses updates.",
+   "example": "Two officers edit a learner's profile. A compare-and-set 'update where version = 7' makes the second save fail and reload instead of overwriting the first.",
+   "pitfall": "Assuming ORMs use atomic updates; they often generate read-then-write code.",
+   "remember": "Prefer atomic operations; otherwise lock, detect, or compare-and-set."
+  },
+  {
+   "concept": "Write skew and phantoms",
+   "section": "Preventing write skew and phantoms",
+   "page": 259,
+   "explain": "Write skew: two transactions read the same facts, each decides it is safe, and each writes a different object, so together they break a rule. With two on-call doctors, both see 'two on call', both go off call, and nobody is left. It is neither a dirty write nor a lost update because different rows are written. Atomic operations do not help, automatic lost-update detection does not catch it, and most databases cannot express a constraint across many rows. The reliable cure is serializable isolation; the fallback is SELECT ... FOR UPDATE on the rows you depend on. The pattern repeats in room booking, claiming a username, double-spending and moving game pieces. When the check is for the absence of rows, there is nothing to lock: a phantom. Materializing conflicts (pre-creating lock rows) works but is a last resort.",
+   "example": "A rule that a district must keep at least one active coordinator can be broken by two concurrent resignations, each checking the count first.",
+   "diagram": "T1: count on_call = 2 -> set Alice off\nT2: count on_call = 2 -> set Bob off\n    (different rows, same premise)\ncommit both -> on_call = 0   BROKEN",
+   "pitfall": "Fixing it with FOR UPDATE when the check finds no rows; there is nothing to lock.",
+   "remember": "Check-then-act on a shared condition under snapshot isolation breaks; use serializable, a unique constraint, or locks."
+  },
+  {
+   "concept": "Serial execution and stored procedures",
+   "section": "Actual serial execution",
+   "page": 265,
+   "explain": "The simplest route to serializability is to run one transaction at a time on a single thread, which became practical around 2007 because RAM is cheap enough to hold the active data and because OLTP transactions are short. Long read-only analytics can run on snapshots outside the loop. Since waiting on network round trips would starve a single thread, such systems reject interactive multi-statement transactions and require the whole transaction as a stored procedure submitted ahead of time. Throughput is capped at one core; to scale, partition the data so each transaction touches one partition, because cross-partition transactions need coordination and are far slower. Requirements: small, fast transactions, data in memory, and modest write rate or clean partitioning. Procedures must be deterministic if replicas re-execute them.",
+   "example": "A seat-allotment engine runs 'allot seat if free' as one stored procedure per request, partitioned by exam centre, so no locks are needed.",
+   "pitfall": "Expecting adding machines to speed up transactions that span partitions; they get slower.",
+   "remember": "Serial execution trades concurrency for simplicity: short in-memory procedures, partitioned data."
+  },
+  {
+   "concept": "Two-phase locking (2PL)",
+   "section": "Two-phase locking (2PL)",
+   "page": 270,
+   "explain": "For about three decades 2PL was the only serializable option. Readers share a lock, writers need an exclusive lock, and, unlike snapshot isolation, readers and writers block each other. Locks are acquired as you go and held until commit or abort (hence two phases: acquire, then release all). Deadlocks are common, and the database detects them and aborts one transaction. To stop phantoms it needs predicate locks, which cover rows matching a condition even if they do not yet exist; since checking those is slow, databases use index-range (next-key) locks that cover a wider range, which is safe but over-locks, falling back to a whole-table lock when no index exists. The price is poor and unstable latency: one slow transaction can stall many, and retries after deadlock waste work. Do not confuse 2PL with two-phase commit.",
+   "example": "A long report that reads the whole enrolment table under 2PL blocks every enrolment write until it finishes.",
+   "pitfall": "Mixing up 2PL (locking for isolation on one node) with 2PC (atomic commit across nodes).",
+   "remember": "2PL is serializable by pessimism: block readers and writers; costly in latency and deadlocks."
+  },
+  {
+   "concept": "Serializable snapshot isolation (SSI)",
+   "section": "Serializable snapshot isolation (SSI)",
+   "page": 274,
+   "explain": "SSI is optimistic: transactions run on snapshots without blocking, and the database checks at commit time whether any transaction acted on an outdated premise, aborting it if so. It watches two cases. First, stale MVCC reads: you ignored a write by a then-uncommitted transaction, and that transaction has committed by your commit time. Second, writes after your read: the database records who read which index range and, when another transaction writes into it, flags the readers. These marks act as tripwires, not blocking locks. The abort is delayed until commit because a read-only transaction may need no abort. SSI keeps predictable latency and read-only queries need no locks, and can scale beyond one core. It struggles under high contention or long read-write transactions, where aborts and retries pile up. PostgreSQL's serializable level uses it.",
+   "example": "Both doctor transactions read the on-call range. The first commits; the second finds its premise changed and aborts, then retries and correctly sees only one doctor.",
+   "pitfall": "Expecting optimistic control to be free; under heavy contention aborts and retries can swamp throughput.",
+   "remember": "SSI: snapshot reads plus commit-time detection of outdated premises; no blocking, but aborts under contention."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Three ways to get serializability",
+   "page": 264,
+   "options": [
+    {
+     "name": "Actual serial execution",
+     "good": "No locks or conflict detection; simple and fast per transaction",
+     "bad": "One core of write throughput; needs in-memory data and stored procedures; cross-partition work is slow",
+     "use_when": "Short transactions, data fits in RAM, writes partition cleanly"
+    },
+    {
+     "name": "Two-phase locking",
+     "good": "Strong, well-understood serializability for any workload",
+     "bad": "Readers and writers block each other; unstable tail latency; frequent deadlocks",
+     "use_when": "Contention is moderate and predictable latency is not critical"
+    },
+    {
+     "name": "Serializable snapshot isolation",
+     "good": "Readers and writers do not block; predictable latency; can scale across machines",
+     "bad": "Aborts and retries under high contention or long read-write transactions",
+     "use_when": "Read-heavy mixed workloads with low to moderate contention"
+    }
+   ]
+  },
+  {
+   "topic": "Read committed vs snapshot isolation",
+   "page": 250,
+   "options": [
+    {
+     "name": "Read committed",
+     "good": "Cheap; no dirty reads or writes",
+     "bad": "Read skew; each statement may see a different state",
+     "use_when": "Short independent statements where a mildly inconsistent view is harmless"
+    },
+    {
+     "name": "Snapshot isolation",
+     "good": "Consistent point-in-time view for long reads; readers never block",
+     "bad": "Still allows write skew; lost-update detection varies by database",
+     "use_when": "Backups, analytics, integrity checks, and read-heavy transactions"
+    }
+   ]
+  },
+  {
+   "topic": "Pessimistic vs optimistic concurrency control",
+   "page": 274,
+   "options": [
+    {
+     "name": "Pessimistic (locks, serial)",
+     "good": "No wasted work from aborts",
+     "bad": "Waiting; lock queues; deadlocks",
+     "use_when": "High contention on the same rows"
+    },
+    {
+     "name": "Optimistic (SSI)",
+     "good": "No blocking; high speed with spare capacity",
+     "bad": "Retries multiply load when contention is high",
+     "use_when": "Low contention and spare capacity"
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Transaction",
+   "meaning": "A group of reads and writes treated as one unit that either commits fully or aborts completely.",
+   "page": 236
+  },
+  {
+   "term": "Abort / rollback",
+   "meaning": "Discarding every write a transaction has made, so a retry starts from a clean state.",
+   "page": 236
+  },
+  {
+   "term": "ACID",
+   "meaning": "Atomicity, consistency, isolation, durability: the traditional transaction safety guarantees; meaning varies by vendor.",
+   "page": 237
+  },
+  {
+   "term": "Atomicity (ACID)",
+   "meaning": "All-or-nothing on failure: if a fault interrupts a transaction, its partial writes are undone.",
+   "page": 238
+  },
+  {
+   "term": "Invariant",
+   "meaning": "A statement about your data that must always be true, such as credits equalling debits.",
+   "page": 239
+  },
+  {
+   "term": "Durability",
+   "meaning": "Once commit is acknowledged, the data survives crashes, via disk, write-ahead log or replicas.",
+   "page": 240
+  },
+  {
+   "term": "Race condition",
+   "meaning": "A bug that appears only when concurrent operations interleave in an unlucky timing.",
+   "page": 239
+  },
+  {
+   "term": "Serializability",
+   "meaning": "Concurrent transactions behave as if they had run one at a time in some order.",
+   "page": 239
+  },
+  {
+   "term": "Dirty read",
+   "meaning": "Reading another transaction's uncommitted write.",
+   "page": 247
+  },
+  {
+   "term": "Dirty write",
+   "meaning": "Overwriting another transaction's uncommitted write.",
+   "page": 248
+  },
+  {
+   "term": "Read skew",
+   "meaning": "Seeing parts of the database from different moments, so a single query is internally inconsistent.",
+   "page": 251
+  },
+  {
+   "term": "Snapshot isolation (MVCC)",
+   "meaning": "Each transaction reads a consistent snapshot of committed data, kept using multiple row versions.",
+   "page": 252
+  },
+  {
+   "term": "Lost update",
+   "meaning": "Two read-modify-write cycles overlap and one overwrites the other's change.",
+   "page": 256
+  },
+  {
+   "term": "Compare-and-set",
+   "meaning": "Write only if the value is still what you last read; otherwise retry.",
+   "page": 258
+  },
+  {
+   "term": "Write skew",
+   "meaning": "Two transactions read the same data, then write different objects, jointly breaking a rule.",
+   "page": 260
+  },
+  {
+   "term": "Phantom",
+   "meaning": "A write that changes the result set of another transaction's search condition, often by adding a row.",
+   "page": 264
+  },
+  {
+   "term": "Materializing conflicts",
+   "meaning": "Creating real lock rows so a phantom becomes an ordinary lock conflict; a last resort.",
+   "page": 264
+  },
+  {
+   "term": "Stored procedure",
+   "meaning": "Transaction code submitted to the database ahead of time, so it runs without network round trips.",
+   "page": 267
+  },
+  {
+   "term": "Two-phase locking (2PL)",
+   "meaning": "Pessimistic serializability: shared locks to read, exclusive to write, all held until commit or abort.",
+   "page": 270
+  },
+  {
+   "term": "Predicate lock",
+   "meaning": "A lock on all rows matching a condition, including rows not yet inserted.",
+   "page": 272
+  },
+  {
+   "term": "Index-range lock",
+   "meaning": "Cheaper approximation of a predicate lock attached to an index range, covering more rows than needed.",
+   "page": 273
+  },
+  {
+   "term": "Serializable snapshot isolation (SSI)",
+   "meaning": "Optimistic serializability: run on snapshots, detect outdated premises at commit, abort offenders.",
+   "page": 274
+  },
+  {
+   "term": "Deadlock",
+   "meaning": "Two transactions each waiting for a lock the other holds; the database aborts one.",
+   "page": 271
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "What does a transaction promise when something fails midway?",
+   "back": "Either every write took effect (commit) or none did (abort), so the application can safely retry without worrying about partial failure.",
+   "page": 236,
+   "tag": "basics"
+  },
+  {
+   "type": "basic",
+   "front": "ACID atomicity vs atomicity in multithreaded code: what differs?",
+   "back": "Threading atomicity means no other thread sees a half-done operation. ACID atomicity is about faults: on failure, partial writes are undone. Concurrency visibility is the isolation property instead.",
+   "page": 238,
+   "tag": "atomicity"
+  },
+  {
+   "type": "cloze",
+   "text": "In ACID, atomicity is really about {{c1::abortability}}: partial writes are discarded so retry is safe.",
+   "page": 238,
+   "tag": "atomicity"
+  },
+  {
+   "type": "basic",
+   "front": "Why is the C in ACID different from A, I and D?",
+   "back": "Consistency means application invariants hold, which only the application can define. Atomicity, isolation and durability are database properties; consistency relies on them but is not guaranteed by the database alone.",
+   "page": 239,
+   "tag": "consistency"
+  },
+  {
+   "type": "basic",
+   "front": "Name three meanings of 'consistency' in this book.",
+   "back": "Replica consistency (eventual consistency), linearizability in the CAP theorem, and ACID consistency meaning the application's invariants hold.",
+   "page": 238,
+   "tag": "consistency"
+  },
+  {
+   "type": "cloze",
+   "text": "Serializable isolation means the result equals running the transactions {{c1::one after another}} in some order.",
+   "page": 239,
+   "tag": "isolation"
+  },
+  {
+   "type": "basic",
+   "front": "Why is 'ACID compliant' a weak claim?",
+   "back": "Vendors implement isolation very differently, and some call snapshot isolation 'serializable'. The label does not tell you which race conditions are prevented.",
+   "page": 237,
+   "tag": "isolation"
+  },
+  {
+   "type": "basic",
+   "front": "Why can durability never be absolute?",
+   "back": "Correlated faults, firmware bugs, silent disk corruption, or loss of all replicas and backups can still destroy data. Combine disk writes, replication and backups to reduce risk.",
+   "page": 240,
+   "tag": "durability"
+  },
+  {
+   "type": "cloze",
+   "text": "A database must wait for the disk write or {{c1::replication}} to finish before reporting a transaction committed to give durability.",
+   "page": 240,
+   "tag": "durability"
+  },
+  {
+   "type": "basic",
+   "front": "Single-object atomic increment vs a real transaction?",
+   "back": "Increment or compare-and-set protect one object. A transaction groups operations over several objects. Calling single-object operations 'lightweight transactions' is misleading.",
+   "page": 244,
+   "tag": "single-object"
+  },
+  {
+   "type": "basic",
+   "front": "Name three reasons you need multi-object transactions.",
+   "back": "Foreign key references staying valid, denormalized copies (like an unread counter) staying in sync, and secondary indexes matching the data.",
+   "page": 244,
+   "tag": "multi-object"
+  },
+  {
+   "type": "basic",
+   "front": "Why is blind retry of an aborted transaction risky?",
+   "back": "If the commit actually succeeded but the acknowledgement was lost, the retry runs twice. Overload retries worsen load, permanent errors never succeed, and outside side effects repeat.",
+   "page": 245,
+   "tag": "retry"
+  },
+  {
+   "type": "cloze",
+   "text": "Only {{c1::transient}} errors such as deadlock or brief network loss are worth retrying; a constraint violation is not.",
+   "page": 246,
+   "tag": "retry"
+  },
+  {
+   "type": "basic",
+   "front": "What two guarantees define read committed?",
+   "back": "No dirty reads (see only committed data) and no dirty writes (overwrite only committed data).",
+   "page": 247,
+   "tag": "read-committed"
+  },
+  {
+   "type": "basic",
+   "front": "Why is a dirty write dangerous? Give the car-sale example.",
+   "back": "Interleaved uncommitted writes to two rows can split the outcome: listing goes to Bob but the invoice goes to Alice.",
+   "page": 249,
+   "tag": "read-committed"
+  },
+  {
+   "type": "cloze",
+   "text": "Read committed typically stops dirty writes with {{c1::row-level locks}} held until commit or abort.",
+   "page": 249,
+   "tag": "read-committed"
+  },
+  {
+   "type": "basic",
+   "front": "Why don't databases use read locks to prevent dirty reads?",
+   "back": "One long write transaction would block all readers, hurting response time. Instead they return the old committed value to readers until the writer commits.",
+   "page": 250,
+   "tag": "read-committed"
+  },
+  {
+   "type": "basic",
+   "front": "What is read skew, and does read committed allow it?",
+   "back": "Seeing different parts of the database at different moments, like two balances that sum to less. Read committed allows it, because each value was committed when read.",
+   "page": 251,
+   "tag": "snapshot"
+  },
+  {
+   "type": "basic",
+   "front": "Why do backups and analytics need snapshot isolation?",
+   "back": "They run for long and read much data; without a frozen view, parts reflect different times, and a restored backup keeps the inconsistency permanently.",
+   "page": 251,
+   "tag": "snapshot"
+  },
+  {
+   "type": "cloze",
+   "text": "Snapshot isolation mantra: {{c1::readers never block writers}}, and writers never block readers.",
+   "page": 252,
+   "tag": "snapshot"
+  },
+  {
+   "type": "basic",
+   "front": "How does MVCC store an update?",
+   "back": "As delete plus insert: the old row is marked deleted by the writer's transaction id and a new row version is created by it. Garbage collection removes versions no snapshot needs.",
+   "page": 253,
+   "tag": "snapshot"
+  },
+  {
+   "type": "basic",
+   "front": "Which writes are invisible to a snapshot reader?",
+   "back": "Writes by transactions in progress at its start, aborted transactions, and transactions with a later id, even if they have committed since.",
+   "page": 254,
+   "tag": "snapshot"
+  },
+  {
+   "type": "basic",
+   "front": "Why is 'repeatable read' confusing?",
+   "back": "The SQL standard predates snapshot isolation, so PostgreSQL and MySQL label snapshot isolation repeatable read, Oracle calls it serializable, and DB2 uses repeatable read for true serializability.",
+   "page": 255,
+   "tag": "snapshot"
+  },
+  {
+   "type": "basic",
+   "front": "List ways to prevent lost updates.",
+   "back": "Atomic write operations, explicit locking (SELECT FOR UPDATE), automatic lost-update detection under snapshot isolation, and compare-and-set.",
+   "page": 256,
+   "tag": "lost-update"
+  },
+  {
+   "type": "cloze",
+   "text": "{{c1::UPDATE counters SET value = value + 1}} is safe because the read-modify-write happens inside the database.",
+   "page": 256,
+   "tag": "lost-update"
+  },
+  {
+   "type": "basic",
+   "front": "Why can last-write-wins lose updates?",
+   "back": "With concurrent writes on different replicas it keeps one value and discards the others silently. Commutative operations or merge logic avoid this.",
+   "page": 259,
+   "tag": "lost-update"
+  },
+  {
+   "type": "basic",
+   "front": "Write skew vs lost update?",
+   "back": "Lost update: both transactions write the same object. Write skew: they read the same data but write different objects, and together violate a rule.",
+   "page": 260,
+   "tag": "write-skew"
+  },
+  {
+   "type": "cloze",
+   "text": "Automatic lost-update detection does {{c1::not}} catch write skew; only true serializable isolation prevents it.",
+   "page": 261,
+   "tag": "write-skew"
+  },
+  {
+   "type": "basic",
+   "front": "Why does SELECT FOR UPDATE fail for phantoms?",
+   "back": "The check looks for the absence of rows, such as no booking in that slot, so there are no rows to attach locks to.",
+   "page": 264,
+   "tag": "phantom"
+  },
+  {
+   "type": "basic",
+   "front": "Why is materializing conflicts a last resort?",
+   "back": "It adds lock rows for every possible slot and leaks concurrency control into the data model; it is error-prone. Serializable isolation is preferred.",
+   "page": 264,
+   "tag": "phantom"
+  },
+  {
+   "type": "basic",
+   "front": "Why did serial execution become feasible around 2007?",
+   "back": "RAM got cheap enough to hold the active dataset, and designers saw OLTP transactions are short, with long analytics runnable on snapshots elsewhere.",
+   "page": 266,
+   "tag": "serial"
+  },
+  {
+   "type": "basic",
+   "front": "Why do serial-execution databases require stored procedures?",
+   "back": "Interactive statements would leave the single thread idle during network round trips. Submitting the whole transaction ahead of time lets it run fast in memory.",
+   "page": 267,
+   "tag": "serial"
+  },
+  {
+   "type": "cloze",
+   "text": "Cross-partition transactions in serial-execution systems are {{c1::far slower}} than single-partition ones and cannot be sped up by adding machines.",
+   "page": 269,
+   "tag": "serial"
+  },
+  {
+   "type": "basic",
+   "front": "2PL vs snapshot isolation: who blocks whom?",
+   "back": "Under 2PL readers block writers and writers block readers. Under snapshot isolation neither blocks the other; only writers conflict with writers.",
+   "page": 270,
+   "tag": "2pl"
+  },
+  {
+   "type": "cloze",
+   "text": "In 2PL locks are acquired during execution and all released {{c1::at commit or abort}}.",
+   "page": 271,
+   "tag": "2pl"
+  },
+  {
+   "type": "basic",
+   "front": "Why do databases use index-range locks instead of predicate locks?",
+   "back": "Predicate locks are slow to check when many exist. Index-range locks lock a wider superset of rows cheaply, which is safe though sometimes over-locking.",
+   "page": 273,
+   "tag": "2pl"
+  },
+  {
+   "type": "basic",
+   "front": "2PL vs 2PC?",
+   "back": "Two-phase locking provides isolation using locks; two-phase commit gets several nodes to commit atomically. They are unrelated despite the similar name.",
+   "page": 270,
+   "tag": "2pl"
+  },
+  {
+   "type": "basic",
+   "front": "Pessimistic vs optimistic concurrency control?",
+   "back": "Pessimistic waits whenever danger is possible (locks, serial execution). Optimistic proceeds and checks at commit, aborting if isolation was violated; it suffers under high contention.",
+   "page": 274,
+   "tag": "ssi"
+  },
+  {
+   "type": "basic",
+   "front": "What are the two cases SSI must detect?",
+   "back": "A read that ignored a write by a then-uncommitted transaction which has now committed, and a write that lands on data another transaction already read.",
+   "page": 276,
+   "tag": "ssi"
+  },
+  {
+   "type": "cloze",
+   "text": "SSI aborts at {{c1::commit time}}, because a read-only transaction may never need to abort.",
+   "page": 276,
+   "tag": "ssi"
+  },
+  {
+   "type": "basic",
+   "front": "Why is SSI's read-range tracking called a tripwire?",
+   "back": "It records who read an index range and, when someone writes there, notifies those readers; it does not block the writer.",
+   "page": 277,
+   "tag": "ssi"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "List the five race conditions the chapter names and, for each, the weakest isolation level that prevents it.",
+   "hint": "Dirty read, dirty write, read skew, lost update, write skew.",
+   "answer": "Dirty write: nearly all transaction systems prevent it, so read committed. Dirty read: read committed. Read skew: snapshot isolation (MVCC). Lost update: atomic operations, locks, or snapshot isolation with automatic detection, depending on the database. Write skew and write-skew phantoms: only serializable isolation (or explicit locks and constraints where they can be applied). The key point is that each stronger level adds protection, and only serializable covers everything.",
+   "page": 279
+  },
+  {
+   "level": "recall",
+   "q": "Explain the four visibility rules MVCC uses to build a snapshot.",
+   "hint": "Think in-progress, aborted, later ids, everything else.",
+   "answer": "At transaction start the database notes which transactions are in progress. Ignore writes from those, even if they commit later. Ignore writes from aborted transactions. Ignore writes from transactions with a later id, committed or not. Everything else is visible. The rules apply to creation and deletion markers, so an old reader still sees a row that a newer transaction deleted. This lets the reader see exactly what was committed when it began.",
+   "page": 253
+  },
+  {
+   "level": "recall",
+   "q": "Why can retrying an aborted transaction go wrong? Give three cases.",
+   "hint": "Lost acknowledgement, overload, side effects.",
+   "answer": "First, the commit may have succeeded while the acknowledgement was lost, so retry duplicates the work unless a request id deduplicates it. Second, if the abort came from overload, immediate retries add load; use capped retries with exponential backoff. Third, permanent errors like constraint violations cannot succeed. Fourth, external side effects such as emails are not rolled back and repeat. Finally, a client crash during retry loses the work.",
+   "page": 245
+  },
+  {
+   "level": "apply",
+   "q": "Two clerks click 'approve' on the same grant application at once. The code reads status, checks it is 'pending', then writes 'approved' and credits a wallet. Which anomaly is this, and give two fixes.",
+   "hint": "Same object, read-modify-write.",
+   "answer": "It is a lost update or double-apply on the same row. Fix one: a conditional atomic update, such as UPDATE applications SET status='approved' WHERE id=? AND status='pending', and credit the wallet only if one row changed, all in one transaction. Fix two: SELECT ... FOR UPDATE on the application row before checking. Fix three: rely on snapshot isolation with automatic detection if the database offers it, and retry on abort.",
+   "page": 256
+  },
+  {
+   "level": "apply",
+   "q": "A room-booking page checks for overlapping bookings and then inserts. Under snapshot isolation two users book the same slot. Why does FOR UPDATE not help, and what would?",
+   "hint": "Phantom: absence of rows.",
+   "answer": "The check finds zero rows, so there is no row to lock. This is write skew caused by a phantom. Options: run at serializable isolation (SSI or 2PL with index-range locks) and retry aborts; or materialize conflicts by pre-creating room-slot rows and locking the slot row first; or use a database constraint such as an exclusion or unique constraint on room and slot if available. Serializable is preferred, materializing is the last resort.",
+   "page": 262
+  },
+  {
+   "level": "apply",
+   "q": "Your backup job under read committed produces a copy where total balances do not match. Explain why and fix it.",
+   "hint": "Long-running read over changing data.",
+   "answer": "Under read committed each read sees the latest committed data at that moment, so a long scan observes some accounts before a transfer and others after it, which is read skew. Run the backup inside a snapshot isolation transaction (repeatable read in PostgreSQL or MySQL) so every read comes from one point in time. Because snapshots do not take read locks, normal writes continue. The backup transaction should be read-only to avoid conflicts.",
+   "page": 251
+  },
+  {
+   "level": "design",
+   "q": "Design the seat-allotment step of a national exam registration system that must never give one seat to two candidates, with a launch-day spike of many thousands of requests per second. Choose an isolation approach and explain trade-offs.",
+   "hint": "Hot rows, contention, partitioning by centre, retries.",
+   "answer": "Model seats per centre as rows or counters. Simplest safe option: a single conditional atomic statement per request, UPDATE centre SET free = free - 1 WHERE id=? AND free > 0, with a unique constraint on (candidate, exam) to stop double registration. This avoids check-then-act. To scale, partition by centre so most requests hit one partition; consider serial execution or stored procedures per partition. Under SSI, hot centres cause aborts, so cap retries with backoff and make requests idempotent with a request id. Read-only browsing uses snapshots or replicas.",
+   "page": 265
+  },
+  {
+   "level": "design",
+   "q": "Design a payments ledger where every transfer debits one account and credits another, and an auditor runs hour-long reconciliation reports. Which isolation levels and mechanisms would you choose for each?",
+   "hint": "Atomicity, invariants, snapshot for report, double-spend as write skew.",
+   "answer": "Transfers: one multi-object transaction containing both ledger entries, giving atomicity; the invariant debits equal credits is kept by the application code. Balance checks (no overdraft) are check-then-act, so use serializable isolation or lock the account row with FOR UPDATE and retry aborts. Add an idempotency key so retried requests post once. Reconciliation: a read-only snapshot transaction so it sees one consistent moment without blocking writers. Keep transactions short; send external notifications after commit, not inside.",
+   "page": 263
+  },
+  {
+   "level": "design",
+   "q": "You must choose between serial execution, 2PL and SSI for a read-heavy citizen-records service with occasional updates and long export reports. Recommend one and justify, noting what would change your mind.",
+   "hint": "Contention, latency predictability, memory, report duration.",
+   "answer": "SSI (or snapshot isolation plus targeted locks) fits best: readers and long exports run on snapshots with no locks, latency stays predictable, and conflicts are rare because writes are occasional. 2PL would let a long report block updates or vice versa. Serial execution needs data in memory and short transactions, which exports violate. I would change my mind if a few hot records were updated by many users (high contention causes aborts, suggesting locks or atomic operations) or if the data were small, in memory and partitionable, which suits serial execution.",
+   "page": 274
+  }
+ ],
+ "quiz": [
+  {
+   "q": "Two clients each read a counter at 42, add 1, and write back. The result is 43. Which guarantee, if added to read committed, prevents this?",
+   "options": [
+    "No dirty reads",
+    "No dirty writes",
+    "Atomic increment, or automatic lost-update detection",
+    "Durability"
+   ],
+   "answer": 2,
+   "why": "This is a lost update; neither dirty-read nor dirty-write rules apply since the second write follows a commit. Atomic operations or detection fix it.",
+   "page": 249
+  },
+  {
+   "q": "What does ACID atomicity actually guarantee?",
+   "options": [
+    "Other transactions never see partial results",
+    "If a fault occurs, partial writes are discarded so retry is safe",
+    "Two writers cannot touch the same row",
+    "Data survives power loss"
+   ],
+   "answer": 1,
+   "why": "ACID atomicity is abortability. Hiding partial results is isolation; surviving power loss is durability.",
+   "page": 238
+  },
+  {
+   "q": "Under snapshot isolation, a long-running report starts at time T. A transfer commits at T+5 minutes. What does the report see?",
+   "options": [
+    "The new balances after the transfer",
+    "A mix of old and new balances",
+    "The old balances, as of time T",
+    "It blocks until the transfer finishes"
+   ],
+   "answer": 2,
+   "why": "The transaction reads a frozen consistent snapshot; later commits are invisible and nobody blocks.",
+   "page": 252
+  },
+  {
+   "q": "Why is write skew not caught by lost-update detection?",
+   "options": [
+    "The transactions write different objects",
+    "It only happens at read committed",
+    "It needs two replicas",
+    "It is prevented by dirty-write locks"
+   ],
+   "answer": 0,
+   "why": "Detection looks for concurrent writes to the same object; write skew writes different rows based on a shared stale premise.",
+   "page": 260
+  },
+  {
+   "q": "Why does SELECT FOR UPDATE not stop two users from claiming the same username under snapshot isolation?",
+   "options": [
+    "It only works with replicas",
+    "Usernames are strings",
+    "The check returns no rows, so there is nothing to lock",
+    "It causes deadlocks"
+   ],
+   "answer": 2,
+   "why": "This is a phantom: the check is for absence. A unique constraint solves it simply.",
+   "page": 263
+  },
+  {
+   "q": "Which is true of two-phase locking compared with snapshot isolation?",
+   "options": [
+    "Readers and writers block each other under 2PL",
+    "Writers never block each other under 2PL",
+    "2PL allows write skew",
+    "2PL needs no deadlock handling"
+   ],
+   "answer": 0,
+   "why": "2PL makes reads take shared locks that block writers and vice versa; that gives serializability but poorer latency and more deadlocks.",
+   "page": 270
+  },
+  {
+   "q": "What is the main reason serial-execution databases require stored procedures?",
+   "options": [
+    "SQL cannot express transactions",
+    "To avoid idle time waiting for round trips from interactive clients",
+    "Stored procedures are always deterministic",
+    "Locks cannot be taken from the client"
+   ],
+   "answer": 1,
+   "why": "With one thread, waiting for the app between statements would waste the only worker.",
+   "page": 267
+  },
+  {
+   "q": "When does SSI decide to abort a transaction?",
+   "options": [
+    "As soon as it reads stale data",
+    "When it takes a lock held by another",
+    "At commit, if its premise was invalidated",
+    "Never; it blocks instead"
+   ],
+   "answer": 2,
+   "why": "SSI is optimistic: it proceeds, then at commit checks whether ignored or affected writes invalidated its reads. Delaying avoids aborting read-only transactions.",
+   "page": 276
+  },
+  {
+   "q": "Your cluster uses multi-leader replication and last-write-wins. Which statement is accurate about lost updates?",
+   "options": [
+    "Locks fully prevent them across leaders",
+    "LWW can silently discard concurrent updates",
+    "Compare-and-set is always safe",
+    "Snapshot isolation fixes them across nodes"
+   ],
+   "answer": 1,
+   "why": "Locks and compare-and-set assume one up-to-date copy. LWW keeps one write and drops others; commutative operations or merging avoid loss.",
+   "page": 259
+  },
+  {
+   "q": "A team says 'we use PostgreSQL, which is ACID, so double-booking cannot happen.' What is the flaw?",
+   "options": [
+    "PostgreSQL is not ACID",
+    "Default read committed and even snapshot isolation allow write skew",
+    "ACID forbids check-then-act",
+    "Double-booking needs replication"
+   ],
+   "answer": 1,
+   "why": "Default levels are weaker than serializable; the check-then-insert pattern needs serializable, constraints or locks.",
+   "page": 247
+  }
+ ],
+ "quick_revision": [
+  "A transaction groups reads and writes into one unit: commit everything or abort and discard everything, so retry is safe.",
+  "ACID labels are vague; check what a database really provides, especially for isolation.",
+  "ACID atomicity means abortability on failure, not concurrency visibility.",
+  "ACID consistency is the application's invariants; the database only supports it via atomicity and isolation.",
+  "Durability is risk reduction: disk, log, replicas and backups together, never absolute.",
+  "Single-object atomicity is nearly universal; multi-object transactions keep foreign keys, denormalized data and indexes in sync.",
+  "Retry only transient errors, with backoff and idempotency; external side effects are not rolled back.",
+  "Read committed: no dirty reads, no dirty writes; allows read skew and lost updates.",
+  "Snapshot isolation (MVCC) gives each transaction a consistent view; readers and writers do not block each other.",
+  "Snapshot isolation is called repeatable read in PostgreSQL and MySQL, serializable in Oracle; names mislead.",
+  "Lost update fixes: atomic operations, explicit locks, automatic detection, compare-and-set.",
+  "Last-write-wins in replicated databases loses updates; commutative operations or merging help.",
+  "Write skew: check-then-act on a shared premise, writing different objects; only serializable prevents it automatically.",
+  "Phantoms: writes that change a search result; no row to lock, so use index-range locks, serializable, or materialized conflicts.",
+  "Serial execution: one thread, in-memory data, stored procedures, partition by key; cross-partition work is slow.",
+  "2PL: shared and exclusive locks held to the end; serializable but slow, deadlock-prone, unstable latency.",
+  "SSI: optimistic snapshot reads, abort at commit if premise outdated; good for read-heavy, hurt by contention.",
+  "2PL (locking) is not 2PC (distributed commit)."
+ ],
+ "handson": [
+  {
+   "title": "Lost update on a counter, then the atomic fix",
+   "concept": "Preventing lost updates",
+   "page": 256,
+   "goal": "See many threads lose increments with read-modify-write and none with one atomic UPDATE statement.",
+   "lang": "python",
+   "code": "import sqlite3, threading, time\n\ndb = sqlite3.connect(\":memory:\", check_same_thread=False)\ndb.execute(\"CREATE TABLE counters (k TEXT PRIMARY KEY, v INTEGER)\")\nstmt_lock = threading.Lock()  # one SQL statement runs at a time, like a DB engine\n\ndef run(sql, args=()):\n    with stmt_lock:\n        return db.execute(sql, args).fetchall()\n\ndef reset():\n    run(\"DELETE FROM counters\")\n    run(\"INSERT INTO counters VALUES ('hits', 0)\")\n\ndef unsafe_increment():\n    v = run(\"SELECT v FROM counters WHERE k='hits'\")[0][0]   # read\n    time.sleep(0.001)                                        # app logic\n    run(\"UPDATE counters SET v=? WHERE k='hits'\", (v + 1,))  # write back\n\ndef atomic_increment():\n    run(\"UPDATE counters SET v = v + 1 WHERE k='hits'\")      # one atomic step\n\ndef hammer(fn, threads=8, each=25):\n    def work():\n        for _ in range(each):\n            fn()\n    ts = [threading.Thread(target=work) for _ in range(threads)]\n    [t.start() for t in ts]; [t.join() for t in ts]\n    return run(\"SELECT v FROM counters WHERE k='hits'\")[0][0]\n\nexpected = 8 * 25\nreset(); print(\"read-modify-write:\", hammer(unsafe_increment), \"expected\", expected)\nreset(); print(\"atomic UPDATE    :\", hammer(atomic_increment), \"expected\", expected)\n",
+   "run": "python handson.py",
+   "expect": "The read-modify-write line prints a total far below 200 (varies each run); the atomic UPDATE line prints exactly 200.",
+   "try_next": "Remove the sleep in unsafe_increment and rerun; losses shrink but usually do not vanish, showing why testing rarely catches races."
+  },
+  {
+   "title": "Write skew with two on-call doctors",
+   "concept": "Preventing write skew and phantoms",
+   "page": 260,
+   "goal": "Show a check-then-act race leaves zero doctors on call, and that serializing the check and act keeps one.",
+   "lang": "python",
+   "code": "import threading, time\n\ndef scenario(safe):\n    doctors = {\"Alice\": True, \"Bob\": True}      # on_call flags\n    gate = threading.Barrier(2)\n    lock = threading.Lock()\n\n    def go_off_call(name):\n        def body():\n            snapshot = dict(doctors)             # snapshot taken at start\n            on_call = sum(snapshot.values())     # check\n            if not safe:\n                gate.wait()                      # both check before either writes\n            time.sleep(0.01)\n            if on_call >= 2:                     # act on a possibly stale premise\n                doctors[name] = False\n        if safe:\n            with lock:                           # serialize check+act\n                body()\n        else:\n            body()\n\n    ts = [threading.Thread(target=go_off_call, args=(n,)) for n in doctors]\n    [t.start() for t in ts]; [t.join() for t in ts]\n    return sum(doctors.values())\n\nprint(\"snapshot-style check-then-act, doctors still on call:\", scenario(False))\nprint(\"serialized check-then-act,     doctors still on call:\", scenario(True))\n",
+   "run": "python handson.py",
+   "expect": "First line shows 0 doctors on call (rule broken); second shows 1, because the second transaction sees the first's change.",
+   "try_next": "Add a third doctor and require at least two on call; watch how the broken run can still drop below the minimum."
+  },
+  {
+   "title": "A tiny MVCC snapshot store",
+   "concept": "Implementing snapshot isolation",
+   "page": 252,
+   "goal": "See that a reader keeps a consistent view while a transfer commits, and that old versions are retained.",
+   "lang": "python",
+   "code": "class MVCC:\n    def __init__(self):\n        self.versions = {}   # key -> list of (commit_id, value)\n        self.clock = 0       # id of the latest commit\n    def begin(self):\n        return self.clock    # snapshot = everything committed so far\n    def read(self, snap, key):\n        for cid, val in reversed(self.versions.get(key, [])):\n            if cid <= snap:\n                return val\n    def commit(self, writes):\n        self.clock += 1\n        for k, v in writes.items():\n            self.versions.setdefault(k, []).append((self.clock, v))\n        return self.clock\n\ndb = MVCC()\ndb.commit({\"acct1\": 500, \"acct2\": 500})\n\nreader = db.begin()\nprint(\"reader starts, sees:\", db.read(reader, \"acct1\"), db.read(reader, \"acct2\"))\n\n# a transfer of 100 commits while the reader is still running\ndb.commit({\"acct1\": 600, \"acct2\": 400})\n\ntotal = db.read(reader, \"acct1\") + db.read(reader, \"acct2\")\nprint(\"old reader after transfer, total =\", total)\n\nfresh = db.begin()\nprint(\"new reader sees:\", db.read(fresh, \"acct1\"), db.read(fresh, \"acct2\"),\n      \"total =\", db.read(fresh, \"acct1\") + db.read(fresh, \"acct2\"))\nprint(\"versions kept for acct1:\", db.versions[\"acct1\"])\n",
+   "run": "python handson.py",
+   "expect": "The old reader sees 500 and 500 (total 1000) even after the transfer; a new reader sees 600 and 400 (also 1000); acct1 holds two versions.",
+   "try_next": "Add a garbage-collect method that drops versions older than the oldest open snapshot, and check the old reader still works."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "India public platform",
+   "system": "UPI payment transfer (illustrative)",
+   "concept": "Atomicity and durability",
+   "page": 238,
+   "how": "A transfer must debit one account and credit another, or neither; participating banks must retry safely after timeouts using unique transaction references so a lost acknowledgement does not double-debit (illustrative).",
+   "lesson": "All-or-nothing plus idempotent retry keys is what makes payment timeouts survivable."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "Railway ticket booking at release time (illustrative)",
+   "concept": "Write skew and lost updates",
+   "page": 262,
+   "how": "Thousands of users compete for the last berths; the system needs a check-and-reserve that cannot hand one seat to two people, e.g. a conditional update on free count plus a unique key on seat (illustrative).",
+   "lesson": "Make check-then-act a single atomic or constrained step rather than two separate queries."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "PostgreSQL serializable level",
+   "concept": "Serializable snapshot isolation",
+   "page": 274,
+   "how": "PostgreSQL has offered serializable isolation based on SSI since version 9.1, aborting transactions whose premise was invalidated; applications must be prepared to retry them.",
+   "lesson": "Serializable can be cheap enough to use, provided the application retries aborted transactions."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "In-memory stores running stored procedures",
+   "concept": "Actual serial execution",
+   "page": 266,
+   "how": "VoltDB, Redis and Datomic run transactions on a single thread in memory, with whole procedures submitted ahead of time, and partition data to use more cores.",
+   "lesson": "Removing concurrency by design works if transactions are tiny and data fits in memory."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Learner enrolment and certificate issue (illustrative)",
+   "concept": "Atomicity, retries, idempotency",
+   "page": 245,
+   "how": "A partner callback marks a course complete and triggers one certificate. A retry after a lost acknowledgement could issue two unless the certificate table has a unique key on learner and course and the write is one transaction (illustrative).",
+   "lesson": "Pair transactions with unique keys so retries and duplicate events cannot create duplicates."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Dashboard export during launch-week enrolments (illustrative)",
+   "concept": "Snapshot isolation",
+   "page": 251,
+   "how": "A staff report scans lakhs of enrolments for an hour while new ones keep arriving; running it on a snapshot gives totals that reconcile, without stalling sign-ups.",
+   "lesson": "Give long reads a snapshot so reports are consistent and writers stay unblocked."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Two people booking the last cinema seat",
+   "concept": "Phantoms and write skew",
+   "page": 263,
+   "how": "Both check the seat map and see seat F7 free, then both press pay; without a unique constraint on show and seat, both bookings are stored.",
+   "lesson": "A uniqueness rule in the database is the simplest guard against check-then-insert races."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Weak isolation losing money",
+   "concept": "Weak isolation levels",
+   "page": 247,
+   "how": "The book notes concurrency bugs under weak isolation have caused real financial losses and audits, even on databases usually called ACID, because their default levels allow anomalies.",
+   "lesson": "Know your database's actual isolation level; the ACID label does not protect you."
+  }
+ ],
+ "connections": [
+  "Ch 5 Replication: replication lag causes inconsistent reads, and multi-leader or leaderless writes make locks and compare-and-set inapplicable; conflict merging replaces them.",
+  "Ch 6 Partitioning: serial execution scales only if transactions stay within one partition; cross-partition transactions need coordination.",
+  "Ch 8 Trouble with distributed systems: partial failures and unreliable networks make lost acknowledgements and retries harder.",
+  "Ch 9 Consistency and consensus: distributed transactions and two-phase commit extend atomicity across nodes."
+ ],
+ "interview": [
+  {
+   "q": "Design a seat or ticket booking system that never double-books under heavy concurrent load.",
+   "points": [
+    "Name the anomaly: check-then-act is write skew or lost update under snapshot isolation",
+    "Prefer one conditional atomic UPDATE or a unique constraint on seat",
+    "Otherwise serializable isolation with retry, or lock rows with FOR UPDATE",
+    "Hot seats cause contention; partition by show or queue requests",
+    "Idempotency key so retries do not double-book"
+   ]
+  },
+  {
+   "q": "Explain the isolation levels and which anomalies each allows.",
+   "points": [
+    "Read committed: no dirty reads or writes; allows read skew, lost update, write skew",
+    "Snapshot isolation: adds consistent snapshots; still allows write skew (and lost updates on some databases)",
+    "Serializable: prevents all",
+    "Database names differ: repeatable read vs serializable",
+    "Implementations: serial, 2PL, SSI"
+   ]
+  },
+  {
+   "q": "How does MVCC work and why do readers not block writers?",
+   "points": [
+    "Each row version tagged with creating and deleting transaction ids",
+    "Snapshot defined by which transactions had committed at start",
+    "Updates create new versions rather than overwrite",
+    "Visibility rules ignore later, in-progress and aborted writers",
+    "Garbage collection removes unneeded versions"
+   ]
+  },
+  {
+   "q": "When would you choose serial execution, 2PL or SSI?",
+   "points": [
+    "Serial: short in-memory transactions, partitioned, stored procedures",
+    "2PL: high contention, tolerate latency variance, deadlock retries",
+    "SSI: read-heavy, low contention, predictable latency",
+    "Abort-and-retry cost under optimistic control",
+    "Cross-partition costs"
+   ]
+  }
+ ]
+}
