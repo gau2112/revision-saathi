@@ -12,3 +12,6 @@ __pycache__/
 books/*/private/
 books/*/case-brief.md
 .private-names
+# private documents (rs.py new --private)
+books/private-*/
+docs/private-*/

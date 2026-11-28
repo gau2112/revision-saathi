@@ -120,7 +120,7 @@ details{margin:6px 0}summary{cursor:pointer;color:var(--acc)}input[type=search]{
 </style></head><body><header><a href="#/">__TITLE__</a><span class="sp"></span><a class="due" href="#/review" id="due"></a></header><main id="m"></main>
 <script>
 const BOOK=__DATA__;const KEY='rs:'+BOOK.slug;
-let S;try{S=JSON.parse(localStorage.getItem(KEY))||{}}catch(e){S={}}S.c=S.c||{};S.q=S.q||{};S.w=S.w||{};S.x=S.x||{};
+let S;try{S=JSON.parse(localStorage.getItem(KEY))||{}}catch(e){S={}}S.c=S.c||{};S.q=S.q||{};S.w=S.w||{};S.x=S.x||{};S.r=S.r||{};S.i=S.i||{};
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const today=()=>Math.floor(Date.now()/864e5);
@@ -137,29 +137,42 @@ function grade(c,g){const s=S.c[c.id]||{ivl:0,ease:2.5,n:0};
 const front=c=>c.type==='cloze'?esc(c.text).replace(/\{\{c\d+::(.+?)(::.+?)?\}\}/g,'<span class="cz">[ … ]</span>'):esc(c.front);
 const back=c=>c.type==='cloze'?esc(c.text).replace(/\{\{c\d+::(.+?)(::.+?)?\}\}/g,'<span class="cz">$1</span>')+(c.extra?`<div class="mut">${esc(c.extra)}</div>`:''):esc(c.back);
 function stats(id){const p=P(id);if(!p)return 0;const w=(S.w[id]||0)/p.walkthrough.length,l=p.cards.filter(c=>S.c[c.id]&&S.c[c.id].n>0).length/p.cards.length,q=(S.q[id]||0);return Math.round((w+l+q)/3*100)}
+function rec(id,k,v){S.r[id]=S.r[id]||{};S.r[id][k]=v;save()}
+function recBox(id,k,ph){const v=(S.r[id]||{})[k]||'';return `<textarea rows="4" style="width:100%;font:inherit;padding:9px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--ink)" placeholder="${ph}" oninput="rec('${id}','${k}',this.value)">${esc(v)}</textarea>`}
+function ivSave(id,k,f,v){S.i[id]=S.i[id]||{};S.i[id][k]=S.i[id][k]||{};S.i[id][k][f]=v;save()}
+function ivScore(id,k,n){const t=document.querySelectorAll(`#iv${k} input[type=checkbox]`);let c=0;t.forEach(x=>{if(x.checked)c++});ivSave(id,k,'score',c+'/'+n);ivSave(id,k,'ticks',[...t].map(x=>x.checked));document.getElementById('ivs'+k).textContent=`Covered ${c} of ${n} key points`}
 function home(){let h=`<h1>${esc(BOOK.title)}</h1><p class="mut">${Object.keys(BOOK.packs).length} of ${BOOK.chapters.length} chapters ready. Each chapter: walkthrough → cards → quiz. Review due cards daily (10 min).</p>
 <div class="box row"><button class="p" onclick="location.hash='#/review'">Review cards</button><a href="#/search"><button>Search terms</button></a><span class="mut">Progress is saved in this browser.</span></div>`;
  let part='';for(const c of BOOK.chapters){if(c.part&&c.part!==part){part=c.part;h+=`<h2>${esc(part)}</h2>`}const p=P(c.id),pc=stats(c.id);
  h+=`<a class="ch box ${p?'':'off'}" href="#/ch/${c.id}/walk"><b>${esc(c.title)}</b><div class="mut">pp. ${c.pages[0]}–${c.pages[1]} · ${p?`${p.minutes||'~25'} min · ${p.cards.length} cards · ${pc}% done`:'not built yet'}</div>${p?`<div class="bar"><i style="width:${pc}%"></i></div>`:''}</a>`}
  return h}
-const TABS=[['walk','Walkthrough'],['cards','Cards'],['quiz','Quiz'],['hands','Hands-on'],['real','Real world'],['ex','Exercises'],['trade','Trade-offs'],['terms','Terms'],['quick','Quick revision'],['iv','Interview']];
+const ALLTABS=[['walk','Walkthrough'],['cards','Cards'],['quiz','Quiz'],['hands','Hands-on','handson'],['clauses','Clauses','clauses'],['claims','Claims','claims'],['numbers','Numbers','numbers'],['risks','Risks','risks'],['amb','Open questions','ambiguities'],['check','Checklist','checklist'],['critique','Critique','critique'],['real','Real world','real_world'],['ex','Exercises'],['trade','Trade-offs','tradeoffs'],['terms','Terms'],['quick','Quick revision'],['iv','Interview','interview']];
+const TABS_FOR=p=>ALLTABS.filter(t=>!t[2]||(p[t[2]]||[]).length);const PG=BOOK.page_kind==='virtual'?'loc.':'p.';
 function chap(id,tab,arg){const p=P(id);if(!p)return home();const c=BOOK.chapters.find(x=>x.id===id);
- let h=`<div class="mut">${esc(c.part||'')}</div><h1>${esc(p.title||c.title)}</h1><div class="tabs">${TABS.map(([k,l])=>`<a class="${k===tab?'on':''}" href="#/ch/${id}/${k}">${l}</a>`).join('')}</div>`;
+ let h=`<div class="mut">${esc(c.part||'')}</div><h1>${esc(p.title||c.title)}</h1><div class="tabs">${TABS_FOR(p).map(([k,l])=>`<a class="${k===tab?'on':''}" href="#/ch/${id}/${k}">${l}</a>`).join('')}</div>`;
  if(tab==='walk'){const i=Math.min(+(arg??0),p.walkthrough.length);
+  if(i===0)h+=`<div class="box"><p><b>Recall first (1 min).</b> <span class="mut">Before reading: what do you already know or expect here? 2-3 lines, rough is fine. Writing first makes the reading stick.</span></p>${recBox(id,'pre','e.g. replication = copies of data on several machines; leader takes writes…')}</div>`;
   if(i===0)h+=`<div class="box"><p><b>Big idea.</b> ${esc(p.big_idea)}</p><p><b>Why it matters.</b> ${esc(p.why_it_matters||'')}</p><p><b>In simple words.</b> ${esc(p.eli5)}</p></div>`;
   if(i<p.walkthrough.length){const s=p.walkthrough[i];S.w[id]=Math.max(S.w[id]||0,i+1);save();
    h+=`<div class="box"><div class="mut">Step ${i+1} of ${p.walkthrough.length} · ${esc(s.section||'')} · p. ${s.page}</div><h2>${esc(s.concept)}</h2><p>${esc(s.explain)}</p>${s.example?`<p><b>Example.</b> ${esc(s.example)}</p>`:''}${s.diagram?`<pre>${esc(s.diagram)}</pre>`:''}${s.pitfall?`<p class="pit"><b>Trap:</b> ${esc(s.pitfall)}</p>`:''}${s.remember?`<p class="rem">${esc(s.remember)}</p>`:''}</div>`;
    h+=`<div class="row">${i>0?`<a href="#/ch/${id}/walk/${i-1}"><button>← Back</button></a>`:''}<a href="#/ch/${id}/walk/${i+1}"><button class="p">${i+1<p.walkthrough.length?'Next →':'Finish'}</button></a></div>`}
-  else h+=`<div class="box"><h2>Walkthrough done ✓</h2><p>Now lock it in: <a href="#/ch/${id}/cards">cards</a>, then the <a href="#/ch/${id}/quiz">quiz</a>.</p>${(p.connections||[]).length?'<p class="mut">Connections: '+p.connections.map(esc).join(' · ')+'</p>':''}</div>`}
+  else h+=`<div class="box"><h2>Close the book: recall</h2><p class="mut">From memory, the 3-5 most important ideas of this chapter. Then compare.</p>${recBox(id,'post','1. … 2. … 3. …')}<details><summary>Compare with the quick revision</summary><ul>${p.quick_revision.slice(0,8).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>${(S.r[id]||{}).pre?`<p class="mut"><b>What you wrote before reading:</b> ${esc(S.r[id].pre)}</p>`:''}</details></div><div class="box"><h2>Walkthrough done ✓</h2><p>Now lock it in: <a href="#/ch/${id}/cards">cards</a>, then the <a href="#/ch/${id}/quiz">quiz</a>.</p>${(p.connections||[]).length?'<p class="mut">Connections: '+p.connections.map(esc).join(' · ')+'</p>':''}</div>`}
  if(tab==='cards')return h+cardsView(dueList(id),id);
  if(tab==='quiz'){h+=`<div id="qz"></div>`;setTimeout(()=>quiz(id,0,0),0)}
  if(tab==='hands')h+=(p.handson||[]).map((x,i)=>`<div class="box"><h2>${esc(x.title)}</h2><div class="mut">${esc(x.concept||'')} · p. ${x.page}</div><p>${esc(x.goal||'')}</p><pre id="code${i}">${esc(x.code)}</pre><div class="row"><button onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('code${i}').textContent).then(()=>this.textContent='Copied ✓')">Copy code</button><span class="mut">Save as handson.py, run: <code>${esc(x.run||'python handson.py')}</code></span></div><p><b>What you will see.</b> ${esc(x.expect||'')}</p>${x.try_next?`<p class="rem">Try next: ${esc(x.try_next)}</p>`:''}</div>`).join('')||'<p class="mut">None for this chapter yet.</p>';
+ if(tab==='clauses')h+=(p.clauses||[]).map(x=>`<div class="box"><span class="tag">${esc(x.ref)}</span><span class="mut">${PG} ${x.page}</span><p><b>Says.</b> ${esc(x.says)}</p><p><b>Means.</b> ${esc(x.means)}</p>${x.watch_out?`<p class="pit"><b>Watch out:</b> ${esc(x.watch_out)}</p>`:''}</div>`).join('');
+ if(tab==='risks')h+=`<div class="box"><table><tr><th>Risk</th><th>Impact</th><th>Mitigation</th></tr>${(p.risks||[]).map(x=>`<tr><td>${esc(x.risk)} <span class="mut">${PG} ${x.page}</span></td><td>${esc(x.impact)}</td><td>${esc(x.mitigation)}</td></tr>`).join('')}</table></div>`;
+ if(tab==='amb')h+=(p.ambiguities||[]).map(x=>`<div class="box"><p><b>${esc(x.issue)}</b> <span class="mut">${PG} ${x.page}</span></p><p class="rem">Ask: ${esc(x.question)}</p></div>`).join('');
+ if(tab==='check')h+=`<div class="box">${(p.checklist||[]).map(x=>`<label style="display:block;margin:6px 0"><input type="checkbox"> ${esc(x)}</label>`).join('')}</div>`;
+ if(tab==='claims')h+=(p.claims||[]).map(x=>`<div class="box"><span class="tag">${esc(x.strength)}</span><span class="mut">${PG} ${x.page}</span><p><b>${esc(x.claim)}</b></p><p>${esc(x.evidence)}</p></div>`).join('');
+ if(tab==='numbers')h+=`<div class="box"><table>${(p.numbers||[]).map(x=>`<tr><td><b>${esc(x.figure)}</b></td><td>${esc(x.meaning)} <span class="mut">${PG} ${x.page}</span></td></tr>`).join('')}</table></div>`;
+ if(tab==='critique')h+=`<div class="box"><ul>${(p.critique||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`;
  if(tab==='real')h+=(p.real_world||[]).map(x=>`<div class="box"><span class="tag">${esc(x.dimension||'Example')}</span><b>${esc(x.system)}</b><div class="mut">${esc(x.concept||'')}${x.page?' · p. '+x.page:''}</div><p>${esc(x.how)}</p>${x.lesson?`<p class="rem">${esc(x.lesson)}</p>`:''}</div>`).join('')||'<p class="mut">None for this chapter yet.</p>';
  if(tab==='ex')h+=p.exercises.map((e,i)=>`<div class="box"><span class="tag">${esc(e.level)}</span><span class="mut">p. ${e.page}</span><p><b>${i+1}.</b> ${esc(e.q)}</p>${e.hint?`<details><summary>Hint</summary><p>${esc(e.hint)}</p></details>`:''}<details><summary>Model answer</summary><p>${esc(e.answer)}</p></details></div>`).join('');
  if(tab==='trade')h+=(p.tradeoffs||[]).map(t=>`<div class="box"><h2>${esc(t.topic)} <span class="mut">p. ${t.page}</span></h2><table><tr><th></th><th>Good</th><th>Bad</th><th>Use when</th></tr>${t.options.map(o=>`<tr><td><b>${esc(o.name)}</b></td><td>${esc(o.good)}</td><td>${esc(o.bad)}</td><td>${esc(o.use_when)}</td></tr>`).join('')}</table></div>`).join('')||'<p class="mut">None for this chapter.</p>';
  if(tab==='terms')h+=`<div class="box"><table>${p.terms.map(t=>`<tr><td><b>${esc(t.term)}</b></td><td>${esc(t.meaning)} <span class="mut">p. ${t.page}</span></td></tr>`).join('')}</table></div>`;
  if(tab==='quick')h+=`<div class="box"><p><i>${esc(p.big_idea)}</i></p><ul>${p.quick_revision.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`;
- if(tab==='iv')h+=(p.interview||[]).map(q=>`<div class="box"><p><b>${esc(q.q)}</b></p><details><summary>Key points</summary><ul>${(q.points||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul></details></div>`).join('')||'<p class="mut">None for this chapter.</p>';
+ if(tab==='iv')h+=`<p class="mut">Answer out loud or in writing first, then open the key points and tick what you covered. For a live grilling, ask Claude: "interview me on ${id}".</p>`+((p.interview||[]).map((q,k)=>{const st=(S.i[id]||{})[k]||{},n=(q.points||[]).length;return `<div class="box" id="iv${k}"><p><b>${esc(q.q)}</b></p><textarea rows="4" style="width:100%;font:inherit;padding:9px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--ink)" placeholder="Your answer…" oninput="ivSave('${id}',${k},'ans',this.value)">${esc(st.ans||'')}</textarea><details><summary>Key points (${n})</summary>${(q.points||[]).map((x,j)=>`<label style="display:block;margin:6px 0"><input type="checkbox" ${(st.ticks||[])[j]?'checked':''} onchange="ivScore('${id}',${k},${n})"> ${esc(x)}</label>`).join('')}</details><div class="mut" id="ivs${k}">${st.score?'Covered '+st.score.replace('/',' of ')+' key points':''}</div></div>`}).join('')||'<p class="mut">None for this chapter.</p>');
  return h}
 let Q=[];function cardsView(list,ch){Q=list;window._ch=ch;return `<div id="fc"></div>`+(setTimeout(()=>showCard(false),0),'')}
 function showCard(open){const el=document.getElementById('fc');if(!el)return;setDue();
@@ -194,10 +207,13 @@ def main():
     name = a.name or re.sub(r'\s+', ' ', man['title']).title()
     out = bd / 'site'; out.mkdir(exist_ok=True)
     data = {'title': name, 'slug': re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-'),
+            'mode': man.get('mode', 'technical'), 'page_kind': man.get('page_kind', 'pdf'),
             'chapters': [{'id': c['id'], 'title': c['title'], 'part': c.get('part'), 'pages': c['pages']} for c in man['chapters']],
             'packs': packs}
     page = lambda d, robots: APP.replace('__TITLE__', html.escape(name)).replace('__ROBOTS__', robots).replace('__DATA__', json.dumps(d, ensure_ascii=False).replace('</', '<\\/'))
     (out / 'revision.html').write_text(page(data, ''), encoding='utf-8')
+    if a.public and man.get('private'):
+        sys.exit('This document is marked private in manifest.json: no public build. Remove --public.')
     if a.public:
         import copy
         pub = copy.deepcopy(data); pub['public'] = True

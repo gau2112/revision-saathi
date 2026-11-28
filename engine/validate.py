@@ -37,12 +37,20 @@ def check(path, man, textdir):
         return [f'not valid JSON: {e}'], []
     for k in REQ:
         if k not in d: err.append(f'missing key: {k}')
+    mode = man.get('mode', 'technical')
+    nwords = next((c['words'] for c in man['chapters'] if c['id'] == path.stem), 9000)
+    scale = 0.5 if nwords < 4000 else 1.0
     for k, (lo, hi) in RANGES.items():
         n = len(d.get(k, []))
-        if n < lo or n > hi: warn.append(f'{k}: {n} items (expected {lo}-{hi})')
+        lo_ = max(3, int(lo * scale))
+        if n < lo_ or n > hi: warn.append(f'{k}: {n} items (expected {lo_}-{hi})')
+    extra = {'policy': {'clauses': 5, 'risks': 3, 'ambiguities': 2, 'checklist': 5},
+             'report': {'claims': 4, 'numbers': 3, 'critique': 3}}.get(mode, {})
+    for k, lo in extra.items():
+        if len(d.get(k, [])) < max(2, int(lo * scale)): warn.append(f'{mode} mode: {k} has {len(d.get(k, []))} items (aim {lo}+)')
     ch = next((c for c in man['chapters'] if c['id'] == path.stem), None)
     lo, hi = (ch['pages'] if ch else (0, 10 ** 6))
-    for k in ('walkthrough', 'tradeoffs', 'terms', 'cards', 'exercises', 'quiz', 'real_world'):
+    for k in ('walkthrough', 'tradeoffs', 'terms', 'cards', 'exercises', 'quiz', 'real_world', 'clauses', 'risks', 'ambiguities', 'claims', 'numbers'):
         for i, it in enumerate(d.get(k, [])):
             p = it.get('page')
             if k == 'real_world' and p is None:
@@ -70,7 +78,7 @@ def check(path, man, textdir):
             pos[a] += 1
     if d.get('quiz') and pos and max(pos.values()) > 0.6 * len(d['quiz']):
         warn.append(f'quiz answers mostly in one position: {dict(pos)}')
-    if sum(1 for e in d.get('exercises', []) if e.get('level') == 'design') < 2:
+    if mode == 'technical' and sum(1 for e in d.get('exercises', []) if e.get('level') == 'design') < 2:
         warn.append('fewer than 2 design-level exercises')
     for i, s in enumerate(d.get('walkthrough', [])):
         n = len(s.get('explain', '').split())
@@ -95,11 +103,11 @@ def check(path, man, textdir):
             err.append(f'handson[{i}]: uses {risky.search(code).group(1)}; not allowed in study code')
         if len(code.splitlines()) > 60:
             warn.append(f'handson[{i}]: {len(code.splitlines())} lines (aim ≤ 45)')
-    if not d.get('handson'): warn.append('no hands-on code')
+    if mode == 'technical' and not d.get('handson'): warn.append('no hands-on code')
     if not d.get('real_world'): warn.append('no real-world examples')
     for k_ in ('my_project', 'case_study'):
         if k_ in d: err.append(f'{k_} is retired: put these in real_world (dimension "Large government portal")')
-    if len({x.get('dimension') for x in d.get('real_world', [])}) < 4: warn.append('real_world covers fewer than 4 dimensions')
+    if mode == 'technical' and len({x.get('dimension') for x in d.get('real_world', [])}) < 4: warn.append('real_world covers fewer than 4 dimensions')
     # names that must never appear (one per line in the git-ignored file .private-names at the repo root)
     nf = pathlib.Path(__file__).resolve().parent.parent / '.private-names'
     names = [x.strip() for x in nf.read_text(encoding='utf-8').splitlines() if x.strip()] if nf.exists() else []

@@ -69,3 +69,28 @@ One JSON file per chapter, UTF-8. Everything is in the writer's **own words**. N
 - Nothing that is not supported by the chapter, except clearly marked fresh examples.
 - Hands-on code is written fresh for learning (never copied from the book or from the learner's project code). It must be safe to run: no network, no deleting files, no installs.
 - "Large government portal" examples take inspiration from `case-brief.md` but stay generic: never name a real project, mission, organisation or vendor; round illustrative numbers only.
+
+## Modes (from `manifest.json` -> `mode`)
+
+The common core is required in every mode: big_idea, why_it_matters, eli5, walkthrough, terms, cards, exercises, quiz, quick_revision, connections, interview. Counts scale with chapter length: for a short unit (under ~4,000 words), about half the usual counts is right.
+
+**technical** (books on software, data, engineering): everything above. `handson` holds 1-3 safe stdlib-Python programs. `real_world` has 5-8 items across at least 4 dimensions.
+
+**policy** (RFPs, tenders, scheme guidelines, concept notes, Acts, SOPs): `handson` stays empty and these are added:
+```json
+"clauses":     [ { "ref": "Clause 4.2 / Section 3 / Annexure B", "says": "plain-words summary", "means": "what it means in practice", "watch_out": "trap, dependency or ambiguity", "page": 12 } ],   // 5-15
+"risks":       [ { "risk": "...", "impact": "...", "mitigation": "...", "page": 14 } ],     // 3-8
+"ambiguities": [ { "issue": "what is unclear or missing", "question": "the exact question to raise (pre-bid query, file note, meeting)", "page": 9 } ],   // 2-8
+"checklist":   [ "compliance or readiness item a reviewer must tick" ]                            // 5-15
+```
+Exercises use realistic scenarios ("A bidder offers X; is it eligible under clause Y?"). `real_world` (3-6) gives comparable schemes or precedents in India or abroad, marked '(illustrative)' if unsure.
+
+**report** (research papers, studies, white papers, audit reports): `handson` stays empty and these are added:
+```json
+"claims":   [ { "claim": "...", "evidence": "what supports it in the document", "strength": "strong|moderate|weak", "page": 7 } ],   // 4-12
+"numbers":  [ { "figure": "Rs 2,400 crore / 37% / 2019-24", "meaning": "what it measures and why it matters", "page": 5 } ],  // 3-15
+"critique": [ "a limitation, gap, bias or open question a sharp reader would raise" ]   // 3-8
+```
+
+For virtual pages (`page_kind: virtual`, used by DOCX/EPUB/MD), `page` is the `[p. N]` marker number, shown as "loc." in the app.
+Private documents (`manifest.private: true`) are built only locally and are never published or committed.
