@@ -1,0 +1,1038 @@
+{
+ "id": "ch05",
+ "title": "Replication",
+ "pages": [
+  167,
+  212
+ ],
+ "minutes": 50,
+ "big_idea": "Replication keeps copies of data on several machines for latency, availability and read capacity, and the hard part is propagating changes. Single-leader is simplest but lags; multi-leader and leaderless are more fault-tolerant but allow concurrent writes, which must be detected and merged without losing data.",
+ "why_it_matters": "Every real database design involves choosing sync vs async, handling failover, and reasoning about stale reads, and interviews probe exactly these trade-offs. Knowing the lag anomalies, quorum math and conflict handling lets you justify a replication design and its failure behaviour.",
+ "eli5": "Imagine a head librarian who writes every change into the master register, and branch libraries copy the register by post. A branch may be a few days behind, so you might not see the book you donated yesterday. If the head librarian vanishes, a branch must take over, but may miss recent entries. Alternatively, let every branch write, and sort out clashes later, like two clerks renaming the same book differently. Or ask a few branches at once and trust the freshest answer.",
+ "walkthrough": [
+  {
+   "concept": "Why replicate, and why changes are the hard part",
+   "section": "Replication",
+   "page": 167,
+   "explain": "Replication means keeping the same data on several machines linked by a network. There are three reasons: put data near users to cut latency, keep working when some machines fail (availability), and spread read traffic over more machines (read throughput). This chapter assumes the whole dataset fits on one machine, so every node holds a full copy; splitting data across machines is a later topic. If the data never changed, you would copy it once and be done. All the difficulty is in propagating changes. The chapter covers three families of algorithm: single-leader, multi-leader and leaderless. Almost every distributed database uses one of them, and each trades simplicity against resilience.",
+   "example": "A national portal serves its course catalogue from copies in two regions so a learner in the south does not wait on a server in the north.",
+   "pitfall": "Assuming replication is just copying; the real problem is keeping copies agreeing while writes keep arriving.",
+   "remember": "Copying static data is easy; replicating changes is the whole problem."
+  },
+  {
+   "concept": "Leader-based replication and sync vs async",
+   "section": "Leaders and Followers",
+   "page": 168,
+   "explain": "In leader-based replication one replica is the leader (primary). All writes go to it; it stores them and streams the change, in order, to followers (read replicas), which apply them in the same order. Reads can go to any replica. The key choice is whether the leader waits for followers before telling the client 'done'. Synchronous means it waits: the follower is guaranteed current, but if that follower stalls, writes stall. Asynchronous means it does not wait: writes stay fast, but a confirmed write can be lost if the leader dies before followers get it. Making all followers synchronous is impractical, so real systems often make one follower synchronous and the rest async (semi-synchronous), guaranteeing two up-to-date copies.",
+   "example": "A leader with one sync follower in the same city and two async followers in other regions.",
+   "diagram": "client --write--> LEADER --log--> F1 (sync: leader waits)\n                         \\--log--> F2 (async: no wait)\nreads: leader or any follower\nwrites: leader only",
+   "pitfall": "Believing a write the client was told succeeded is always safe; with pure async it may exist only on the dead leader.",
+   "remember": "Sync buys durability and costs availability; async does the opposite; semi-sync compromises."
+  },
+  {
+   "concept": "Setting up followers and handling node outages",
+   "section": "Leaders and Followers",
+   "page": 171,
+   "explain": "Adding a follower cannot be done by copying files, because the data keeps changing underneath. Instead: take a consistent snapshot of the leader (without locking writes), copy it over, then the follower asks the leader for every change since the snapshot's exact position in the replication log (a log sequence number or binlog coordinate), and applies the backlog until it has caught up. A crashed follower recovers the same way, since it remembers the last transaction it processed. Leader failure is harder and needs failover: detect the leader is dead (usually a timeout), choose a new leader (the most up-to-date replica is best, which is a consensus problem), and reconfigure clients and followers to use it.",
+   "example": "A replica reboots for a security patch, reconnects, asks for changes since its last log position, and rejoins without anyone noticing.",
+   "pitfall": "Thinking a plain file copy of a live database gives a valid replica.",
+   "remember": "New or recovered followers load a snapshot, then replay the log from its exact position."
+  },
+  {
+   "concept": "What can go wrong in failover",
+   "section": "Leaders and Followers",
+   "page": 173,
+   "explain": "Failover is risky. With async replication, the promoted follower may lack the old leader's last writes; the usual answer is to discard them, breaking durability promises. Discarding is worse when other systems depend on the data: in a known incident an out-of-date follower reused auto-increment keys that a cache store had already used, leaking private data to the wrong users. Split brain occurs when two nodes both believe they are leader and both accept writes, risking corruption; some systems shut one down, and badly designed ones can shut down both. Timeout choice is a dilemma: too long means slow recovery, too short triggers needless failovers under load spikes, which make load worse. That is why many teams keep failover manual.",
+   "example": "A busy leader answers slowly during a traffic spike, an aggressive timeout declares it dead, and the failover storm deepens the outage.",
+   "pitfall": "Assuming automatic failover is always safer than waiting for a human.",
+   "remember": "Failover can lose writes, cause split brain, and fire falsely under load."
+  },
+  {
+   "concept": "How replication logs are shipped",
+   "section": "Implementation of replication logs",
+   "page": 174,
+   "explain": "There are four ways to carry changes. Statement-based replication ships the SQL itself, which is compact but breaks on non-deterministic functions (current time, random), order-dependent statements and side effects, so it is now mostly avoided. Write-ahead-log shipping sends the storage engine's byte-level log: exact copy, but tightly bound to the storage format, so leader and followers usually must run the same software version, which makes zero-downtime upgrades hard. Logical (row-based) logs describe changes per row in a format separate from storage internals, so versions can differ and outside tools can read it, which enables change data capture. Trigger-based replication moves the work into application code for flexibility, at higher cost and bug risk.",
+   "example": "To feed a reporting warehouse from the main database without touching its storage engine, you read the row-level change log.",
+   "pitfall": "Treating all replication logs as equivalent; coupling to storage internals blocks rolling upgrades.",
+   "remember": "Logical logs decouple replication from storage; WAL shipping and raw statements are fragile."
+  },
+  {
+   "concept": "Replication lag and read-your-writes",
+   "section": "Problems With Replication Lag",
+   "page": 177,
+   "explain": "Read scaling means many followers serving reads, which only works with asynchronous replication (synchronising all followers would make any single failure block writes). The price is replication lag: followers may be seconds or minutes behind, so the system is only eventually consistent, and 'eventually' has no bound. The first anomaly: a user submits something, reloads, and reads from a stale follower, so their own write seems lost. The guarantee that prevents this is read-after-write (read-your-writes). Techniques: read things the user may have edited from the leader; read from the leader for a window after the user's last write; track the user's last-write position and only use replicas that have caught up to it. Multiple devices and datacenters complicate this.",
+   "example": "A learner enrols, the confirmation page loads from a lagging replica, and the course is missing from their 'My courses' list.",
+   "diagram": "t0 user writes -> LEADER (has it)\nt1 user reads  -> FOLLOWER (lagging)\n                   'no results!'\nfix: route to leader, or to a replica\n     whose log position >= my write",
+   "pitfall": "Promising 'it will be there shortly' without bounding lag; users read their own data as lost.",
+   "remember": "Read-your-writes: a user always sees their own updates, others' may lag."
+  },
+  {
+   "concept": "Monotonic reads and consistent prefix reads",
+   "section": "Problems With Replication Lag",
+   "page": 180,
+   "explain": "Two further lag anomalies. Monotonic reads: a user refreshes a page and each request hits a random follower; the first shows a new comment, the second (a laggier follower) does not, so time seems to run backwards. The guarantee is that one user never reads older data after newer data. Pin each user to one replica, for example by hashing the user ID. Consistent prefix reads: causally related writes should be seen in order. If a question and its answer live on different partitions that replicate at different speeds, an observer may see the answer before the question. Fixes include putting causally related writes in the same partition, or using stronger mechanisms like transactions, which later chapters cover.",
+   "example": "A dashboard counter shows 1,200 completions, then after a refresh shows 1,150, because the second request hit a stale replica.",
+   "pitfall": "Thinking eventual consistency only means 'stale', when it also allows data to appear to move backwards or out of order.",
+   "remember": "Monotonic reads stop time reversing; consistent prefix keeps cause before effect."
+  },
+  {
+   "concept": "Multi-leader replication",
+   "section": "Multi-leader replication",
+   "page": 183,
+   "explain": "Single-leader has one weakness: every write must reach that one node. Multi-leader (active/active) lets several nodes accept writes, each forwarding changes to the others. It rarely pays off inside one datacenter, but fits three cases. Multi-datacenter: each region has a local leader, so writes are fast, regional outages and flaky inter-region links do not block writes. Offline clients: each device's local database acts as a leader and syncs later, like a calendar app. Collaborative editing: each user edits a local copy with changes replicated asynchronously; locking would turn it back into single-leader. The downside is write conflicts, plus awkward interactions with auto-increment keys, triggers and constraints, so it is often called dangerous territory.",
+   "example": "Regional offices of a national programme each write to a local database, and the databases exchange changes overnight over a poor link (illustrative).",
+   "diagram": "  DC1                 DC2\n [leader] <--async--> [leader]\n    |                    |\n [follower]          [follower]\n each DC accepts writes locally;\n conflicts resolved between leaders",
+   "pitfall": "Using multi-leader inside one datacenter for scale; complexity usually outweighs the benefit.",
+   "remember": "Multi-leader buys local writes and offline use, and costs conflict handling."
+  },
+  {
+   "concept": "Handling write conflicts",
+   "section": "Multi-leader replication",
+   "page": 186,
+   "explain": "When two leaders accept writes to the same record concurrently, both succeed locally and the conflict is only found later, when it is too late to ask the user. A single-leader database avoids this by blocking or aborting the second writer. Best strategy: avoid conflicts by routing all writes for a record through one leader (a user's home datacenter), though this breaks when the home changes. Otherwise replicas must converge to the same final value. Options: highest unique ID wins (last write wins, loses data), higher replica number wins (loses data), merge the values, or record the conflict and let application code or a user resolve it later, on write or on read. Subtle conflicts exist too, like two bookings of one room made at different leaders.",
+   "example": "Two staff update the same partner's contact title at two regional leaders; one value must win or be merged on every replica.",
+   "pitfall": "Assuming each replica applying writes in the order it sees them will agree; they end up permanently different.",
+   "remember": "Avoid conflicts if you can; otherwise resolve convergently, ideally without losing data."
+  },
+  {
+   "concept": "Multi-leader topologies and ordering",
+   "section": "Multi-leader replication",
+   "page": 190,
+   "explain": "A replication topology is the set of paths along which writes travel. Circular and star topologies pass writes through intermediate nodes, so each write is tagged with the IDs of nodes it has visited to prevent infinite loops; but one failed node can cut the flow for others. All-to-all is more fault-tolerant because messages have several paths, yet links differ in speed, so a dependent update can overtake the insert it depends on and reach a replica first. Timestamps cannot fix this because clocks are not trustworthy enough to order events; version vectors can. Many multi-leader products offer weak conflict detection and causal ordering, so read documentation and test the real guarantees.",
+   "example": "An update to a row arrives at a third leader before the insert that created that row.",
+   "pitfall": "Trusting timestamps to put causally related writes in order.",
+   "remember": "All-to-all tolerates faults but allows overtaking; causality needs version vectors, not clocks."
+  },
+  {
+   "concept": "Leaderless replication and quorums",
+   "section": "Leaderless replication",
+   "page": 193,
+   "explain": "In leaderless (Dynamo-style) systems any replica accepts writes and there is no failover. The client sends a write to all n replicas in parallel and treats it as successful once w acknowledge; it reads from r replicas in parallel and takes the newest version. If w + r > n, the set written and the set read must overlap, so at least one read replica has the latest value. Typical: n = 3 or 5 with w = r = a majority; n=3, w=2, r=2 tolerates one down node, n=5, w=3, r=3 tolerates two. Few writes and many reads suggests w = n and r = 1, fast reads but any node failure blocks writes. A node that missed writes catches up via read repair (fix stale replicas noticed during reads) and a background anti-entropy process.",
+   "example": "With n = 5, w = 3, r = 3, a write reaches replicas 1-3 and a read from replicas 3-5 still meets replica 3.",
+   "diagram": "n=5  [R1][R2][R3][R4][R5]\nwrite w=3: R1 R2 R3  (new)\nread  r=3:       R3 R4 R5\n               overlap at R3\nw + r = 6 > 5  => latest seen",
+   "pitfall": "Thinking w + r > n gives strict, always-latest reads; it is only a probability tool with edge cases.",
+   "remember": "w + r > n forces overlap; read repair and anti-entropy heal missed writes."
+  },
+  {
+   "concept": "Quorum limits, sloppy quorums, and staleness",
+   "section": "Leaderless replication",
+   "page": 197,
+   "explain": "Even with w + r > n, stale reads can happen: sloppy quorums, concurrent writes, a write racing with a read, a partly failed write that is not rolled back, a restored node carrying old data, or unlucky timing. A sloppy quorum accepts writes on reachable nodes that are not the value's usual home nodes, with hinted handoff returning them when the network heals. That boosts write availability, but it is then only a durability promise, not a read guarantee. With smaller w and r, you get lower latency and higher availability but more stale reads. Quorum systems usually give none of read-your-writes, monotonic reads or consistent prefix. Monitoring is harder than leader-based lag, which is just a log-position difference.",
+   "example": "During a network split, a client writes to neighbours of the home nodes; reads of the home nodes miss it until handoff finishes.",
+   "pitfall": "Treating n, w and r settings as absolute guarantees of freshness.",
+   "remember": "Quorums raise odds of fresh reads; they do not guarantee them."
+  },
+  {
+   "concept": "Detecting concurrent writes, siblings and version vectors",
+   "section": "Detecting concurrent writes",
+   "page": 200,
+   "explain": "In leaderless stores concurrent writes to one key arrive in different orders at different replicas, so overwriting would leave replicas permanently different. Last write wins (LWW) attaches a timestamp and keeps the biggest, which converges but silently drops writes; it is acceptable for caches, or for keys written only once. The safe approach starts from happens-before: operation A happens before B if B knows about or builds on A; if neither knows of the other, they are concurrent. The server keeps a version number per key; a write carries the version the client read, which lets the server overwrite everything at or below it but keep higher-versioned values as siblings. Clients merge siblings (a union for a cart, with tombstones to record removals). With many replicas, a version number per replica forms a version vector. CRDTs automate merging.",
+   "example": "Two clients add milk and eggs to the same cart without seeing each other; the server returns both as siblings, and the next writer merges them.",
+   "pitfall": "Equating concurrent with simultaneous on a clock; it only means neither write knew about the other.",
+   "remember": "Concurrent means unaware of each other; version vectors detect it, LWW hides it by losing data."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Synchronous vs asynchronous replication",
+   "page": 170,
+   "options": [
+    {
+     "name": "Synchronous",
+     "good": "Follower guaranteed current; no loss on leader failure.",
+     "bad": "A slow or dead follower blocks writes.",
+     "use_when": "One follower where durability of acknowledged writes matters most."
+    },
+    {
+     "name": "Asynchronous",
+     "good": "Fast writes, tolerates lagging followers, scales to many replicas.",
+     "bad": "Acknowledged writes can be lost; reads can be stale.",
+     "use_when": "Many or distant replicas where read scaling matters."
+    }
+   ]
+  },
+  {
+   "topic": "Single-leader vs multi-leader vs leaderless",
+   "page": 208,
+   "options": [
+    {
+     "name": "Single-leader",
+     "good": "Simple, no write conflicts.",
+     "bad": "One write path; failover is risky.",
+     "use_when": "Most applications, especially those needing strict rules like no double booking."
+    },
+    {
+     "name": "Multi-leader",
+     "good": "Local writes per region, offline operation.",
+     "bad": "Write conflicts and weak tool support.",
+     "use_when": "Multi-datacenter or offline clients with a merge rule."
+    },
+    {
+     "name": "Leaderless",
+     "good": "No failover; tolerates slow and failed nodes.",
+     "bad": "Weak guarantees; application merges siblings.",
+     "use_when": "High availability and low latency with tolerance for staleness."
+    }
+   ]
+  },
+  {
+   "topic": "Replication log formats",
+   "page": 174,
+   "options": [
+    {
+     "name": "Statement-based",
+     "good": "Compact.",
+     "bad": "Non-determinism and side effects break replicas.",
+     "use_when": "Only with deterministic transactions."
+    },
+    {
+     "name": "WAL shipping",
+     "good": "Exact replica of storage.",
+     "bad": "Coupled to storage format and version.",
+     "use_when": "Same-version homogeneous clusters."
+    },
+    {
+     "name": "Logical row log",
+     "good": "Decoupled, version-flexible, feeds external systems.",
+     "bad": "Needs a separate format.",
+     "use_when": "Mixed versions or change data capture."
+    }
+   ]
+  },
+  {
+   "topic": "Strict vs sloppy quorum",
+   "page": 199,
+   "options": [
+    {
+     "name": "Strict quorum",
+     "good": "Reads overlap with writes when w + r > n.",
+     "bad": "Errors if home nodes are unreachable.",
+     "use_when": "Freshness matters more than write availability."
+    },
+    {
+     "name": "Sloppy quorum",
+     "good": "Accepts writes whenever w nodes are reachable.",
+     "bad": "No read overlap guarantee until hinted handoff finishes.",
+     "use_when": "Write availability outranks freshness."
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Replica",
+   "meaning": "A node holding a copy of the database.",
+   "page": 168
+  },
+  {
+   "term": "Leader",
+   "meaning": "The replica that accepts writes and sends changes to followers; also primary or master.",
+   "page": 168
+  },
+  {
+   "term": "Follower",
+   "meaning": "A replica that applies the leader's changes and serves reads.",
+   "page": 168
+  },
+  {
+   "term": "Replication lag",
+   "meaning": "Delay between a write on the leader and its appearance on a follower.",
+   "page": 177
+  },
+  {
+   "term": "Semi-synchronous",
+   "meaning": "One follower synchronous, the rest asynchronous.",
+   "page": 170
+  },
+  {
+   "term": "Failover",
+   "meaning": "Promoting a follower to leader and redirecting clients after the leader fails.",
+   "page": 172
+  },
+  {
+   "term": "Split brain",
+   "meaning": "Two nodes both believe they are leader and accept writes.",
+   "page": 173
+  },
+  {
+   "term": "Logical log",
+   "meaning": "Row-level replication log independent of storage engine internals.",
+   "page": 175
+  },
+  {
+   "term": "Change data capture",
+   "meaning": "Streaming database changes to external systems from the replication log.",
+   "page": 176
+  },
+  {
+   "term": "Eventual consistency",
+   "meaning": "Replicas converge if writes stop, with no bound on how long.",
+   "page": 177
+  },
+  {
+   "term": "Read-after-write consistency",
+   "meaning": "A user always sees their own submitted updates.",
+   "page": 178
+  },
+  {
+   "term": "Monotonic reads",
+   "meaning": "A user never sees older data after having seen newer data.",
+   "page": 180
+  },
+  {
+   "term": "Consistent prefix reads",
+   "meaning": "Readers see causally ordered writes in that order.",
+   "page": 181
+  },
+  {
+   "term": "Last write wins (LWW)",
+   "meaning": "Keep the write with highest timestamp and discard the others.",
+   "page": 188
+  },
+  {
+   "term": "Quorum (n, w, r)",
+   "meaning": "n replicas, w acknowledgements per write, r replicas per read; w + r > n forces overlap.",
+   "page": 195
+  },
+  {
+   "term": "Read repair",
+   "meaning": "Writing the newest value back to stale replicas noticed during a read.",
+   "page": 194
+  },
+  {
+   "term": "Anti-entropy",
+   "meaning": "Background process copying missing data between replicas.",
+   "page": 195
+  },
+  {
+   "term": "Sloppy quorum",
+   "meaning": "Quorum that may use nodes outside the value's home n nodes.",
+   "page": 199
+  },
+  {
+   "term": "Hinted handoff",
+   "meaning": "Temporary holders forward stray writes to the proper home nodes later.",
+   "page": 199
+  },
+  {
+   "term": "Happens-before",
+   "meaning": "A happens before B if B knows of or builds on A.",
+   "page": 202
+  },
+  {
+   "term": "Siblings",
+   "meaning": "Concurrent values for one key kept side by side for later merging.",
+   "page": 206
+  },
+  {
+   "term": "Tombstone",
+   "meaning": "Versioned deletion marker so removals survive merges.",
+   "page": 207
+  },
+  {
+   "term": "Version vector",
+   "meaning": "Per-replica version numbers used to tell overwrites from concurrent writes.",
+   "page": 207
+  },
+  {
+   "term": "CRDT",
+   "meaning": "Data type that merges concurrent edits automatically in sensible ways.",
+   "page": 189
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "Name the three reasons to replicate data.",
+   "back": "Lower latency by placing data near users, higher availability when machines fail, and more read throughput by spreading reads over replicas.",
+   "page": 167,
+   "tag": "basics"
+  },
+  {
+   "type": "cloze",
+   "text": "In single-leader replication, all writes go to the {{c1::leader}}, which streams changes in order to {{c2::followers}}.",
+   "page": 168,
+   "tag": "single-leader"
+  },
+  {
+   "type": "basic",
+   "front": "What does synchronous replication to a follower give you, and what does it cost?",
+   "back": "A guaranteed up-to-date copy that survives leader loss. The cost: if that follower stalls or fails, writes block until it responds.",
+   "page": 170,
+   "tag": "sync-async"
+  },
+  {
+   "type": "basic",
+   "front": "Why is making every follower synchronous impractical?",
+   "back": "Any one node outage or network fault would halt all writes, and the more nodes you have, the likelier one is down.",
+   "page": 170,
+   "tag": "sync-async"
+  },
+  {
+   "type": "cloze",
+   "text": "A setup with one synchronous follower and the rest asynchronous is called {{c1::semi-synchronous}}; it guarantees data on at least {{c2::two}} nodes.",
+   "page": 170,
+   "tag": "sync-async"
+  },
+  {
+   "type": "basic",
+   "front": "What is the risk of fully asynchronous replication?",
+   "back": "If the leader dies unrecoverably, writes not yet replicated are lost, even though clients were told they succeeded: durability is not guaranteed.",
+   "page": 171,
+   "tag": "sync-async"
+  },
+  {
+   "type": "basic",
+   "front": "How do you add a new follower without taking the database offline?",
+   "back": "Take a consistent snapshot, copy it, then replay all log changes since the snapshot's exact log position until the follower has caught up.",
+   "page": 171,
+   "tag": "followers"
+  },
+  {
+   "type": "cloze",
+   "text": "A follower that has processed the backlog since its snapshot is said to have {{c1::caught up}}.",
+   "page": 171,
+   "tag": "followers"
+  },
+  {
+   "type": "basic",
+   "front": "Follower failure vs leader failure: which recovery is easier and why?",
+   "back": "Follower: reconnect and request changes after its last logged position (catch-up). Leader: needs failover (detect, elect, reconfigure), which is risky.",
+   "page": 172,
+   "tag": "failover"
+  },
+  {
+   "type": "cloze",
+   "text": "Failover steps: detect failure, usually by {{c1::timeout}}; choose a new leader; {{c2::reconfigure}} clients and followers.",
+   "page": 172,
+   "tag": "failover"
+  },
+  {
+   "type": "basic",
+   "front": "What is split brain?",
+   "back": "Two nodes both believe they are leader and accept writes. Without conflict resolution, data can be lost or corrupted.",
+   "page": 173,
+   "tag": "failover"
+  },
+  {
+   "type": "basic",
+   "front": "Why is the failover timeout a dilemma?",
+   "back": "Too long means slow recovery after a real failure; too short triggers unnecessary failovers on load spikes or network hiccups, worsening the situation.",
+   "page": 173,
+   "tag": "failover"
+  },
+  {
+   "type": "basic",
+   "front": "Why can promoting a lagging follower cause data leaks beyond lost writes?",
+   "back": "If its key counter lags, it reuses keys already issued. Other systems keyed on them (like a cache) then mix up records between users.",
+   "page": 173,
+   "tag": "failover"
+  },
+  {
+   "type": "basic",
+   "front": "Why is statement-based replication fragile?",
+   "back": "Non-deterministic functions (time, random), order-sensitive statements and side effects can produce different results on each replica.",
+   "page": 174,
+   "tag": "logs"
+  },
+  {
+   "type": "basic",
+   "front": "WAL shipping vs logical log: what is the main trade-off?",
+   "back": "WAL is an exact byte-level copy tied to the storage engine, forcing same versions. A logical row-level log is decoupled, allowing version mixing and external consumers.",
+   "page": 175,
+   "tag": "logs"
+  },
+  {
+   "type": "cloze",
+   "text": "Streaming a logical row-level log to external systems such as warehouses is called {{c1::change data capture}}.",
+   "page": 176,
+   "tag": "logs"
+  },
+  {
+   "type": "basic",
+   "front": "Why does read scaling only work with asynchronous replication?",
+   "back": "Synchronising every follower makes writes depend on all of them being up, so one failure would block writing.",
+   "page": 177,
+   "tag": "lag"
+  },
+  {
+   "type": "cloze",
+   "text": "The delay between a write on the leader and its appearance on a follower is {{c1::replication lag}}, and the resulting state is {{c2::eventual consistency}}.",
+   "page": 177,
+   "tag": "lag"
+  },
+  {
+   "type": "basic",
+   "front": "What is read-after-write consistency?",
+   "back": "A guarantee that a user always sees updates they submitted themselves. It says nothing about seeing other users' recent updates.",
+   "page": 178,
+   "tag": "lag"
+  },
+  {
+   "type": "basic",
+   "front": "Name three ways to get read-your-writes with leader-based replication.",
+   "back": "Read user-editable data from the leader; read from the leader for a window after the user's last write; track the write's log position and use only caught-up replicas.",
+   "page": 178,
+   "tag": "lag"
+  },
+  {
+   "type": "basic",
+   "front": "What extra difficulty does cross-device read-your-writes bring?",
+   "back": "Last-write metadata must be centralised, and different devices may be routed to different datacenters.",
+   "page": 179,
+   "tag": "lag"
+  },
+  {
+   "type": "basic",
+   "front": "What anomaly do monotonic reads prevent, and how can you achieve it?",
+   "back": "Seeing newer data and then older data on a later read. Make each user always read from the same replica, e.g. chosen by hashing the user ID.",
+   "page": 180,
+   "tag": "lag"
+  },
+  {
+   "type": "basic",
+   "front": "What is a consistent prefix read?",
+   "back": "If writes happened in a certain order, readers see them in that order, so an answer never appears before its question.",
+   "page": 181,
+   "tag": "lag"
+  },
+  {
+   "type": "basic",
+   "front": "When do consistent prefix anomalies typically appear?",
+   "back": "In partitioned databases where partitions replicate independently and have no global write ordering.",
+   "page": 182,
+   "tag": "lag"
+  },
+  {
+   "type": "basic",
+   "front": "Multi-leader vs single-leader across datacenters: why is multi-leader appealing?",
+   "back": "Writes are handled by a local leader and replicated asynchronously, hiding inter-region latency and tolerating datacenter outages and flaky links.",
+   "page": 184,
+   "tag": "multi-leader"
+  },
+  {
+   "type": "cloze",
+   "text": "Multi-leader replication is a natural fit for {{c1::offline}} clients such as calendar apps, where each device acts as a leader.",
+   "page": 185,
+   "tag": "multi-leader"
+  },
+  {
+   "type": "basic",
+   "front": "Why is a conflict in multi-leader found 'too late' compared with single-leader?",
+   "back": "Both writes already succeeded at their local leaders. Single-leader blocks or aborts the second writer immediately.",
+   "page": 187,
+   "tag": "conflicts"
+  },
+  {
+   "type": "basic",
+   "front": "What is the simplest strategy for write conflicts?",
+   "back": "Avoid them: route all writes for a given record through the same leader, such as the user's home datacenter.",
+   "page": 187,
+   "tag": "conflicts"
+  },
+  {
+   "type": "cloze",
+   "text": "Replicas must resolve conflicts {{c1::convergently}}, meaning all arrive at the same final value.",
+   "page": 188,
+   "tag": "conflicts"
+  },
+  {
+   "type": "basic",
+   "front": "Why is last write wins dangerous?",
+   "back": "It converges by keeping the highest timestamp and silently discards other writes, even ones reported successful. Clock skew can pick the wrong winner.",
+   "page": 188,
+   "tag": "conflicts"
+  },
+  {
+   "type": "basic",
+   "front": "Conflict resolution on write vs on read: what is the difference?",
+   "back": "On write: a handler runs when the conflict is detected, in the background. On read: all versions are stored and returned to the application to resolve.",
+   "page": 189,
+   "tag": "conflicts"
+  },
+  {
+   "type": "basic",
+   "front": "What are CRDTs?",
+   "back": "Data structures for sets, maps, counters and lists that can be edited concurrently and merge automatically in sensible ways.",
+   "page": 189,
+   "tag": "conflicts"
+  },
+  {
+   "type": "cloze",
+   "text": "Circular and star topologies tag each write with {{c1::node identifiers}} so that a node can ignore changes it has already {{c2::processed}}.",
+   "page": 191,
+   "tag": "topology"
+  },
+  {
+   "type": "basic",
+   "front": "What goes wrong with all-to-all topology ordering?",
+   "back": "Some links are faster, so a dependent update can reach a replica before the insert it depends on, a causality violation.",
+   "page": 192,
+   "tag": "topology"
+  },
+  {
+   "type": "basic",
+   "front": "Define a quorum read/write with n, w, r.",
+   "back": "Write needs w acknowledgements out of n replicas; read queries at least r. If w + r > n, read and write sets overlap, so a read sees a current value.",
+   "page": 195,
+   "tag": "quorum"
+  },
+  {
+   "type": "cloze",
+   "text": "Common quorum choice: odd n, with w = r = {{c1::(n + 1) / 2}}, rounded up.",
+   "page": 195,
+   "tag": "quorum"
+  },
+  {
+   "type": "basic",
+   "front": "What does w = n and r = 1 optimise, and what is the downside?",
+   "back": "It makes reads fast, good for read-heavy loads, but one failed node makes all writes fail.",
+   "page": 195,
+   "tag": "quorum"
+  },
+  {
+   "type": "basic",
+   "front": "Read repair vs anti-entropy.",
+   "back": "Read repair fixes stale replicas noticed during a read, so it helps often-read data. Anti-entropy is a background scan copying missing data, in no particular order.",
+   "page": 194,
+   "tag": "quorum"
+  },
+  {
+   "type": "basic",
+   "front": "Name two edge cases where w + r > n still returns stale data.",
+   "back": "Sloppy quorums (writes land outside home nodes), and concurrent writes where timestamps pick the loser. A write racing a read also gives undefined results.",
+   "page": 197,
+   "tag": "quorum"
+  },
+  {
+   "type": "basic",
+   "front": "What is a sloppy quorum and hinted handoff?",
+   "back": "Accepting writes on reachable non-home nodes when home nodes are cut off; later those nodes forward the data home (hinted handoff).",
+   "page": 199,
+   "tag": "quorum"
+  },
+  {
+   "type": "basic",
+   "front": "Why is staleness hard to monitor in leaderless systems?",
+   "back": "No fixed write order exists, so you cannot subtract log positions. With read repair only, a rarely-read value can stay stale indefinitely.",
+   "page": 198,
+   "tag": "quorum"
+  },
+  {
+   "type": "basic",
+   "front": "When are two operations concurrent?",
+   "back": "When neither happens before the other, i.e. neither knew about nor built upon the other, regardless of exact clock time.",
+   "page": 202,
+   "tag": "concurrency"
+  },
+  {
+   "type": "cloze",
+   "text": "A {{c1::tombstone}} marks a removed item with a version so merging siblings does not resurrect it.",
+   "page": 207,
+   "tag": "concurrency"
+  },
+  {
+   "type": "basic",
+   "front": "How does the server decide which values to keep when a write arrives with a version?",
+   "back": "It overwrites all values at or below the supplied version, since they were merged in, and keeps higher-versioned values as concurrent siblings.",
+   "page": 206,
+   "tag": "concurrency"
+  },
+  {
+   "type": "basic",
+   "front": "Version number vs version vector.",
+   "back": "A version number per key works with one replica. With multiple replicas you need a number per replica; that collection is a version vector.",
+   "page": 207,
+   "tag": "concurrency"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "List the three replication families and name one core strength and one weakness of each.",
+   "hint": "Think who accepts writes.",
+   "answer": "Single-leader: simple, no conflicts, but one write bottleneck and risky failover. Multi-leader: local writes, datacenter and offline tolerance, but write conflicts. Leaderless: no failover, tolerates slow or down nodes, but weak consistency and application-level conflict merging.",
+   "page": 208
+  },
+  {
+   "level": "recall",
+   "q": "Explain the three lag anomalies and the guarantee that prevents each.",
+   "hint": "Own write, going backwards, cause and effect.",
+   "answer": "Own write missing after reload: read-after-write consistency. Seeing newer data then older on refresh: monotonic reads. Seeing an answer before its question: consistent prefix reads. Each is weaker than strong consistency but stronger than bare eventual consistency.",
+   "page": 177
+  },
+  {
+   "level": "recall",
+   "q": "Why is last write wins unsafe for important data, and when is it acceptable?",
+   "hint": "Think about what happens to the losing write.",
+   "answer": "It resolves concurrent writes by keeping the highest timestamp and silently discarding the rest, even though each was acknowledged, and clock skew can make the wrong one win. It is acceptable for caches, or when each key is written once (for example a UUID key) so no concurrent updates occur.",
+   "page": 201
+  },
+  {
+   "level": "apply",
+   "q": "A cluster has n = 5. For each (w, r) = (3,3), (2,2), (5,1), (1,5), say whether reads are guaranteed to overlap the write set and how many node failures writes and reads each tolerate.",
+   "hint": "Check w + r > n; failures tolerated = n - w for writes, n - r for reads.",
+   "answer": "(3,3): 6>5, overlap, tolerates 2 down for both. (2,2): 4<=5, no guarantee, tolerates 3 for both but reads can be stale. (5,1): 6>5, overlap, writes tolerate 0 down, reads 4. (1,5): 6>5, overlap, writes tolerate 4, reads 0.",
+   "page": 196
+  },
+  {
+   "level": "apply",
+   "q": "A user posts a comment, is shown the page from a follower, and the comment is missing. Give two fixes and one weakness of each.",
+   "hint": "Leader reads vs log position.",
+   "answer": "Fix 1: read the user's own content from the leader for a minute after they write; weakness: extra leader load, and the window is a guess. Fix 2: the client remembers its write's log position and reads only from replicas past it, else waits or goes to the leader; weakness: needs centralised metadata across devices and datacenters.",
+   "page": 178
+  },
+  {
+   "level": "apply",
+   "q": "Two replicas receive the writes X=A and X=B in opposite orders. Show what happens with plain overwrite, with LWW, and with version-tracked siblings.",
+   "hint": "Final state at each replica.",
+   "answer": "Plain overwrite: replica 1 ends with B, replica 2 with A, permanently different. LWW: both pick the higher timestamp, so they agree but one write is lost. Siblings: both keep A and B as concurrent values, and the next reader merges them and writes back with the version, so nothing is lost.",
+   "page": 201
+  },
+  {
+   "level": "design",
+   "q": "Design replication for a national learning portal: heavy browsing reads, learner enrolments that must show immediately, and a public dashboard that may lag. Choose a scheme, sync or async, and read routing.",
+   "hint": "Different data, different guarantees.",
+   "answer": "Use single-leader per service database with async followers for read scaling. Browse the catalogue from followers (staleness tolerated). After enrolment, route that learner's reads to the leader, or to a replica past their write position, for a short window (read-your-writes). Dashboards read dedicated replicas or event-built copies and show 'as of' time. Keep one semi-synchronous follower so a leader loss cannot drop confirmed enrolments. Monitor lag with alerts and plan manual-approved failover.",
+   "page": 178
+  },
+  {
+   "level": "design",
+   "q": "A railway-style booking system runs in two regions. Compare single-leader and multi-leader for seat inventory, and decide.",
+   "hint": "Overlapping bookings are conflicts.",
+   "answer": "Seat allocation needs no double booking, which is a hard conflict that multi-leader detects only after both sides confirmed. So keep one leader per train (partition the inventory so each train has one home leader), giving single-leader semantics per train with async followers in the other region for reads. Use multi-leader only for conflict-tolerant data such as user preferences, with a defined merge rule.",
+   "page": 184
+  },
+  {
+   "level": "design",
+   "q": "Design the merge logic for an offline-capable mobile app where users edit a shopping list on two devices, including removals.",
+   "hint": "Union resurrects removed items.",
+   "answer": "Each device is a leader syncing later. Store items as entries with unique IDs and versions; on delete, keep a tombstone with a version rather than removing the entry. Sync sends versions, the server keeps concurrent versions as siblings, and merge takes the union of entries, then drops entries whose tombstone is newer than their add. Alternatively use a CRDT set that does this automatically.",
+   "page": 206
+  },
+  {
+   "level": "design",
+   "q": "Design the failover plan for a primary database holding certificate issuance records, covering detection, choice, fencing and data safety.",
+   "hint": "Async lag, split brain, key reuse.",
+   "answer": "Run a semi-synchronous follower so a current copy always exists. Detect failure by timeout tuned above normal load spikes, with human confirmation. Promote the follower with the highest log position. Fence the old leader so it cannot accept writes, and force it to rejoin as a follower. Reconcile discarded writes and make sure sequence counters cannot reissue IDs already used elsewhere. Rehearse the runbook.",
+   "page": 173
+  }
+ ],
+ "quiz": [
+  {
+   "q": "A leader has one synchronous and two asynchronous followers. The synchronous follower becomes unreachable. What happens in a typical semi-synchronous system?",
+   "options": [
+    "An asynchronous follower is made synchronous, so writes can continue",
+    "Writes block until it returns, as no promotion happens",
+    "Writes fail, but reads continue",
+    "The leader switches to fully asynchronous permanently and ignores durability"
+   ],
+   "answer": 0,
+   "why": "Semi-synchronous setups promote an async follower to sync, keeping at least two up-to-date copies without blocking forever.",
+   "page": 170
+  },
+  {
+   "q": "Why do many teams still prefer manual failover?",
+   "options": [
+    "Automatic failover cannot detect any failures",
+    "Followers cannot be promoted by software",
+    "Manual failover guarantees no data loss",
+    "Timeouts can misfire under load, and unreplicated writes or split brain can cause damage"
+   ],
+   "answer": 3,
+   "why": "False failovers under load and the risks of lost writes and split brain make human judgment attractive.",
+   "page": 173
+  },
+  {
+   "q": "Why is WAL shipping a problem for zero-downtime upgrades?",
+   "options": [
+    "It sends SQL text that differs between versions",
+    "The log is tied to the storage format, so leader and followers often must run the same version",
+    "It is slower than logical replication",
+    "It cannot be used with followers"
+   ],
+   "answer": 1,
+   "why": "A byte-level log depends on the engine's format, preventing mixed-version rolling upgrades that logical logs allow.",
+   "page": 175
+  },
+  {
+   "q": "A user refreshes a page twice and a comment appears, then vanishes. Which guarantee is violated, and what is a simple fix?",
+   "options": [
+    "Read-after-write; read from the leader",
+    "Consistent prefix; use a single partition",
+    "Monotonic reads; pin the user to one replica",
+    "Durability; make all replicas synchronous"
+   ],
+   "answer": 2,
+   "why": "Seeing newer then older data is a monotonic reads violation; routing a user to the same replica avoids it.",
+   "page": 180
+  },
+  {
+   "q": "What exactly does read-after-write consistency promise?",
+   "options": [
+    "Every user immediately sees every other user's writes",
+    "Reads never block behind writes",
+    "All replicas apply writes in the same wall-clock instant",
+    "A user sees their own submitted updates, with no promise about others' updates"
+   ],
+   "answer": 3,
+   "why": "It is a per-user guarantee that your own writes are visible; others' updates may lag.",
+   "page": 178
+  },
+  {
+   "q": "Why is multi-leader replication across datacenters attractive?",
+   "options": [
+    "Each datacenter handles writes locally and replicates asynchronously, hiding inter-datacenter latency and faults",
+    "It removes all write conflicts",
+    "It makes all replicas strongly consistent",
+    "It needs no conflict detection"
+   ],
+   "answer": 0,
+   "why": "Local writes and asynchronous replication tolerate slow or broken links; the price is conflict resolution.",
+   "page": 184
+  },
+  {
+   "q": "Two replicas receive conflicting writes B and C in opposite orders and each just applies them as they arrive. What is the outcome?",
+   "options": [
+    "They converge automatically to the higher value",
+    "They permanently disagree",
+    "The database rolls both writes back",
+    "The leader decides the winner"
+   ],
+   "answer": 1,
+   "why": "With no defined order, each replica ends with the last write it saw, so they diverge unless a convergent rule exists.",
+   "page": 188
+  },
+  {
+   "q": "With n = 5, which (w, r) guarantees overlap between written and read replicas?",
+   "options": [
+    "w = 3, r = 3",
+    "w = 2, r = 3, assuming the system is healthy",
+    "w = 3, r = 2",
+    "w = 2, r = 2"
+   ],
+   "answer": 0,
+   "why": "Only 3 + 3 = 6 exceeds 5; the others sum to 5 or 4, which can miss the written replicas.",
+   "page": 195
+  },
+  {
+   "q": "A quorum database with w + r > n still returns a stale value. Which is a plausible cause?",
+   "options": [
+    "Quorums are not used during reads",
+    "Read repair is enabled",
+    "A sloppy quorum placed the write on non-home nodes",
+    "w is set to n"
+   ],
+   "answer": 2,
+   "why": "A sloppy quorum breaks the overlap guarantee until hinted handoff completes.",
+   "page": 197
+  },
+  {
+   "q": "Two clients write the same key without having seen each other's writes, 10 minutes apart. In happens-before terms they are:",
+   "options": [
+    "Not concurrent, as the times differ",
+    "Ordered by wall-clock time",
+    "Concurrent only if within a second",
+    "Concurrent, as neither knew of the other"
+   ],
+   "answer": 3,
+   "why": "Concurrency means no awareness or dependency, not overlap in physical time.",
+   "page": 203
+  },
+  {
+   "q": "In the version-number algorithm, a client writes with version 3 that it read earlier. What does the server do?",
+   "options": [
+    "Overwrites values at version 3 or below and keeps higher-versioned values as siblings",
+    "Rejects it unless it equals the latest version",
+    "Keeps all old values forever",
+    "Replaces everything with the new value"
+   ],
+   "answer": 0,
+   "why": "Values at or below the supplied version were merged into the write; higher ones are concurrent and must be kept.",
+   "page": 206
+  },
+  {
+   "q": "Why is taking the union of sibling carts insufficient once removal is allowed?",
+   "options": [
+    "Union deletes items",
+    "A removed item present in another sibling returns, unless a tombstone records the removal",
+    "Union is too slow",
+    "Siblings cannot be merged"
+   ],
+   "answer": 1,
+   "why": "Without a versioned deletion marker, merge cannot tell 'removed' from 'never added there'.",
+   "page": 206
+  }
+ ],
+ "quick_revision": [
+  "Replication keeps copies on several machines for latency, availability and read throughput; the hard part is propagating changes.",
+  "Three families: single-leader, multi-leader, leaderless.",
+  "Leader-based: writes go to the leader, which streams an ordered log to followers; reads can use any replica.",
+  "Synchronous followers guarantee freshness but block writes when they stall; asynchronous is fast but can lose confirmed writes.",
+  "Semi-synchronous: one sync follower, others async, so two current copies exist.",
+  "New follower: consistent snapshot, then replay log from the snapshot's exact position until caught up.",
+  "Failover: detect by timeout, choose the most up-to-date replica, reconfigure; old leader must step down.",
+  "Failover hazards: lost async writes, key reuse, split brain, and a timeout that is too short or too long.",
+  "Log shipping options: statements (fragile), WAL (storage-coupled), logical rows (decoupled), triggers (flexible but costly).",
+  "Read replicas need async replication, which means replication lag and eventual consistency with no bound.",
+  "Read-after-write: users see their own updates; use leader reads or log-position tracking.",
+  "Monotonic reads: no going back in time; pin a user to one replica.",
+  "Consistent prefix reads: cause appears before effect; hard across independently replicated partitions.",
+  "Multi-leader suits multi-datacenter, offline clients and collaborative editing, but creates write conflicts.",
+  "Avoid conflicts by routing a record's writes to one leader; otherwise converge via merge, application logic, or CRDTs.",
+  "Last write wins converges but silently loses writes and trusts clocks.",
+  "Leaderless: write to w of n, read from r of n; w + r > n forces overlap.",
+  "Read repair and anti-entropy bring stale replicas up to date; sloppy quorums with hinted handoff trade freshness for availability.",
+  "Concurrent means neither operation knew of the other; version numbers or vectors detect it, siblings keep both, tombstones record deletes."
+ ],
+ "handson": [
+  {
+   "title": "Read-your-own-write violation and fix",
+   "concept": "Reading your own writes",
+   "page": 178,
+   "goal": "See an asynchronously replicated follower hide a user's own fresh write, then fix it by consulting log position and falling back to the leader.",
+   "lang": "python",
+   "code": "import random\nrandom.seed(7)\n\nclass Cluster:\n    def __init__(self, n_followers=2):\n        self.leader = {}\n        self.followers = [{\"data\": {}, \"seq\": 0} for _ in range(n_followers)]\n        self.seq = 0\n        self.inflight = []          # (arrival_tick, follower, seq, key, val)\n        self.now = 0\n\n    def write(self, key, val):\n        self.seq += 1\n        self.leader[key] = (self.seq, val)\n        for i in range(len(self.followers)):\n            lag = random.randint(1, 6)          # async: random delay\n            self.inflight.append((self.now + lag, i, self.seq, key, val))\n        return self.seq\n\n    def tick(self):\n        self.now += 1\n        for m in [m for m in self.inflight if m[0] <= self.now]:\n            self.inflight.remove(m)\n            _, i, s, k, v = m\n            self.followers[i][\"data\"][k] = v\n            self.followers[i][\"seq\"] = max(self.followers[i][\"seq\"], s)\n\n    def read(self, key, policy, my_seq=0):\n        if policy == \"random_follower\":\n            return random.choice(self.followers)[\"data\"].get(key)\n        # read-your-writes: use a follower only if it has applied my write\n        ok = [f for f in self.followers if f[\"seq\"] >= my_seq]\n        if ok:\n            return random.choice(ok)[\"data\"].get(key)\n        return self.leader.get(key, (0, None))[1]     # fall back to leader\n\nfor policy in (\"random_follower\", \"read_your_writes\"):\n    missing = 0\n    for user in range(1000):\n        c = Cluster()\n        s = c.write(\"comment\", \"Sounds good!\")\n        c.tick()                                     # user reloads 1 tick later\n        if c.read(\"comment\", policy, s) is None:\n            missing += 1\n    print(policy, \"-> own write missing in\", missing, \"of 1000 reloads\")",
+   "run": "python handson.py",
+   "expect": "Random follower reads miss the user's own comment in roughly 8 of 10 reloads (a number like 819 of 1000), while the read-your-writes policy shows 0 missing.",
+   "try_next": "Raise the maximum lag from 6 to 20 ticks, or delay the reload by 3 ticks, and watch how the naive failure rate changes."
+  },
+  {
+   "title": "Quorum overlap simulator",
+   "concept": "Quorums for reading and writing",
+   "page": 195,
+   "goal": "Check, by brute force over all replica subsets, when w + r > n guarantees that a read sees the latest write.",
+   "lang": "python",
+   "code": "from itertools import combinations\n\ndef check(n, w, r):\n    \"\"\"Replicas 0..n-1. A write succeeded on exactly one w-subset (version 2);\n    the rest still hold version 1. Does every r-subset read see version 2?\"\"\"\n    total = fresh = 0\n    for ws in combinations(range(n), w):\n        for rs in combinations(range(n), r):\n            total += 1\n            versions = [2 if i in ws else 1 for i in rs]\n            if max(versions) == 2:\n                fresh += 1\n    return fresh, total\n\nprint(\" n  w  r  w+r>n  fresh/total  always-latest\")\nfor n, w, r in [(3, 2, 2), (5, 3, 3), (5, 4, 2), (5, 1, 1), (5, 2, 3), (5, 5, 1), (5, 2, 2)]:\n    f, t = check(n, w, r)\n    print(f\"{n:2d} {w:2d} {r:2d}  {str(w + r > n):6s} {f:4d}/{t:<5d}   {f == t}\")\n\nprint(\"\\nTolerated failures (n=5):\")\nfor w, r in [(3, 3), (5, 1), (1, 5)]:\n    print(f\"w={w} r={r}: writes survive {5 - w} down, reads survive {5 - r} down\")",
+   "run": "python handson.py",
+   "expect": "Every row with w + r > n shows fresh equal to total and True, while rows with w + r <= n show fewer, so stale reads are possible. A second table lists failures tolerated.",
+   "try_next": "Add n=7 with w=4, r=4 and w=3, r=4 and compare what fraction of reads are fresh when the sum equals n."
+  },
+  {
+   "title": "Last write wins vs siblings",
+   "concept": "Detecting concurrent writes",
+   "page": 206,
+   "goal": "Compare a version-number server that keeps concurrent values as siblings with last write wins, which silently drops one write.",
+   "lang": "python",
+   "code": "class Server:\n    \"\"\"One key; version numbers per write, siblings kept when concurrent.\"\"\"\n    def __init__(self):\n        self.version = 0\n        self.vals = []                       # list of (version, value)\n    def read(self):\n        return self.version, [v for _, v in self.vals]\n    def write(self, value, base_version):\n        self.version += 1\n        self.vals = [(ver, v) for ver, v in self.vals if ver > base_version]\n        self.vals.append((self.version, value))\n        return self.read()\n\ndef merge(siblings):\n    out = []\n    for s in siblings:\n        for item in s:\n            if item not in out:\n                out.append(item)\n    return out\n\ns = Server()\nv1, _ = s.write([\"milk\"], 0)                     # client 1 adds milk\nv2, seen2 = s.write([\"eggs\"], 0)                 # client 2, never saw milk\nprint(\"after both first writes:\", s.read()[1])\n_, seen1 = s.write([\"milk\", \"flour\"], v1)        # client 1 builds on version 1\nprint(\"client 1 adds flour    :\", seen1)\nmerged = merge([[\"eggs\"], [\"milk\"]]) + [\"ham\"]\nv4, _ = s.write(merged, v2)                      # client 2 merges, adds ham\nprint(\"client 2 adds ham      :\", s.read()[1])\nver, sibs = s.read()\nfinal, _ = s.write(merge(sibs) + [\"bacon\"], ver) # a client merges all siblings\nprint(\"after merge write      :\", s.read()[1])\n\n# Last-write-wins: keep only the biggest timestamp\nstore = {}\ndef lww_write(ts, value):\n    if \"cart\" not in store or ts > store[\"cart\"][0]:\n        store[\"cart\"] = (ts, value)\nlww_write(1001, [\"milk\"])     # concurrent writes, clocks slightly skewed\nlww_write(1000, [\"eggs\"])\nprint(\"LWW keeps only        :\", store[\"cart\"][1], \"(eggs silently lost)\")",
+   "run": "python handson.py",
+   "expect": "The server shows siblings after concurrent adds and one merged cart after the final merge write. LWW keeps just one list and loses the other.",
+   "try_next": "Make a client write with base version 0 each time and observe that nothing is ever overwritten, so siblings pile up."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Global tech",
+   "system": "MySQL and PostgreSQL read replicas",
+   "concept": "Leader-based replication",
+   "page": 168,
+   "how": "Widely used relational databases ship a change log from one primary to read-only replicas, commonly used to scale browsing traffic; some are configurable between sync and async modes.",
+   "lesson": "Read scaling comes from followers, paid for with replication lag."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Dynamo-style stores (Cassandra, Riak)",
+   "concept": "Leaderless replication",
+   "page": 193,
+   "how": "Clients write to several replicas and read from several, with configurable n, w and r; Cassandra offers last write wins, while Riak can keep siblings.",
+   "lesson": "Tunable quorums trade latency and availability against freshness."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Promotion of a stale MySQL follower",
+   "concept": "Failover hazards",
+   "page": 173,
+   "how": "At a well-known code host, an out-of-date follower was promoted and reused auto-increment keys that a Redis store already held, exposing some private data to the wrong users.",
+   "lesson": "Lagging promotion plus external systems keyed on database IDs leaks data."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Shopping cart that resurrected removed items",
+   "concept": "Merging siblings",
+   "page": 189,
+   "how": "A famous e-commerce cart merged conflicting versions by keeping additions but not removals, so deleted items sometimes reappeared.",
+   "lesson": "Merge logic must model deletions, for example with tombstones."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Calendar sync across phone and laptop",
+   "concept": "Offline multi-leader",
+   "page": 185,
+   "how": "Each device keeps a local database it can edit offline and syncs later, which is multi-leader replication with lag of hours or days.",
+   "lesson": "Offline apps are multi-leader systems, so need a conflict rule."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Learner enrolment then 'My courses' page",
+   "concept": "Read-after-write",
+   "page": 178,
+   "how": "A national learning portal (illustrative) serves lists from read replicas; a learner who enrols and refreshes sees no course because the replica lags by seconds, so enrolments are read from the primary for a short window.",
+   "lesson": "After a user's own write, send that user's reads to a fresh source."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Reporting dashboard vs partner counts",
+   "concept": "Replication lag",
+   "page": 177,
+   "how": "A reporting replica (illustrative) lags the primary by minutes during peak loads, so dashboard counts differ from partner figures until it catches up; showing an 'as of' time and monitoring lag makes this explicit.",
+   "lesson": "Quantify 'eventually' with lag metrics and labelled timestamps."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "Regional state offices syncing records",
+   "concept": "Multi-leader across datacenters",
+   "page": 184,
+   "how": "A multi-region public service (illustrative) lets each state data centre accept local updates and sync to a national copy, tolerating poor inter-region links, with ownership rules to avoid conflicting edits.",
+   "lesson": "Assign each record a home region to sidestep conflicts."
+  }
+ ],
+ "connections": [
+  "Ch 6 Partitioning: each partition has its own leader; consistent prefix problems appear across partitions.",
+  "Ch 7 Transactions: stronger guarantees that spare the application from lag anomalies.",
+  "Ch 8 Trouble with Distributed Systems: unreliable clocks undermine LWW and timeout-based failure detection.",
+  "Ch 9 Consistency and Consensus: leader election and linearizability, which quorums do not give.",
+  "Ch 11 Stream Processing: change data capture builds on the logical replication log."
+ ],
+ "interview": [
+  {
+   "q": "Design the database replication for a read-heavy national portal with occasional writes.",
+   "points": [
+    "Single-leader with async followers for reads",
+    "One semi-sync follower for durability",
+    "Read-your-writes by routing to leader or caught-up replica",
+    "Monitor lag, alert thresholds",
+    "Failover with fencing, tested runbook"
+   ]
+  },
+  {
+   "q": "What happens when the primary database fails and how do you avoid data loss?",
+   "points": [
+    "Detect via timeout, balance false positives",
+    "Promote most up-to-date replica",
+    "Async writes may be lost; semi-sync reduces risk",
+    "Fence old leader to avoid split brain",
+    "Check counters and external systems keyed on IDs"
+   ]
+  },
+  {
+   "q": "Explain quorums and when a read can still be stale.",
+   "points": [
+    "n, w, r and w + r > n overlap",
+    "Tolerated failures n - w and n - r",
+    "Sloppy quorums, concurrent writes, partial failures",
+    "Read repair and anti-entropy",
+    "Not a substitute for transactions or consensus"
+   ]
+  },
+  {
+   "q": "How would you handle concurrent edits to the same record in a multi-region system?",
+   "points": [
+    "Avoid via home region per record",
+    "LWW loses data and trusts clocks",
+    "Version vectors detect concurrency",
+    "Siblings merged by app logic or CRDTs",
+    "Tombstones for deletes"
+   ]
+  }
+ ]
+}
