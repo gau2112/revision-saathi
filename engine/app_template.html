@@ -49,11 +49,29 @@ table{border-collapse:collapse;width:100%;font-size:14px}td,th{border-top:1px so
 textarea,input[type=search],input[type=number]{width:100%;font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
 input[type=number]{width:90px}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:9px 16px;border-radius:20px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:9}.toast.on{opacity:1}
+aside{display:none}
+.side-h{font-size:12px;font-weight:650;letter-spacing:.07em;text-transform:uppercase;color:var(--mut);margin:18px 12px 6px}
+.side-a{display:flex;gap:8px;align-items:baseline;padding:6px 12px;border-radius:8px;color:var(--ink2);text-decoration:none;font-size:14.5px;line-height:1.35;letter-spacing:-.004em}
+.side-a:hover{background:var(--card)}.side-a.on{background:var(--acc-t);color:var(--acc);font-weight:600}
+.side-a .no{min-width:20px;font-weight:650;color:var(--mut);font-variant-numeric:tabular-nums}.side-a.on .no{color:var(--acc)}
+.side-a .pc{margin-left:auto;font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums}
+.side-steps{margin:2px 0 8px 32px;border-left:2px solid var(--line)}.side-steps a{display:block;padding:4px 10px;font-size:13.5px;line-height:1.35;color:var(--mut);text-decoration:none}
+.side-steps a.on{color:var(--acc);font-weight:600;border-left:2px solid var(--acc);margin-left:-2px}.side-steps a:hover{color:var(--ink)}
+.side-foot{display:flex;gap:8px;flex-wrap:wrap;padding:14px 12px}
+@media (min-width:1024px){
+ .shell{display:grid;grid-template-columns:280px minmax(0,1fr);gap:36px;max-width:1240px;margin:0 auto;padding:0 28px}
+ aside{display:block;position:sticky;top:57px;align-self:start;max-height:calc(100vh - 57px);overflow:auto;padding:10px 0 24px;border-right:1px solid var(--line);margin-right:-18px;padding-right:18px}
+ main{max-width:820px;width:100%;margin:0;padding:28px 0 80px}
+ .chgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.chgrid .box{margin:0}
+ .flash{min-height:300px;font-size:22px}.flash .back{font-size:18px}
+ header{padding:10px 28px}
+ .crumb{display:none}
+}
 @media (max-width:520px){body{font-size:16.5px}h1{font-size:25px}.lead{font-size:17px}.box{padding:14px}.flash{font-size:18px;min-height:200px}.kbd{display:none}}
 @media print{header,.groups,.tabs,.navrow,button{display:none}body{background:#fff}.box{border:0;padding:0}}
 </style></head><body>
 <header><a class="t" href="#/">__TITLE__</a><span class="sp"></span><a class="pill" href="#/review" id="due"></a><a class="icon" href="#/settings" title="Settings and backup" aria-label="Settings and backup">⚙</a></header>
-<main id="m"></main><div class="toast" id="toast"></div>
+<div class="shell"><aside id="side" aria-label="Chapters"></aside><main id="m"></main></div><div class="toast" id="toast"></div>
 <script>
 const BOOK=__DATA__;const KEY='rs:'+BOOK.slug;
 let S;try{S=JSON.parse(localStorage.getItem(KEY))||{}}catch(e){S={}}
@@ -97,9 +115,17 @@ function home(){const c=counts(),st=streak(),idl=ids();const overall=idl.length?
  <div class="stats"><div class="stat"><b>${c.due+c.newToday}</b><span>cards to review</span></div><div class="stat"><b>${c.learned}</b><span>of ${c.total} learned</span></div><div class="stat"><b>${overall}%</b><span>book done</span></div></div>
  <div class="bar" style="margin-bottom:12px"><i style="width:${overall}%"></i></div>
  <div class="row"><a class="btn p" href="${cont}">${contLabel} →</a>${c.due+c.newToday?`<a class="btn" href="#/review">Review ${c.due+c.newToday} cards (~${Math.max(1,Math.round((c.due+c.newToday)*.4))} min)</a>`:''}<a class="btn" href="#/search">Search</a></div></div>`;
- let part='';for(const ch of BOOK.chapters){if(ch.part&&ch.part!==part){part=ch.part;h+=`<h2>${esc(part)}</h2>`}const p=P(ch.id),pc=chStats(ch.id),num=ch.title.match(/^Chapter (\d+)\.\s*/);
+ let part='',open=false;for(const ch of BOOK.chapters){if(ch.part!==part||!open){if(open)h+='</div>';part=ch.part;h+=`${part?`<h2>${esc(part)}</h2>`:'<h2>Chapters</h2>'}<div class="chgrid">`;open=true}const p=P(ch.id),pc=chStats(ch.id),num=ch.title.match(/^Chapter (\d+)\.\s*/);
  h+=`<a class="ch box ${p?'':'off'}" href="#/ch/${ch.id}/walk"><b>${num?`<span class="n">${num[1]}</span>`:''}${esc(num?ch.title.slice(num[0].length):ch.title)}</b><div class="mut">${PG} ${ch.pages[0]}–${ch.pages[1]} · ${p?`${p.minutes||'~25'} min · ${p.cards.length} cards${pc?` · ${pc}% done`:''}`:'not built yet'}</div>${p?`<div class="bar"><i style="width:${pc}%"></i></div>`:''}</a>`}
- return h}
+ if(open)h+='</div>';return h}
+/* ---------- sidebar (laptop) ---------- */
+function side(id,tab,arg){const el=document.getElementById('side');if(!el)return;const c=counts();
+ let h=`<div class="side-h">Today</div><a class="side-a" href="#/review"><span class="no">↻</span>Review cards<span class="pc">${c.due+c.newToday}</span></a><a class="side-a" href="#/search"><span class="no">⌕</span>Search</a>`;
+ let part=null;BOOK.chapters.forEach((ch,k)=>{if(ch.part!==part){part=ch.part;h+=`<div class="side-h">${esc(part||'Chapters')}</div>`}const p=P(ch.id),num=ch.title.match(/^Chapter (\d+)\.\s*/),ttl=num?ch.title.slice(num[0].length):ch.title;
+  h+=`<a class="side-a ${ch.id===id?'on':''}" href="#/ch/${ch.id}/walk" ${p?'':'style="opacity:.45;pointer-events:none"'}><span class="no">${num?num[1]:k+1}</span><span>${esc(ttl)}</span>${p&&chStats(ch.id)?`<span class="pc">${chStats(ch.id)}%</span>`:''}</a>`;
+  if(ch.id===id&&p){const cur=tab==='walk'?+(arg??0):-1;h+=`<div class="side-steps">${p.walkthrough.map((s,j)=>`<a class="${j===cur?'on':''}" href="#/ch/${id}/walk/${j}">${esc(s.concept)}</a>`).join('')}<a class="${cur===p.walkthrough.length?'on':''}" href="#/ch/${id}/walk/${p.walkthrough.length}">✓ Recall</a></div>`}});
+ h+=`<div class="side-foot"><a class="btn" href="#/settings">⚙ Backup & settings</a></div>`;el.innerHTML=h;
+ const on=el.querySelector('.side-steps a.on')||el.querySelector('.side-a.on');if(on&&on.scrollIntoView)on.scrollIntoView({block:'nearest'})}
 /* ---------- chapter ---------- */
 const TAB={walk:['Walkthrough'],hands:['Hands-on','handson'],real:['Real world','real_world'],trade:['Trade-offs','tradeoffs'],clauses:['Clauses','clauses'],claims:['Claims','claims'],numbers:['Numbers','numbers'],risks:['Risks','risks'],amb:['Open questions','ambiguities'],critique:['Critique','critique'],
  cards:['Cards'],quiz:['Quiz','quiz'],ex:['Exercises','exercises'],iv:['Interview','interview'],check:['Checklist','checklist'],quick:['Quick revision','quick_revision'],terms:['Terms','terms']};
@@ -186,7 +212,8 @@ function restore(t){let o;try{o=JSON.parse(t)}catch(e){try{o=JSON.parse(b64d(t))
 /* ---------- router & keys ---------- */
 function route(){const a=location.hash.replace(/^#\/?/,'').split('/');const m=document.getElementById('m');
  if(a[0]==='ch')m.innerHTML=chap(a[1],TAB[a[2]]?a[2]:'walk',a[3]);else if(a[0]==='review')m.innerHTML='<a class="crumb" href="#/">← Home</a><h1>Review</h1>'+cardsView(queue(null,+(a[1]||0)),null);
- else if(a[0]==='search')m.innerHTML=search();else if(a[0]==='settings')m.innerHTML=settings();else m.innerHTML=home();setDue();window.scrollTo(0,0)}
+ else if(a[0]==='search')m.innerHTML=search();else if(a[0]==='settings')m.innerHTML=settings();else m.innerHTML=home();
+ side(a[0]==='ch'?a[1]:null,a[0]==='ch'?(TAB[a[2]]?a[2]:'walk'):null,a[3]);setDue();window.scrollTo(0,0)}
 addEventListener('hashchange',route);
 addEventListener('keydown',e=>{if(/^(TEXTAREA|INPUT|SELECT)$/.test(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;
  if(document.getElementById('fc')&&Q.length){if(!OPEN&&(e.key===' '||e.key==='Enter')){e.preventDefault();OPEN=true;showCard()}else if(OPEN&&'1234'.includes(e.key)){gr(+e.key-1)}return}

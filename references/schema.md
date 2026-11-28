@@ -13,14 +13,14 @@ One JSON file per chapter, UTF-8. Everything is in the writer's **own words**. N
   "eli5": "3-5 sentences using an everyday analogy (shop, railway, post office...).",
   "walkthrough": [                    // 5-14 concept steps in the chapter's order; the core of the pack
     {
-      "concept": "Describing load",
+      "concept": "Describing load",        // ≤ 7 words: shown in the laptop sidebar and step dots
       "section": "Scalability",
       "page": 31,
       "explain": "80-160 words, plain English, explains the idea and the WHY behind it.",
       "example": "1-3 sentences: a concrete example (the book's, or a fresh one).",
       "diagram": "optional ASCII diagram, max 12 lines x 60 chars; use \\n for new lines",
       "pitfall": "1 sentence: the common misunderstanding or trap.",
-      "remember": "≤ 15 words: the takeaway for this step."
+      "remember": "≤ 15 words, one complete sentence: shown FIRST as the green takeaway above the explanation."
     }
   ],
   "tradeoffs": [                      // 1-4 comparisons the chapter makes

@@ -35,6 +35,14 @@ One command does all the routine work: `python F:\newVentures\revision-saathi\rs
 - "explain X": the pack first, then grep the chapter text. Cite the page.
 - "status": `python rs.py status`.
 
+## App and design (one template for every book)
+- The UI lives in `engine/app_template.html` (HTML/CSS/JS). `build.py` fills in the book data and the embedded Inter font (`engine/fonts/`), and for public books writes the installable-app files (`manifest.webmanifest`, `sw.js`, `icon.svg`).
+- **Phone** (main use): one column. Learn / Practise / Revise groups. A Today panel with Continue, cards due, streak and % done. A daily new-card limit (default 20, set in ⚙).
+- **Laptop** (1024px and wider): a sticky sidebar (Today, chapters with %, the current chapter's steps), a wide reading area, a two-column chapter grid, keyboard shortcuts (← → in the walkthrough; Space and 1-4 in cards).
+- **Progress** lives in the browser. ⚙ gives a backup file or code to move it between phone and laptop. "Add to Home screen" installs it as an offline app.
+- After ANY change to the template or build.py: `python rs.py rebuild -m "what changed"`. This re-renders every book and commits and pushes the public ones. Before publishing, check: `node --check` on the extracted `<script>`, and a headless-Edge screenshot at 1440px and 500px (run each screenshot on its own with a 90 s timeout; a loop of them fails silently).
+- Style rules for the template: Inter only; small uppercase `.lbl` section labels, not inline bold; takeaway in green `.rem`; traps in amber `.pit`; light and dark tokens in `:root`; no external requests (it must work offline).
+
 ## Outputs
 - Local app (everything, works offline): `books/<slug>/site/revision.html`. Also `anki.apkg` and `quick-revision.html` there.
 - Public: `https://gau2112.github.io/revision-saathi/<slug>/` (public books only; noindex).

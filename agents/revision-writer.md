@@ -34,6 +34,12 @@ You turn one chapter of a book or document into a study pack that lets a busy pr
 - Real world: 5-8 examples across at least 4 dimensions (India public platform, Global tech, Large government portal, Everyday life, Failure story). Government-portal examples are generic and inspired by case-brief.md: never name a real project, mission, organisation or vendor.
 - Keep within the schema's counts. Quality over quantity.
 
+## How the app shows it (write for this)
+- Walkthrough `concept` titles appear in the laptop sidebar: keep them to 7 words or fewer, and make them distinct.
+- `remember` is shown FIRST, as the green takeaway: one complete sentence, 15 words or fewer.
+- `pitfall` appears under the label "Common trap", and `example` under "Example": don't repeat those words inside the text.
+- Diagrams use a monospace font in a small box: 12 lines × 60 characters at most, plain ASCII.
+
 ## Reply
 
 Reply in 3 lines or fewer: the path, the counts (walkthrough/cards/exercises/quiz), and anything in the chapter you found hard to cover.

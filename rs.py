@@ -9,6 +9,8 @@
         update PROGRESS.md and the site index, leak-check, commit and push
   python rs.py status
         all books and their progress
+  python rs.py rebuild [-m "message"]
+        re-render every book with the current app template (after a UI change), commit and push
 """
 import argparse, datetime, json, pathlib, re, shutil, subprocess, sys
 
@@ -138,6 +140,25 @@ def cmd_finish(a):
     print('pushed' if rc == 0 else 'push failed: run  git push  yourself')
     print(f'Live in 1-2 min: https://gau2112.github.io/revision-saathi/{a.slug}/')
 
+def cmd_rebuild(a):
+    """Re-render every book with the current app template (after a UI change), then commit + push public output."""
+    for bd in sorted(BOOKS.iterdir()):
+        if not (bd / 'manifest.json').exists() or not any((bd / 'content').glob('ch*.json')): continue
+        m = json.loads((bd / 'manifest.json').read_text(encoding='utf-8'))
+        args = [PY, ENG / 'build.py', bd, '--name', m['title']]
+        if not m.get('private'): args += ['--public', DOCS / bd.name]
+        run(args)
+    site_index()
+    subprocess.run(['git', 'add', '-A'], cwd=R)
+    bad = leak_check()
+    if bad:
+        subprocess.run(['git', 'reset', '-q'], cwd=R); sys.exit('NOT committed, private content staged: ' + ', '.join(bad))
+    if subprocess.run(['git', 'diff', '--cached', '--quiet'], cwd=R).returncode == 0:
+        print('nothing to commit'); return
+    run(['git', 'commit', '-q', '-m', (a.message or 'Rebuild all books with the current app template') + '\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'])
+    rc = run(['git', 'push', '-q', 'origin', 'main'], check=False)
+    print('pushed' if rc == 0 else 'push failed: run  git push  yourself')
+
 def cmd_status(a):
     for bd in sorted(BOOKS.iterdir()):
         if not (bd / 'manifest.json').exists(): continue
@@ -158,8 +179,9 @@ def main():
     x = sp.add_parser('next'); x.add_argument('slug')
     f = sp.add_parser('finish'); f.add_argument('slug'); f.add_argument('chid')
     sp.add_parser('status')
+    rb = sp.add_parser('rebuild'); rb.add_argument('-m', '--message')
     a = ap.parse_args()
-    {'new': cmd_new, 'next': cmd_next, 'finish': cmd_finish, 'status': cmd_status}[a.cmd](a)
+    {'new': cmd_new, 'next': cmd_next, 'finish': cmd_finish, 'status': cmd_status, 'rebuild': cmd_rebuild}[a.cmd](a)
 
 if __name__ == '__main__':
     main()
