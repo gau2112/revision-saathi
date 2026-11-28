@@ -1,0 +1,16 @@
+# Progress: Designing Data-Intensive Applications (early release)
+
+Learner goal: know the book end to end, system-design depth; senior govt digital-platform consultant (India).
+Order: in sequence, one chapter per run.
+
+ch01 | Chapter 1. Reliable, Scalable and Maintainable Applications | pp. 23-46 | 7945 words | status: done 2026-11-28 (12 steps, 38 cards, 3 hands-on, 6 project links)
+ch02 | Chapter 2. Data Models and Query Languages | pp. 47-88 | 13077 words | status: todo
+ch03 | Chapter 3. Storage and Retrieval | pp. 89-128 | 13561 words | status: todo
+ch04 | Chapter 4. Encoding and Evolution | pp. 129-162 | 11985 words | status: todo
+ch05 | Chapter 5. Replication | pp. 167-212 | 16521 words | status: todo
+ch06 | Chapter 6. Partitioning | pp. 213-234 | 7300 words | status: todo
+ch07 | Chapter 7. Transactions | pp. 235-286 | 18195 words | status: todo
+ch08 | Chapter 8. The Trouble with Distributed Systems | pp. 287-332 | 16774 words | status: todo
+ch09 | Chapter 9. Consistency and Consensus | pp. 333-396 | 23248 words | status: todo
+ch10 | Chapter 10. Batch Processing | pp. 399-446 | 18764 words | status: todo
+ch11 | Chapter 11. Stream Processing | pp. 447-491 | 16934 words | status: todo

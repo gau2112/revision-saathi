@@ -1,0 +1,71 @@
+# Chapter study pack: `content/chNN.json`
+
+One JSON file per chapter, UTF-8. Everything is in the writer's **own words**. Never copy a sentence from the book: no run of more than 12 words copied (validate.py flags it). Every item carries `page`, the PDF page number shown as `[p. N]` in the chapter text.
+
+```json
+{
+  "id": "ch01",
+  "title": "Reliable, Scalable and Maintainable Applications",
+  "pages": [23, 46],
+  "minutes": 25,                      // honest time to study this pack (not to read the chapter)
+  "big_idea": "2-3 sentences: the one thing to remember from this chapter.",
+  "why_it_matters": "2-3 sentences: where this shows up in real systems or design interviews.",
+  "eli5": "3-5 sentences using an everyday analogy (shop, railway, post office...).",
+  "walkthrough": [                    // 5-12 concept steps in the chapter's order; the core of the pack
+    {
+      "concept": "Describing load",
+      "section": "Scalability",
+      "page": 31,
+      "explain": "80-160 words, plain English, explains the idea and the WHY behind it.",
+      "example": "1-3 sentences: a concrete example (the book's, or a fresh one).",
+      "diagram": "optional ASCII diagram, max 12 lines x 60 chars; use \\n for new lines",
+      "pitfall": "1 sentence: the common misunderstanding or trap.",
+      "remember": "≤ 15 words: the takeaway for this step."
+    }
+  ],
+  "tradeoffs": [                      // 1-4 comparisons the chapter makes
+    { "topic": "Fan-out on write vs on read", "page": 32,
+      "options": [ { "name": "...", "good": "...", "bad": "...", "use_when": "..." } ] }
+  ],
+  "terms": [ { "term": "p99 latency", "meaning": "≤ 25 words", "page": 35 } ],   // 8-25
+  "cards": [                          // 20-45 Anki cards; atomic: one fact or idea per card
+    { "type": "basic", "front": "question", "back": "short answer (≤ 40 words)", "page": 35, "tag": "latency" },
+    { "type": "cloze", "text": "Response time is best described by {{c1::percentiles}}, not the mean.", "extra": "optional", "page": 35, "tag": "latency" }
+  ],
+  "exercises": [                      // 6-10, mixed levels
+    { "level": "recall|apply|design", "q": "...", "hint": "...", "answer": "model answer, 40-150 words", "page": 31 }
+  ],
+  "quiz": [                           // 8-12 multiple choice; exactly one correct; plausible distractors
+    { "q": "...", "options": ["a","b","c","d"], "answer": 2, "why": "1-2 sentences", "page": 35 }
+  ],
+  "quick_revision": ["12-20 bullets, each ≤ 22 words, the chapter on one page"],
+  "handson": [                       // 1-3 small programs that make the idea tangible
+    { "title": "See tail latency with percentiles", "concept": "Describing performance", "page": 33,
+      "goal": "1 sentence: what you will learn by running it",
+      "lang": "python",
+      "code": "≤ 45 lines, Python standard library only (sqlite3, json, threading, random, time, hashlib, bisect, heapq, statistics, collections...). Runs as-is, offline, no network, no files outside its own temp folder, finishes in < 10 s. Fresh code written for this pack.",
+      "run": "python handson.py",
+      "expect": "what the output shows and why",
+      "try_next": "one change to try and what to watch" }
+  ],
+  "real_world": [                     // 5-8 examples from at least 4 dimensions
+    { "dimension": "India public platform | Global tech | Large government portal | Everyday life | Failure story",
+      "system": "IRCTC Tatkal booking", "concept": "Describing load", "page": 31,
+      "how": "1-3 sentences; publicly known facts, or '(illustrative)' when it is a reasonable sketch",
+      "lesson": "≤ 20 words: what to take away" }
+  ],
+  "connections": ["1-5 links to other chapters: 'Ch 5 Replication: ...'"],
+  "interview": [ { "q": "a system-design or interview question this chapter prepares you for", "points": ["3-6 key points"] } ]
+}
+```
+
+## Quality bar
+
+- Explain like a senior engineer to a smart non-specialist: plain words first, jargon after it is explained.
+- Cards test understanding, not trivia (no "on which page", no author names unless the idea is named after them).
+- A good mix of cards: definitions, "why", "what happens if", contrasts ("X vs Y"), numbers that matter.
+- Quiz distractors are real misconceptions, not silly options.
+- Exercises: at least 2 "design" questions that make the learner apply the chapter to a new system (e.g. a payments ledger, a railway booking system, a news feed).
+- Nothing that is not supported by the chapter, except clearly marked fresh examples.
+- Hands-on code is written fresh for learning (never copied from the book or from the learner's project code). It must be safe to run: no network, no deleting files, no installs.
+- "Large government portal" examples take inspiration from `case-brief.md` but stay generic: never name a real project, mission, organisation or vendor; round illustrative numbers only.

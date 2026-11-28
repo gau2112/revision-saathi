@@ -1,0 +1,210 @@
+{
+ "book": "Martin-Kleppmann---Designing-Data-Intensive-Applications_-O’Reilly-Media-(2017).pdf",
+ "title": "designing data intensive applications",
+ "pages": 491,
+ "chapters": [
+  {
+   "n": 1,
+   "id": "ch01",
+   "title": "Chapter 1. Reliable, Scalable and Maintainable Applications",
+   "part": "Part I. Foundations of Data Systems",
+   "pages": [
+    23,
+    46
+   ],
+   "words": 7945,
+   "refs_dropped": true,
+   "sections": [
+    "Thinking About Data Systems",
+    "Reliability",
+    "Scalability",
+    "Maintainability",
+    "Summary"
+   ]
+  },
+  {
+   "n": 2,
+   "id": "ch02",
+   "title": "Chapter 2. Data Models and Query Languages",
+   "part": "Part I. Foundations of Data Systems",
+   "pages": [
+    47,
+    88
+   ],
+   "words": 13077,
+   "refs_dropped": true,
+   "sections": [
+    "Relational Model vs. Document Model",
+    "Query Languages for Data",
+    "Graph-like Data Models",
+    "Summary"
+   ]
+  },
+  {
+   "n": 3,
+   "id": "ch03",
+   "title": "Chapter 3. Storage and Retrieval",
+   "part": "Part I. Foundations of Data Systems",
+   "pages": [
+    89,
+    128
+   ],
+   "words": 13561,
+   "refs_dropped": true,
+   "sections": [
+    "Data Structures that Power Your Database",
+    "Transaction Processing or Analytics?",
+    "Column-oriented storage",
+    "Summary"
+   ]
+  },
+  {
+   "n": 4,
+   "id": "ch04",
+   "title": "Chapter 4. Encoding and Evolution",
+   "part": "Part I. Foundations of Data Systems",
+   "pages": [
+    129,
+    162
+   ],
+   "words": 11985,
+   "refs_dropped": true,
+   "sections": [
+    "Formats for Encoding Data",
+    "Modes of Data Flow",
+    "Summary"
+   ]
+  },
+  {
+   "n": 5,
+   "id": "ch05",
+   "title": "Chapter 5. Replication",
+   "part": "Part II. Distributed Data",
+   "pages": [
+    167,
+    212
+   ],
+   "words": 16521,
+   "refs_dropped": true,
+   "sections": [
+    "Leaders and Followers",
+    "Problems With Replication Lag",
+    "Multi-leader replication",
+    "Leaderless replication",
+    "Summary"
+   ]
+  },
+  {
+   "n": 6,
+   "id": "ch06",
+   "title": "Chapter 6. Partitioning",
+   "part": "Part II. Distributed Data",
+   "pages": [
+    213,
+    234
+   ],
+   "words": 7300,
+   "refs_dropped": true,
+   "sections": [
+    "Partitioning and replication",
+    "Partitioning of key-value data",
+    "Partitioning and secondary indexes",
+    "Rebalancing partitions",
+    "Request routing",
+    "Summary"
+   ]
+  },
+  {
+   "n": 7,
+   "id": "ch07",
+   "title": "Chapter 7. Transactions",
+   "part": "Part II. Distributed Data",
+   "pages": [
+    235,
+    286
+   ],
+   "words": 18195,
+   "refs_dropped": true,
+   "sections": [
+    "The slippery concept of a transaction",
+    "Weak isolation levels",
+    "Serializability",
+    "Summary"
+   ]
+  },
+  {
+   "n": 8,
+   "id": "ch08",
+   "title": "Chapter 8. The Trouble with Distributed Systems",
+   "part": "Part II. Distributed Data",
+   "pages": [
+    287,
+    332
+   ],
+   "words": 16774,
+   "refs_dropped": true,
+   "sections": [
+    "Faults and Partial Failures",
+    "Unreliable Networks",
+    "Unreliable Clocks",
+    "Knowledge, Truth and Lies",
+    "Summary"
+   ]
+  },
+  {
+   "n": 9,
+   "id": "ch09",
+   "title": "Chapter 9. Consistency and Consensus",
+   "part": "Part II. Distributed Data",
+   "pages": [
+    333,
+    396
+   ],
+   "words": 23248,
+   "refs_dropped": true,
+   "sections": [
+    "Consistency Guarantees",
+    "Linearizability",
+    "Ordering Guarantees",
+    "Distributed Transactions and Consensus",
+    "Summary"
+   ]
+  },
+  {
+   "n": 10,
+   "id": "ch10",
+   "title": "Chapter 10. Batch Processing",
+   "part": "Part III. Derived Data",
+   "pages": [
+    399,
+    446
+   ],
+   "words": 18764,
+   "refs_dropped": true,
+   "sections": [
+    "Batch Processing with Unix Tools",
+    "MapReduce and Distributed Filesystems",
+    "Beyond MapReduce",
+    "Summary"
+   ]
+  },
+  {
+   "n": 11,
+   "id": "ch11",
+   "title": "Chapter 11. Stream Processing",
+   "part": "Part III. Derived Data",
+   "pages": [
+    447,
+    491
+   ],
+   "words": 16934,
+   "refs_dropped": true,
+   "sections": [
+    "Transmitting Event Streams",
+    "Databases and streams",
+    "Processing Streams",
+    "Summary"
+   ]
+  }
+ ]
+}

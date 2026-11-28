@@ -1,0 +1,14 @@
+# Never commit copyrighted source text or the book itself
+*.pdf
+*.epub
+books/*/text/
+# Local-only outputs and private context
+books/*/site/
+books/*/project-context.md
+# my_project links (own-project context) live in private/, never in content/
+books/*/validate_report.md
+__pycache__/
+*.pyc
+books/*/private/
+books/*/case-brief.md
+.private-names
