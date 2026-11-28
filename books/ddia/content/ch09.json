@@ -1,0 +1,1005 @@
+{
+ "id": "ch09",
+ "title": "Consistency and Consensus",
+ "pages": [
+  333,
+  396
+ ],
+ "minutes": 55,
+ "big_idea": "Replicated systems need strong abstractions to hide faults. Linearizability makes data look like one copy but is slow and unavailable under partitions; causal ordering is cheaper; total order broadcast, atomic commit, locks and uniqueness are all forms of consensus, which fault-tolerant algorithms solve with epochs and majority quorums.",
+ "why_it_matters": "Leader election, uniqueness constraints, distributed transactions and metadata stores such as ZooKeeper and etcd all rest on these ideas. System-design interviews constantly probe 'what consistency do you need, and what does it cost?'",
+ "eli5": "Imagine a village with several notice boards that volunteers update by hand. Linearizability means once any board shows the new notice, nobody may read an older one, so volunteers must keep checking each other, which is slow and stops if the road is cut. Consensus is the village council: nothing is decided unless more than half the members agree, so one absent member cannot block the village, and the council number goes up whenever a new chief is elected so an old chief cannot overrule the new one. Two-phase commit is a wedding: once both say yes they are bound, and if the priest faints, everyone waits.",
+ "walkthrough": [
+  {
+   "concept": "Why consistency models exist: eventual consistency is weak",
+   "section": "Consistency Guarantees",
+   "page": 334,
+   "explain": "Replicas of the same data are almost never identical at the same instant, whatever the replication style. Most databases promise only eventual consistency: stop writing, wait long enough, and all replicas agree. That says nothing about how long, and until then a read may return old data or nothing, even your own just-written value if it lands on another replica. This is nasty for developers because a database looks like a variable but does not behave like one, and bugs appear only under faults or high concurrency, so tests pass. Stronger models fix this, but they cost performance or fault tolerance. The chapter's plan: linearizability, then ordering and causality, then consensus. Consistency models are about replica coordination under delay and faults, while isolation levels (Ch 7) are about concurrent transactions.",
+   "example": "A learner enrols on a portal, the confirmation page reads from a lagging replica, and the course is missing from 'My courses' for a few seconds.",
+   "pitfall": "Assuming 'eventually consistent' means 'consistent within a second or so'; the guarantee has no time bound at all.",
+   "remember": "Eventual consistency gives convergence someday, with no promise about what you read meanwhile."
+  },
+  {
+   "concept": "Linearizability: the illusion of one copy",
+   "section": "Linearizability",
+   "page": 336,
+   "explain": "Linearizability (also called strong, atomic or external consistency) makes a replicated system behave as if there were a single copy of the data and every operation took effect instantly at one moment. The core is a recency guarantee: once a write has completed, every later read, on any client, must see it or something newer. The football example shows the failure: one fan sees the final score, tells a friend, and the friend's refresh hits a lagging replica and shows the match still running. The friend started the read after hearing the news, so being stale breaks the guarantee. If two reads happen at the same moment, different answers would be fine; the violation is that one read began after the other finished.",
+   "example": "Alice refreshes and sees 'Germany won'; Bob then refreshes on a lagging follower and still sees 'in progress'. Not linearizable.",
+   "diagram": "time ->\nwrite x=1 |=========================|\nAlice  read -> 1   |--|\nBob               |--| read -> 0   (X)\n\nBob started AFTER Alice finished, so\nBob must also see 1.",
+   "pitfall": "Thinking linearizability means all replicas are identical at all times; it only means clients cannot tell there are several.",
+   "remember": "Once any read returns the new value, every later read must too."
+  },
+  {
+   "concept": "What exactly is allowed: reads concurrent with a write",
+   "section": "What makes a system linearizable?",
+   "page": 338,
+   "explain": "Model each operation as a bar from request sent to response received; the database processed it somewhere inside that bar. A read that ends before the write begins must return the old value; a read that begins after the write ends must return the new one. A read overlapping the write may return either. But that alone lets a value flip old, new, old, new during a write, which is not one copy. So linearizability adds a rule: imagine an instant inside the write where the value flips atomically; once any read has returned the new value, all later reads, even before the write finishes, must return it as well. Compare-and-set operations join the same single timeline. You can test a recorded history by searching for a valid sequential order, which is expensive.",
+   "example": "Client C writes x=1 while A and B poll. A reads 1, then B starts a read: B must return 1 even though C's write has not yet acknowledged.",
+   "diagram": "C: write(x,1) |==========================|\nA:  r->0 |--|  r->1 |--|\nB:                  |--| r must be 1\n\nvalue flips once, at one instant, never back",
+   "pitfall": "Believing that overlapping operations can return anything; they may differ only in ways consistent with one forward-moving timeline.",
+   "remember": "Operations take effect at one instant; the chosen instants never move backwards."
+  },
+  {
+   "concept": "Linearizability vs serializability",
+   "section": "Linearizability vs. serializability",
+   "page": 341,
+   "explain": "Both words suggest 'some sequential order', yet they guard different things. Serializability is an isolation property of multi-object transactions: the result equals some serial execution of whole transactions, and that serial order may differ from real-time order. Linearizability is a recency guarantee on reads and writes of a single object; it does not group operations, so it does not stop write skew. A system can offer both (strict serializability). Two-phase locking and actual serial execution are typically linearizable. Serializable snapshot isolation is not, because readers deliberately see an older consistent snapshot to avoid blocking writers. Memory aid: serializable is about transactions and isolation, linearizable is about one register and freshness.",
+   "example": "A booking database using snapshot-based serializable reads may show a seat as free from a slightly older snapshot yet never allow a write-skew anomaly.",
+   "pitfall": "Assuming a serializable database always returns the latest data; snapshot-based ones deliberately do not.",
+   "remember": "Serializable: transactions as if serial. Linearizable: one object, always fresh. Different axes."
+  },
+  {
+   "concept": "When you really need linearizability",
+   "section": "Relying on linearizability",
+   "page": 342,
+   "explain": "Three situations genuinely need it. First, locks and leader election: if nodes disagree on who holds the lock you get split brain, so the lock must be linearizable; ZooKeeper and etcd supply this using consensus. Second, uniqueness and similar constraints (username, bank balance not negative, seat sold once, stock not oversold): one up-to-date value must be agreed by all. Third, cross-channel timing: if a web server stores an image in storage and then queues a message, the resizer may read the old image if storage is not linearizable, because two channels race. Often the business can instead tolerate an occasional violation and fix it with an apology or compensating transaction, which is cheaper than strict coordination. Foreign key and attribute checks need no linearizability.",
+   "example": "Selling the last railway berth twice can be handled by refunding one buyer and offering another train, if the cost is small.",
+   "pitfall": "Applying linearizable constraints everywhere, when a compensating workflow would be simpler and faster.",
+   "remember": "Locks, uniqueness and cross-channel races need it; many business rules can apologise instead."
+  },
+  {
+   "concept": "Which replication schemes can be linearizable",
+   "section": "Implementing linearizable systems",
+   "page": 345,
+   "explain": "The simplest implementation is one copy, but that has no fault tolerance, so we look at replication. Single-leader can be linearizable if reads go to the leader or a synchronous follower, but not when it uses snapshot isolation, when a deposed node still thinks it is leader, or when failover loses async writes. Consensus-based stores (ZooKeeper, etcd) are linearizable by design, with reads sometimes needing a sync or quorum option. Multi-leader is not, because it accepts concurrent writes and resolves conflicts later. Leaderless quorums (w + r > n) look strong but are not: with variable delays, one reader can see the new value while a later reader contacts replicas that still hold the old one. Last-write-wins and sloppy quorums rule it out entirely. Safest assumption: Dynamo-style is not linearizable.",
+   "example": "n=3, w=3, r=2: reader A hits one updated replica and sees 1, then reader B hits two not-yet-updated replicas and sees 0.",
+   "diagram": "Replica1: x=1   Replica2: x=0   Replica3: x=0\nA reads R1,R2 -> sees 1 (newest wins)\nB reads R2,R3 -> sees 0   (starts after A ends)\nquorum rule met, still NOT linearizable",
+   "pitfall": "Trusting 'w + r > n' as strong consistency; it prevents missing a write, not stale-after-fresh reads.",
+   "remember": "Consensus and careful single-leader yes; multi-leader and leaderless quorums no."
+  },
+  {
+   "concept": "The cost: CAP and why it is narrow",
+   "section": "The cost of linearizability",
+   "page": 349,
+   "explain": "If a network fault cuts a replica off, a linearizable system has two choices: that replica waits or errors (unavailable), or answers possibly stale data (not linearizable). With single-leader replication across two datacenters, clients in the follower datacenter lose writes and linearizable reads until the link heals; a multi-leader setup stays available but not linearizable. This is the CAP theorem. Treat it carefully: it covers one consistency model (linearizability) and one fault (a network partition), nothing about delays, crashed nodes or other trade-offs, and its 'availability' differs from everyday meaning. 'Pick two of three' is misleading since partitions are not a choice; read it as 'consistent or available when partitioned'. It was historically useful for opening the design space, but is little help in designing real systems.",
+   "example": "Two datacenters lose their link: the secondary site must either refuse requests or serve stale data.",
+   "pitfall": "Labelling a database 'CP' or 'AP' and thinking the design question is settled.",
+   "remember": "When partitioned, choose linearizable or available; CAP says nothing beyond that."
+  },
+  {
+   "concept": "Linearizability is slow even without faults",
+   "section": "Linearizability and network delays",
+   "page": 350,
+   "explain": "Few systems are linearizable in practice. Even RAM on a multicore CPU is not: each core has a cache and store buffer, and writes reach main memory asynchronously, because going to cache is far faster. CAP cannot justify that, since a single machine has no partition story; the reason is performance. Most distributed databases that skip linearizability do so for speed too. A proven result says the response time of linearizable reads and writes is at least proportional to the uncertainty of network delays, so on networks with variable delay, linearizability is inevitably slow all the time, not only during faults. Weaker models can be much faster, a key choice for latency-sensitive systems.",
+   "example": "A geo-replicated store that waits for a cross-region majority on every write pays tens of milliseconds each time, fault or not.",
+   "pitfall": "Thinking the penalty only appears during outages.",
+   "remember": "Linearizability costs latency all the time; weaker models trade recency for speed."
+  },
+  {
+   "concept": "Ordering and causality; Lamport timestamps",
+   "section": "Ordering Guarantees",
+   "page": 352,
+   "explain": "Ordering keeps reappearing because it preserves causality: question before answer, row created before updated, a read snapshot containing an answer must contain its question. Causality gives a partial order: some events are ordered, concurrent ones are incomparable (like git branches). Linearizability gives a total order, so it implies causality, but it is expensive. Causal consistency is the strongest model that stays fast and available under network faults, and often suffices. Tracking every causal dependency is heavy, so use sequence numbers: a total order consistent with causality. Generators with odd/even counters, wall-clock timestamps or pre-allocated blocks are not consistent with causality. A Lamport timestamp is (counter, node ID); everyone carries the highest counter seen and bumps its own past it, so effects always get larger stamps than causes.",
+   "example": "Node 1 stamps (1,1); node 2 sees it and stamps (2,2); node 3, unaware, stamps (1,3). Sorted order is a legitimate total order respecting causality.",
+   "diagram": "N1: (1,1) ---------> (max seen=1)\nN2:  receives 1 -> (2,2) -> max=2\nN3:  (1,3)  independent\nN3 receives 2 -> (3,3)\nsorted: (1,1) (1,3) (2,2) (3,3)",
+   "pitfall": "Reading a Lamport timestamp order as proof of causality; two concurrent events also get an order, and you cannot tell them apart.",
+   "remember": "Causality is a partial order; Lamport stamps extend it to a total order."
+  },
+  {
+   "concept": "Total order broadcast",
+   "section": "Total order broadcast",
+   "page": 360,
+   "explain": "Lamport timestamps fail for a uniqueness check: a node must decide now whether a username claim succeeds, but cannot know if another node is concurrently issuing a lower stamp without asking everyone, so one dead node stalls everything. You need to know when the order is final. Total order broadcast gives that: messages are delivered reliably (to all or none) and in the same order everywhere, and the position is fixed once delivered. It behaves like an append-only log, which is exactly what replication needs (state machine replication), and can implement serializable transactions and fencing tokens. Building a linearizable compare-and-set: append your claim, read the log until it returns, and win if yours is the first claim for that name. Writes are linearizable, but reads from a lagging replica are not unless sequenced through the log, using sync, or read from a synchronous replica.",
+   "example": "Two users claim 'kiran': both claims go in the log; every node sees the same first one and grants only that user.",
+   "diagram": "claim(asha,kiran) -+\n                    +-> LOG [1: asha/kiran][2: ravi/kiran]\nclaim(ravi,kiran) --+        |\nevery node reads the same log -> asha wins",
+   "pitfall": "Thinking total order broadcast is linearizable; it guarantees order, not when you will receive the message.",
+   "remember": "A shared append-only log lets every node reach the same decision independently."
+  },
+  {
+   "concept": "Atomic commit and two-phase commit",
+   "section": "Atomic commit and two-phase commit (2PC)",
+   "page": 366,
+   "explain": "On one node, commit is atomic because a single disk write of the commit record decides it. Across nodes you cannot just send 'commit' to everyone; some may fail, time out or violate constraints, and a commit cannot be undone. Two-phase commit adds a coordinator. Phase 1: it asks each participant to prepare. A participant that votes yes writes everything durably and promises to commit if told, giving up its right to abort. Phase 2: if all voted yes, the coordinator records the decision in its own log (the commit point), then sends commit, retrying forever; any no or timeout leads to abort. Two points of no return, the participant's yes and the coordinator's decision, give atomicity. Do not confuse 2PC with two-phase locking.",
+   "example": "Moving a payment across two databases: both prepare, the coordinator logs COMMIT, both then apply it.",
+   "diagram": "Coord        DB1        DB2\n  |--prepare-->|--------->|\n  |<---yes-----|<---yes---|\n  [log COMMIT]  (commit point)\n  |--commit--->|--------->|\n  |<----ok-----|<---ok----|",
+   "pitfall": "Assuming a participant that voted yes can time out and abort; it cannot, it is bound.",
+   "remember": "Yes vote = binding promise; coordinator's logged decision = final."
+  },
+  {
+   "concept": "2PC problems: in doubt, locks, and XA",
+   "section": "Atomic commit and two-phase commit (2PC)",
+   "page": 371,
+   "explain": "If the coordinator crashes after participants voted yes, they are in doubt: aborting alone could contradict a participant that already committed, and committing alone could contradict one that voted no. The only way out is for the coordinator to recover and read its log. Meanwhile the participant holds its row locks, so other transactions block; a lost log means locks held until an administrator hand-resolves (heuristic decisions break atomicity). 2PC is therefore a blocking protocol; three-phase commit needs bounded delays and reliable failure detection, which real networks lack. XA is the standard C API for heterogeneous 2PC, with the coordinator usually a library inside the app server, making app servers stateful. Heterogeneous transactions are fragile and amplify failures, though database-internal ones work better and allow exactly-once processing of messages.",
+   "example": "A message broker ack and a database write are committed in one XA transaction so a retried message never double-applies.",
+   "pitfall": "Using heterogeneous distributed transactions casually; if any participant is down, the whole transaction stalls.",
+   "remember": "2PC blocks on coordinator failure while in-doubt participants hold locks."
+  },
+  {
+   "concept": "Fault-tolerant consensus: epochs and quorums",
+   "section": "Fault-tolerant consensus",
+   "page": 377,
+   "explain": "Consensus lets nodes propose values and decide one, with four properties: uniform agreement (no two decide differently), integrity (nobody decides twice), validity (decided value was proposed), and termination (every non-crashed node eventually decides). The first three are safety; termination is liveness and demands that a majority is working. 2PC fails termination, since it waits for a crashed coordinator. Paxos, Raft, Zab and Viewstamped Replication in effect decide a sequence of values, so they are total order broadcast. To avoid needing a leader to elect a leader, they use an epoch number (ballot, view, term): each election bumps it, there is one leader per epoch, and higher epoch wins. Before deciding, a leader needs a majority quorum to accept; overlapping majorities guarantee someone knows of any newer leader. Unlike 2PC, only a majority votes, so you need 3 nodes to survive one failure and 5 for two.",
+   "example": "Five-node cluster: leader proposes entry 17, three nodes acknowledge, so it is decided even if two nodes are unreachable.",
+   "diagram": "epoch 4: leader B ---propose--> A C D E\n          needs 3 of 5 votes\nB paused; epoch 5: leader D elected (3 votes)\nB wakes, proposes in epoch 4 -> rejected\n(any two majorities overlap)",
+   "pitfall": "Expecting consensus to keep working on a minority side of a partition; it blocks, by design.",
+   "remember": "Epochs make each leader unique; majority quorums make every decision durable."
+  },
+  {
+   "concept": "Limits of consensus and coordination services",
+   "section": "Membership and coordination services",
+   "page": 382,
+   "explain": "Consensus is synchronous-style replication, so each decision costs a vote round and needs a strict majority. Membership is usually fixed, timeouts mean slow networks cause false suspicions and endless elections, and flaky links can make Raft-style leadership bounce. So it is used sparingly, through coordination services such as ZooKeeper and etcd: small, in-memory, slowly changing data replicated by total order broadcast on 3 or 5 nodes serving many clients. They give linearizable atomic operations (for locks and leases), total ordering with zxid fencing tokens, failure detection through sessions and ephemeral nodes, and change notifications. Only the atomic operations truly need consensus. Typical uses: leader election, assigning partitions to nodes, membership, and service discovery (DNS-like discovery often tolerates staleness). Treat them as outsourced consensus, not general databases.",
+   "example": "Several scheduler instances race to create an ephemeral lock node; the winner is leader, and if it dies its session expires and another takes over.",
+   "pitfall": "Storing fast-changing application state in ZooKeeper; it is meant for data that changes over minutes or hours.",
+   "remember": "Outsource consensus to a small ZooKeeper or etcd cluster rather than inventing it."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Linearizability vs causal consistency vs eventual consistency",
+   "page": 355,
+   "options": [
+    {
+     "name": "Linearizable",
+     "good": "Behaves like a single copy; recency guaranteed; simplest to reason about",
+     "bad": "Slow (latency tied to network uncertainty); unavailable when partitioned",
+     "use_when": "Locks, leader election, uniqueness, seat or stock constraints"
+    },
+    {
+     "name": "Causal consistency",
+     "good": "Preserves cause-before-effect, stays fast and available under partitions",
+     "bad": "Cannot enforce global constraints such as uniqueness; concurrent events stay unordered",
+     "use_when": "Feeds, comments, collaborative apps where order of related events matters"
+    },
+    {
+     "name": "Eventual consistency",
+     "good": "Fastest and most available; each replica works alone",
+     "bad": "Reads can be stale or odd; bugs show up only under faults",
+     "use_when": "Caches, counters, content where brief staleness is harmless"
+    }
+   ]
+  },
+  {
+   "topic": "Two-phase commit vs fault-tolerant consensus",
+   "page": 381,
+   "options": [
+    {
+     "name": "Two-phase commit",
+     "good": "Atomic commit across heterogeneous systems; widely supported (XA)",
+     "bad": "Needs all participants; blocks if coordinator dies; locks held while in doubt",
+     "use_when": "Few reliable participants and a replicated, durable coordinator"
+    },
+    {
+     "name": "Raft/Paxos/Zab consensus",
+     "good": "Needs only a majority; elects a new leader and keeps progress; safety always kept",
+     "bad": "Needs 3 to 5 nodes, a vote per decision, sensitive to slow or flaky networks",
+     "use_when": "Leader election, replicated logs, coordination metadata"
+    }
+   ]
+  },
+  {
+   "topic": "Lamport timestamps vs total order broadcast",
+   "page": 360,
+   "options": [
+    {
+     "name": "Lamport timestamps",
+     "good": "Cheap, no coordination, total order consistent with causality",
+     "bad": "Order only known after seeing all events; gaps; cannot enforce uniqueness live",
+     "use_when": "Ordering events after the fact, such as conflict resolution"
+    },
+    {
+     "name": "Total order broadcast",
+     "good": "Order is final at delivery; gap-free log; enables uniqueness and state machine replication",
+     "bad": "Needs consensus machinery; delivery time not bounded",
+     "use_when": "Replicated state, claims that must be decided now"
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Eventual consistency",
+   "meaning": "If writes stop, replicas converge at some unspecified later time; no promise before then.",
+   "page": 334
+  },
+  {
+   "term": "Linearizability",
+   "meaning": "Recency guarantee: the system acts as one copy and each operation takes effect atomically at one instant.",
+   "page": 336
+  },
+  {
+   "term": "Register",
+   "meaning": "The abstract single object (key, row or document) on which reads and writes are analysed.",
+   "page": 337
+  },
+  {
+   "term": "Compare-and-set (cas)",
+   "meaning": "Atomically set a value only if it still equals an expected old value; else fail.",
+   "page": 340
+  },
+  {
+   "term": "Serializability",
+   "meaning": "Isolation guarantee: multi-object transactions behave as if run one after another in some serial order.",
+   "page": 341
+  },
+  {
+   "term": "Split brain",
+   "meaning": "Two nodes both believe they are leader and accept conflicting writes.",
+   "page": 342
+  },
+  {
+   "term": "Compensating transaction",
+   "meaning": "A later action that corrects a mistake, such as an apology email or refund.",
+   "page": 343
+  },
+  {
+   "term": "CAP theorem",
+   "meaning": "When a network partition happens, a linearizable system must give up availability; narrow and mostly historical.",
+   "page": 349
+  },
+  {
+   "term": "Causal order",
+   "meaning": "Partial order of events by what could have influenced what; concurrent events are incomparable.",
+   "page": 353
+  },
+  {
+   "term": "Lamport timestamp",
+   "meaning": "Pair (counter, node ID) that yields a total order consistent with causality.",
+   "page": 358
+  },
+  {
+   "term": "Total order broadcast",
+   "meaning": "Reliable delivery of messages to all nodes in the same order; like a shared append-only log.",
+   "page": 360
+  },
+  {
+   "term": "State machine replication",
+   "meaning": "Replicas apply the same writes in the same order, so they stay consistent.",
+   "page": 361
+  },
+  {
+   "term": "Two-phase commit (2PC)",
+   "meaning": "Coordinator-driven protocol: prepare votes, then a commit or abort decision, for atomic multi-node commit.",
+   "page": 368
+  },
+  {
+   "term": "In doubt",
+   "meaning": "A participant that voted yes but has not heard the decision; it must wait and holds locks.",
+   "page": 371
+  },
+  {
+   "term": "XA",
+   "meaning": "Standard API letting a coordinator run two-phase commit across different databases and brokers.",
+   "page": 374
+  },
+  {
+   "term": "Heuristic decision",
+   "meaning": "Emergency unilateral commit or abort of an in-doubt transaction, likely breaking atomicity.",
+   "page": 375
+  },
+  {
+   "term": "Consensus",
+   "meaning": "Getting nodes to agree on one value: agreement, integrity, validity, termination.",
+   "page": 377
+  },
+  {
+   "term": "Epoch (term/ballot/view)",
+   "meaning": "Increasing election number; within one epoch there is at most one leader.",
+   "page": 380
+  },
+  {
+   "term": "Quorum",
+   "meaning": "A strict majority of nodes whose agreement is needed for a decision.",
+   "page": 380
+  },
+  {
+   "term": "Coordination service",
+   "meaning": "Small fault-tolerant store (ZooKeeper, etcd) offering locks, ordering, failure detection and notifications.",
+   "page": 382
+  },
+  {
+   "term": "Fencing token",
+   "meaning": "Monotonically increasing number from a lock service that lets storage reject stale lock holders.",
+   "page": 383
+  },
+  {
+   "term": "Ephemeral node",
+   "meaning": "ZooKeeper entry that disappears when its client's session times out; used for locks and liveness.",
+   "page": 383
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "What does eventual consistency promise, and what does it not?",
+   "back": "Replicas converge if writes stop. It gives no bound on when, and until then reads can return stale values or nothing.",
+   "page": 334,
+   "tag": "consistency"
+  },
+  {
+   "type": "basic",
+   "front": "Why is eventual consistency hard for application developers?",
+   "back": "A database looks like a variable but can return old values after a write. Bugs appear only under faults or high concurrency, so testing misses them.",
+   "page": 335,
+   "tag": "consistency"
+  },
+  {
+   "type": "cloze",
+   "text": "Linearizability makes a replicated system look like {{c1::a single copy of the data}}, with every operation {{c2::atomic}}.",
+   "page": 336,
+   "tag": "linearizability"
+  },
+  {
+   "type": "basic",
+   "front": "Why is linearizability called a recency guarantee?",
+   "back": "Once a write completes, every later read must return it or something newer, never an older value from a stale replica or cache.",
+   "page": 336,
+   "tag": "linearizability"
+  },
+  {
+   "type": "basic",
+   "front": "In the football example, why is Bob's stale read a violation?",
+   "back": "Bob began reading after hearing Alice's result, so his read started after hers finished and had to be at least as recent as hers.",
+   "page": 337,
+   "tag": "linearizability"
+  },
+  {
+   "type": "basic",
+   "front": "A read overlaps a write in time. What may it return in a linearizable system?",
+   "back": "Either the old or the new value. But after any read returns the new value, all subsequent reads must also return it.",
+   "page": 338,
+   "tag": "linearizability"
+  },
+  {
+   "type": "cloze",
+   "text": "In a linearizable register there is a single instant, within the write, at which the value {{c1::flips atomically}} from old to new.",
+   "page": 339,
+   "tag": "linearizability"
+  },
+  {
+   "type": "basic",
+   "front": "What does a compare-and-set do, and why does it matter here?",
+   "back": "It sets a register to a new value only if the current value equals an expected one, else errors. It gives atomic checks, e.g. claiming a null username.",
+   "page": 340,
+   "tag": "linearizability"
+  },
+  {
+   "type": "basic",
+   "front": "Linearizability vs serializability?",
+   "back": "Serializability: isolation for multi-object transactions, equivalent to some serial order. Linearizability: recency on a single object. Neither implies the other; having both is strict serializability.",
+   "page": 341,
+   "tag": "linearizability"
+  },
+  {
+   "type": "basic",
+   "front": "Why is serializable snapshot isolation not linearizable?",
+   "back": "Reads come from a consistent snapshot that deliberately excludes newer writes, to avoid lock contention, so a read can be older than a completed write.",
+   "page": 342,
+   "tag": "linearizability"
+  },
+  {
+   "type": "cloze",
+   "text": "Locks and leader election must be {{c1::linearizable}}, otherwise nodes could disagree on the owner and cause {{c2::split brain}}.",
+   "page": 342,
+   "tag": "use cases"
+  },
+  {
+   "type": "basic",
+   "front": "Why does a username uniqueness constraint need linearizability?",
+   "back": "Two concurrent registrations must see one agreed up-to-date value; like acquiring a lock on the name, exactly one must succeed.",
+   "page": 343,
+   "tag": "use cases"
+  },
+  {
+   "type": "basic",
+   "front": "What is a compensating transaction and when can it replace linearizability?",
+   "back": "A later corrective action, such as an apology email, refund or overdraft fee. Fine when rare violations are cheap to fix and risk is bounded.",
+   "page": 343,
+   "tag": "use cases"
+  },
+  {
+   "type": "basic",
+   "front": "Which replication styles can be linearizable?",
+   "back": "Consensus-based stores, and single-leader if reads go to the leader or a synchronous follower. Multi-leader no; leaderless quorums and last-write-wins, not reliably.",
+   "page": 345,
+   "tag": "replication"
+  },
+  {
+   "type": "basic",
+   "front": "Why can a strict quorum (w + r > n) still be non-linearizable?",
+   "back": "With variable delays, one reader may see the new value on one replica while a later reader contacts replicas that still hold the old value.",
+   "page": 347,
+   "tag": "replication"
+  },
+  {
+   "type": "cloze",
+   "text": "A {{c1::sloppy quorum}} or last-write-wins based on {{c2::time-of-day clocks}} rules out linearizability.",
+   "page": 346,
+   "tag": "replication"
+  },
+  {
+   "type": "basic",
+   "front": "State the CAP trade-off precisely.",
+   "back": "When a network partition occurs, a linearizable system must either wait or error on cut-off replicas (unavailable), or serve non-linearizable data.",
+   "page": 349,
+   "tag": "CAP"
+  },
+  {
+   "type": "basic",
+   "front": "Why is the CAP theorem considered of narrow value?",
+   "back": "It covers only linearizability and only network partitions, ignores delays and node crashes, and uses its own definition of availability.",
+   "page": 350,
+   "tag": "CAP"
+  },
+  {
+   "type": "basic",
+   "front": "Why is 'pick two of three' a misleading way to read CAP?",
+   "back": "Partitions are faults that happen, not a choice. When the network works you can have both; the real choice is consistency or availability when partitioned.",
+   "page": 350,
+   "tag": "CAP"
+  },
+  {
+   "type": "cloze",
+   "text": "Causality gives a {{c1::partial}} order; linearizability gives a {{c2::total}} order.",
+   "page": 354,
+   "tag": "causality"
+  },
+  {
+   "type": "basic",
+   "front": "Why does linearizability imply causal consistency?",
+   "back": "A single timeline puts every cause before its effect automatically, even across several channels, with no timestamps passed around.",
+   "page": 354,
+   "tag": "causality"
+  },
+  {
+   "type": "basic",
+   "front": "Why are odd/even counters or wall-clock timestamps unsuitable for causal order?",
+   "back": "Nodes progress at different rates and clocks skew, so a causally later event can get a smaller number.",
+   "page": 357,
+   "tag": "ordering"
+  },
+  {
+   "type": "cloze",
+   "text": "A Lamport timestamp is the pair {{c1::(counter, node ID)}}; each node advances its counter to the {{c2::maximum counter seen}} and then increments.",
+   "page": 358,
+   "tag": "ordering"
+  },
+  {
+   "type": "basic",
+   "front": "Why are Lamport timestamps not enough to enforce unique usernames?",
+   "back": "A node deciding now cannot know whether another node is concurrently issuing an earlier stamp; the total order is only known after all operations are seen.",
+   "page": 360,
+   "tag": "ordering"
+  },
+  {
+   "type": "cloze",
+   "text": "Total order broadcast needs {{c1::reliable delivery}} (no message lost to some nodes) and {{c2::totally ordered delivery}} (same order everywhere).",
+   "page": 361,
+   "tag": "TOB"
+  },
+  {
+   "type": "basic",
+   "front": "How does a replicated log relate to total order broadcast?",
+   "back": "Delivering a message is like appending to a log that all nodes read identically. Applying it as writes gives state machine replication.",
+   "page": 362,
+   "tag": "TOB"
+  },
+  {
+   "type": "basic",
+   "front": "How do you build a linearizable compare-and-set from total order broadcast?",
+   "back": "Append your claim, read the log until it comes back, and succeed only if yours is the first claim for that key; otherwise abort.",
+   "page": 363,
+   "tag": "TOB"
+  },
+  {
+   "type": "basic",
+   "front": "How do you build total order broadcast from linearizable storage?",
+   "back": "Use an atomic increment-and-get register to stamp each message with a gap-free number; recipients deliver in sequence, waiting for missing numbers.",
+   "page": 364,
+   "tag": "TOB"
+  },
+  {
+   "type": "basic",
+   "front": "Which problems are equivalent to consensus?",
+   "back": "Linearizable compare-and-set, total order broadcast, atomic commit, locks and leases, membership, and uniqueness constraints; solving one lets you solve the others.",
+   "page": 386,
+   "tag": "consensus"
+  },
+  {
+   "type": "basic",
+   "front": "Why must a 2PC participant that voted yes wait if the coordinator disappears?",
+   "back": "It promised to commit if asked and cannot know the decision; aborting may contradict others that committed, committing may contradict a no vote.",
+   "page": 371,
+   "tag": "2PC"
+  },
+  {
+   "type": "cloze",
+   "text": "The 2PC {{c1::commit point}} is when the coordinator writes its decision to its {{c2::transaction log}} on disk.",
+   "page": 370,
+   "tag": "2PC"
+  },
+  {
+   "type": "basic",
+   "front": "Why do in-doubt transactions hurt the rest of the system?",
+   "back": "They hold row locks until resolved, even across reboots, so other transactions touching those rows block, and orphans need manual resolution.",
+   "page": 375,
+   "tag": "2PC"
+  },
+  {
+   "type": "basic",
+   "front": "Why can a distributed transaction amplify failures?",
+   "back": "Commit needs every participant to respond, so any broken part makes the whole transaction fail, opposite to the goal of fault tolerance.",
+   "page": 376,
+   "tag": "2PC"
+  },
+  {
+   "type": "basic",
+   "front": "Name the four consensus properties and which are safety.",
+   "back": "Uniform agreement, integrity, validity (safety); termination (liveness) requiring that a majority is alive.",
+   "page": 377,
+   "tag": "consensus"
+  },
+  {
+   "type": "cloze",
+   "text": "Consensus assumes a {{c1::majority}} of nodes work; 3 nodes tolerate {{c2::1}} failure and 5 tolerate {{c3::2}}.",
+   "page": 381,
+   "tag": "consensus"
+  },
+  {
+   "type": "basic",
+   "front": "Why does single-leader failover seem to need consensus?",
+   "back": "All nodes must agree who the leader is, otherwise split brain; so choosing the leader is itself a consensus problem.",
+   "page": 380,
+   "tag": "consensus"
+  },
+  {
+   "type": "basic",
+   "front": "How do epochs let consensus protocols avoid the chicken-and-egg problem?",
+   "back": "Each election gets an increasing epoch number with one leader per epoch; conflicts go to the higher epoch, and a majority vote confirms leadership before each decision.",
+   "page": 380,
+   "tag": "consensus"
+  },
+  {
+   "type": "basic",
+   "front": "How does consensus voting differ from 2PC voting?",
+   "back": "Consensus needs only a majority and defines recovery after a leader change; 2PC needs yes from every participant and blocks on coordinator failure.",
+   "page": 381,
+   "tag": "consensus"
+  },
+  {
+   "type": "cloze",
+   "text": "ZooKeeper's only feature that truly requires consensus is {{c1::linearizable atomic operations}}; ephemeral nodes and watches build on it.",
+   "page": 383,
+   "tag": "ZooKeeper"
+  },
+  {
+   "type": "basic",
+   "front": "What does a ZooKeeper fencing token come from?",
+   "back": "Its total ordering of operations: each operation gets an increasing zxid, so a lock holder's number lets storage reject stale clients after a pause.",
+   "page": 383,
+   "tag": "ZooKeeper"
+  },
+  {
+   "type": "basic",
+   "front": "Why does ZooKeeper run on only 3 or 5 nodes while serving thousands of clients?",
+   "back": "Majority votes over thousands of nodes would be inefficient. A small voting group serves many clients, outsourcing coordination.",
+   "page": 384,
+   "tag": "ZooKeeper"
+  },
+  {
+   "type": "cloze",
+   "text": "Without consensus, the three options after a leader failure are to {{c1::wait for recovery}}, use {{c2::manual failover}}, or {{c3::run a consensus algorithm}}.",
+   "page": 386,
+   "tag": "consensus"
+  },
+  {
+   "type": "cloze",
+   "text": "Total order broadcast is equivalent to {{c1::repeated rounds of consensus}}, one decision per delivered message.",
+   "page": 379,
+   "tag": "TOB"
+  },
+  {
+   "type": "cloze",
+   "text": "Raft calls its epoch a {{c1::term}}, Paxos a {{c2::ballot number}}, and Viewstamped Replication a {{c3::view number}}.",
+   "page": 380,
+   "tag": "consensus"
+  },
+  {
+   "type": "cloze",
+   "text": "In 2PC a participant that votes {{c1::yes}} gives up the right to {{c2::abort}} on its own.",
+   "page": 370,
+   "tag": "2PC"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "Explain linearizability in one paragraph, including why 'recency' is the key idea and what rule stops values flipping back and forth.",
+   "hint": "Think one copy, atomic flip, later reads.",
+   "answer": "Linearizability makes a replicated register behave as if only one copy exists and each operation takes effect at a single instant between its request and response. It is a recency guarantee: after a write completes, all later reads see it or newer. Reads overlapping a write may return old or new, but once any read has returned the new value, every read that starts after it must also return the new value, so the value flips only once. Equivalently, the chosen instants of all operations form a timeline that never moves backwards.",
+   "page": 338
+  },
+  {
+   "level": "recall",
+   "q": "List the properties of consensus and say which are safety and which liveness. What assumption does the liveness one need?",
+   "hint": "Four properties; majority.",
+   "answer": "Uniform agreement (no two nodes decide differently), integrity (no node decides twice) and validity (the decision was proposed by someone) are safety properties. Termination (every non-crashed node eventually decides) is liveness. Termination assumes fewer than half of the nodes have crashed or are unreachable. Good algorithms keep the safety properties even when a majority fails; the system then just stops making progress instead of making wrong decisions.",
+   "page": 377
+  },
+  {
+   "level": "apply",
+   "q": "A learner's enrolment is written to the primary, and the 'My courses' page reads from a replica. Which guarantee is violated when the course is missing, and name two ways to fix it without making the whole database linearizable.",
+   "hint": "Read-your-writes and cross-channel timing.",
+   "answer": "It violates recency (a linearizability-style guarantee) between the write path and the read path. Cheap fixes: read your own writes from the primary (or a synchronous replica) for a short period after the user writes; or carry a version/position token from the write and have the replica wait until it has applied up to that position before serving. Both give the user's own causal view without paying for global linearizability on all reads.",
+   "page": 344
+  },
+  {
+   "level": "apply",
+   "q": "In a 3-replica leaderless store with w=2, r=2, show how two clients can still disagree about order. Is the system linearizable?",
+   "hint": "Overlapping write; one reader sees new, a later reader sees old.",
+   "answer": "A writer sends x=1 to all three, but only replica 1 has applied it when reader A reads replicas 1 and 2 and returns the newer value 1. Reader B then starts, reads replicas 2 and 3 (both still 0) and returns 0, though B started after A finished. Quorums overlap with the final write set but not with the in-flight state, so this is not linearizable. Fixes such as synchronous read repair and write-time reads cost performance, and compare-and-set still needs consensus.",
+   "page": 347
+  },
+  {
+   "level": "apply",
+   "q": "Walk through a two-phase commit with participants P1 and P2 where the coordinator crashes after sending commit to P2 but before P1. What can P1 do, what happens to locks, and how is it resolved?",
+   "hint": "Think in-doubt state and the coordinator log.",
+   "answer": "P1 voted yes, so it cannot unilaterally abort (P2 has committed) or commit (it does not know every vote was yes). It stays in doubt, holding its locks, and other transactions touching those rows block. Resolution: restart the coordinator, which reads its transaction log; a logged commit decision is re-sent to P1, and any transaction with no commit record is aborted. If the log is lost, an administrator must inspect participants manually and may use a heuristic decision, risking atomicity.",
+   "page": 371
+  },
+  {
+   "level": "design",
+   "q": "Design a username-claim service for a national portal with 1 crore learners, avoiding duplicates even when requests hit different servers. Which mechanism, and what do you do about reads and failures?",
+   "hint": "Single-leader log or consensus-backed compare-and-set.",
+   "answer": "Put claims through a consensus-backed total order log (or a consensus store with compare-and-set on key 'username'). Each registration appends a claim; the first claim for a name in log order wins and later ones are rejected, so every node decides identically without asking others. Partition by username hash for throughput, since uniqueness is per key. Use the log or a linearizable read to answer 'is it taken?' and treat stale replica checks as hints only. Failures: a minority of nodes down does not block; majority loss blocks claims but never creates duplicates. Lamport timestamps alone would not suffice.",
+   "page": 362
+  },
+  {
+   "level": "design",
+   "q": "A fee-payment flow must debit a wallet service and issue a certificate record (two separate databases). Compare using XA two-phase commit with alternatives, and recommend one for a portal with unreliable partner links.",
+   "hint": "Blocking, locks, stateless servers; cheaper compensations.",
+   "answer": "XA would give atomicity but needs both stores available, holds locks while in doubt, makes the coordinator a critical stateful component, and amplifies outages. Alternative: write a single local transaction in one database containing the debit and an outbox event, have a reliable consumer create the certificate idempotently using a unique key, and compensate (refund) if issuance finally fails. This trades strict atomicity for eventual agreement and avoids cross-system locks. Recommend XA only for a few reliable, same-technology stores with a replicated coordinator.",
+   "page": 376
+  },
+  {
+   "level": "design",
+   "q": "Design leader election and partition assignment for a fleet of notification workers across three datacenters. What would you run, how many nodes, and which failure modes must you accept?",
+   "hint": "Coordination service, 3 or 5 nodes, ephemeral nodes, session timeouts.",
+   "answer": "Run a coordination service (ZooKeeper or etcd) with 5 nodes spread over three sites so any two failures leave a majority. Workers hold sessions; the leader is the holder of an ephemeral lock node, with its zxid or version used as fencing token on downstream writes. Partition ownership is stored as small slow-changing records, and watches notify workers of changes. Accept that a minority side cannot elect or act, long pauses can falsely expire sessions causing churn, and that the data store holds metadata, not runtime message state.",
+   "page": 383
+  },
+  {
+   "level": "design",
+   "q": "You are asked to make the dashboards show strongly consistent counts across every service. Argue what to demand from linearizability and what to relax, using cost and CAP reasoning.",
+   "hint": "What really needs a single timeline?",
+   "answer": "Require linearizability only where a wrong answer is hard to fix: certificate issuance exactly once, unique IDs, quota or seat style counters. Dashboards are read-heavy analytics and can accept causally consistent or eventually consistent snapshots with a displayed 'as of' time, which keeps them available and fast during partitions and avoids the permanent latency cost tied to network delay uncertainty. Offer a causal guarantee (a dashboard never shows a completion without its enrolment) via snapshot or log positions, and reconcile with partners later via compensating corrections.",
+   "page": 355
+  }
+ ],
+ "quiz": [
+  {
+   "q": "Bob refreshes after hearing Alice read the new score, but his phone still shows the old score. What is violated?",
+   "options": [
+    "Linearizability (recency)",
+    "Serializability of the two reads",
+    "Eventual consistency",
+    "Atomic commit"
+   ],
+   "answer": 0,
+   "why": "Bob's read started after Alice's finished, yet returned older data. Eventual consistency is still satisfied.",
+   "page": 337
+  },
+  {
+   "q": "Which statement about serializability and linearizability is correct?",
+   "options": [
+    "They are two names for the same guarantee",
+    "Linearizability is about single-object recency; serializability is about transactions",
+    "Serializability is a recency guarantee on single objects",
+    "Linearizability prevents write skew"
+   ],
+   "answer": 1,
+   "why": "Linearizability does not group operations into transactions, so it alone does not prevent write skew.",
+   "page": 341
+  },
+  {
+   "q": "Why can a strict quorum with w + r > n still be non-linearizable?",
+   "options": [
+    "Quorums do not overlap",
+    "Leaderless stores cannot replicate",
+    "Clocks are always synchronised",
+    "Reads under variable delay can see new then old across different replicas"
+   ],
+   "answer": 3,
+   "why": "Overlap guarantees reading at least one up-to-date replica of a completed write, not ordering between concurrent reads during an in-flight write.",
+   "page": 347
+  },
+  {
+   "q": "What is the most accurate summary of the CAP theorem as presented?",
+   "options": [
+    "Pick any two of consistency, availability and partition tolerance",
+    "Eventual consistency is always unavailable",
+    "During a network partition, linearizability and availability cannot both hold",
+    "All distributed databases must be AP"
+   ],
+   "answer": 2,
+   "why": "Partitions are a fault, not a choice, and the theorem covers only linearizability and partitions.",
+   "page": 349
+  },
+  {
+   "q": "Why are Lamport timestamps consistent with causality while odd/even counters are not?",
+   "options": [
+    "Every node adopts the highest counter it has seen before issuing the next one",
+    "They use wall-clock time",
+    "They are unique per node only",
+    "They avoid node IDs"
+   ],
+   "answer": 0,
+   "why": "Carrying the maximum counter ensures an effect always receives a larger counter than its cause.",
+   "page": 358
+  },
+  {
+   "q": "Why do Lamport timestamps fail to enforce unique usernames at request time?",
+   "options": [
+    "Counters overflow",
+    "Node IDs collide",
+    "Timestamps are not totally ordered",
+    "The order is only known after seeing all operations, including unseen concurrent ones"
+   ],
+   "answer": 3,
+   "why": "A node cannot know whether another node is about to issue a lower stamp without contacting everyone, which stalls on failures.",
+   "page": 360
+  },
+  {
+   "q": "In the log-based username claim, who wins?",
+   "options": [
+    "Highest Lamport counter",
+    "Claim from the node with the lowest ID",
+    "The first claim for that name in the delivered log order",
+    "Whoever replied first to the client"
+   ],
+   "answer": 2,
+   "why": "All nodes see the same log order, so all agree which claim came first.",
+   "page": 363
+  },
+  {
+   "q": "A 2PC participant has voted yes and the coordinator crashes. What should it do?",
+   "options": [
+    "Abort after a timeout",
+    "Wait, holding locks, until it learns the decision",
+    "Commit after a timeout",
+    "Ask clients to decide"
+   ],
+   "answer": 1,
+   "why": "Either unilateral choice risks contradicting other participants.",
+   "page": 371
+  },
+  {
+   "q": "What lets Raft or Paxos avoid needing a leader to elect a leader?",
+   "options": [
+    "A human operator picks one",
+    "Wall-clock synchronisation",
+    "Every node votes yes in turn",
+    "Epoch numbers with majority votes, higher epoch prevails"
+   ],
+   "answer": 3,
+   "why": "Each election increments the epoch; leaders need a majority quorum, and any two majorities overlap.",
+   "page": 380
+  },
+  {
+   "q": "A 5-node consensus cluster loses 3 nodes. What happens?",
+   "options": [
+    "It stops making progress but does not decide wrongly",
+    "It continues using the 2 remaining",
+    "It decides with stale data",
+    "It reverts to 2PC"
+   ],
+   "answer": 0,
+   "why": "A majority (3 of 5) is needed for progress; safety properties still hold.",
+   "page": 378
+  },
+  {
+   "q": "Which ZooKeeper feature really needs consensus?",
+   "options": [
+    "Event notifications",
+    "Ephemeral nodes",
+    "Linearizable atomic operations",
+    "Service discovery reads"
+   ],
+   "answer": 2,
+   "why": "The others are built over the ordered, consistent log; only atomic compare-and-set style operations inherently need agreement.",
+   "page": 383
+  }
+ ],
+ "quick_revision": [
+  "Eventual consistency promises convergence only; no time bound, and reads in the meantime can be anything.",
+  "Linearizability: act as one copy; every operation takes effect atomically at one instant; a recency guarantee.",
+  "After any read returns the new value, all later reads, on any client, must also return it.",
+  "Serializability is about multi-object transactions; linearizability is about single-object recency. Both together is strict serializability.",
+  "Locks, leader election, uniqueness and cross-channel races need linearizability; many business rules can use apologies instead.",
+  "Single-leader and consensus can be linearizable; multi-leader and leaderless quorums are not.",
+  "CAP: during a partition, linearizable means unavailable, available means non-linearizable. Narrow and mostly historical.",
+  "Linearizability is slow even without faults, because latency tracks network delay uncertainty; weaker models are faster.",
+  "Causality is a partial order; linearizability is a total order and implies it; causal consistency stays fast and available.",
+  "Lamport timestamp (counter, node ID): carry the max counter seen; total order consistent with causality.",
+  "Timestamp order is known only after seeing everything, so it cannot decide uniqueness in real time.",
+  "Total order broadcast: reliable delivery plus the same order everywhere; a shared append-only log; order is final once delivered.",
+  "Claim = append to log, wait for it, win if first. Reads need extra care to be linearizable.",
+  "Linearizable CAS, total order broadcast and consensus are equivalent problems.",
+  "2PC: prepare then commit; a yes is a binding promise; the coordinator's logged decision is the commit point.",
+  "Coordinator crash leaves participants in doubt, holding locks; only recovery or a manual heuristic decision resolves it.",
+  "XA coordinators are usually libraries in app servers, making servers stateful, with failures amplified across participants.",
+  "Consensus: uniform agreement, integrity, validity, termination; termination requires a majority alive.",
+  "Raft, Paxos, Zab and VSR use epochs (term, ballot, view) and majority quorums; 3 nodes tolerate 1 failure, 5 tolerate 2.",
+  "ZooKeeper/etcd offer locks, fencing tokens, ephemeral nodes and watches for small, slow-changing coordination data."
+ ],
+ "handson": [
+  {
+   "title": "A non-linearizable history, detected",
+   "concept": "Linearizability",
+   "page": 337,
+   "goal": "See a read return the new value then a later read return the old one, and have a checker prove no valid single timeline exists.",
+   "lang": "python",
+   "code": "from itertools import permutations\n\n# one write x=1 reaches replica R1 at t=2 and replica R2 only at t=6 (async)\nAPPLY = {\"R1\": 2, \"R2\": 6}\n\ndef read(replica, t):\n    return 1 if t >= APPLY[replica] else 0\n\ndef linearizable(history, init=0):\n    # op = (name, kind, value, start, end)\n    for order in permutations(history):\n        pos = {op: i for i, op in enumerate(order)}\n        if any(a[4] < b[3] and pos[a] > pos[b] for a in history for b in history):\n            continue  # breaks real-time order\n        x, ok = init, True\n        for _, kind, v, _, _ in order:\n            if kind == \"w\":\n                x = v\n            elif v != x:\n                ok = False\n                break\n        if ok:\n            return True\n    return False\n\nwrite = (\"write\", \"w\", 1, 1, 8)\nalice = (\"Alice reads R1\", \"r\", read(\"R1\", 3), 3, 4)\nbob_stale = (\"Bob reads R2\", \"r\", read(\"R2\", 5), 5, 5.5)\nbob_fresh = (\"Bob reads R1\", \"r\", read(\"R1\", 5), 5, 5.5)\nfor label, bob in ((\"Bob hits lagging replica\", bob_stale), (\"Bob hits same replica\", bob_fresh)):\n    h = [write, alice, bob]\n    print(label, [(o[0], o[2]) for o in h[1:]], \"-> linearizable?\", linearizable(h))",
+   "run": "python handson.py",
+   "expect": "Prints two lines: with Bob on the lagging replica R2 the history is not linearizable (False); if Bob read the same replica as Alice it is linearizable (True). Bob started after Alice finished but saw the older value.",
+   "try_next": "Change APPLY['R2'] to 4 so the replica catches up before Bob reads; watch the result flip to True."
+  },
+  {
+   "title": "Two-phase commit: crash after prepare",
+   "concept": "Two-phase commit",
+   "page": 371,
+   "goal": "Watch a participant stuck in doubt with its lock held until the coordinator recovers and re-reads its log.",
+   "lang": "python",
+   "code": "class Participant:\n    def __init__(self, name):\n        self.name, self.state, self.lock = name, \"working\", False\n    def prepare(self):\n        self.state, self.lock = \"prepared\", True   # promise: cannot abort alone now\n        return \"yes\"\n    def finish(self, decision):\n        self.state, self.lock = decision, False\n\np1, p2 = Participant(\"DB1\"), Participant(\"DB2\")\ncoordinator_log = []\nvotes = [p.prepare() for p in (p1, p2)]\nif all(v == \"yes\" for v in votes):\n    coordinator_log.append(\"COMMIT tx42\")   # commit point, written to disk first\np2.finish(\"committed\")                      # commit reached DB2 ...\nprint(\"coordinator crashes before telling DB1\")\nfor p in (p1, p2):\n    print(p.name, p.state, \"locked\" if p.lock else \"free\")\nprint(\"DB1 can abort alone? NO, DB2 already committed. Commit alone? NO, unknown vote.\")\nprint(\"another tx wanting DB1's row waits:\", \"BLOCKED\" if p1.lock else \"ok\")\ndecision = \"committed\" if \"COMMIT tx42\" in coordinator_log else \"aborted\"\nprint(\"coordinator restarts, reads its log ->\", decision)\np1.finish(decision)\nprint(p1.name, p1.state, \"locked\" if p1.lock else \"free\")",
+   "run": "python handson.py",
+   "expect": "DB1 shows 'prepared locked' while DB2 is 'committed'; a competing transaction is BLOCKED. After the coordinator reads its log, it decides committed and DB1 releases the lock.",
+   "try_next": "Remove the log append and see the recovered decision become 'aborted', and think about why that would contradict DB2's commit."
+  },
+  {
+   "title": "Lamport stamps and a log-based uniqueness claim",
+   "concept": "Lamport timestamps and total order broadcast",
+   "page": 358,
+   "goal": "Generate causality-respecting timestamps on three nodes, then settle a username race with a single ordered log.",
+   "lang": "python",
+   "code": "class Node:\n    def __init__(self, nid):\n        self.nid, self.counter = nid, 0\n    def event(self, seen_max=0):\n        self.counter = max(self.counter, seen_max) + 1   # jump past anything seen\n        return (self.counter, self.nid)\n\nn1, n2, n3 = Node(1), Node(2), Node(3)\na = n1.event()                  # node 1 acts\nb = n2.event(a[0])              # node 2 saw a (caused by a)\nc = n3.event()                  # node 3 acts independently\nd = n3.event(b[0])              # node 3 saw b\nprint(\"stamps:\", a, b, c, d)\nprint(\"total order:\", sorted([a, b, c, d]), \"(a < b < d is causal order kept)\")\n\n# uniqueness via a single append-only log: first claim in the log wins\nlog = []\ndef claim(user, name):\n    log.append((user, name))\n    first = next(u for u, n in log if n == name)   # same answer on every node\n    return \"granted\" if first == user else \"rejected\"\n\nprint(claim(\"asha\", \"kiran\"), claim(\"ravi\", \"kiran\"), claim(\"ravi\", \"ravi\"))\nprint(\"log:\", log)",
+   "run": "python handson.py",
+   "expect": "Stamps (1,1) (2,2) (1,3) (3,3) sort into one total order that keeps cause before effect; the log grants the first 'kiran' claim and rejects the second.",
+   "try_next": "Make node 3 see a's counter before its first event and watch (1,3) become (2,3), changing the total order."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Global tech",
+   "system": "ZooKeeper / etcd inside data platforms",
+   "concept": "Coordination services",
+   "page": 382,
+   "how": "Systems such as Kafka (at the time), HBase and Kubernetes use a small consensus cluster of 3 or 5 nodes for leader election and metadata instead of writing their own consensus.",
+   "lesson": "Outsource consensus to a small proven cluster; keep bulk data elsewhere."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Multicore CPU memory model",
+   "concept": "Linearizability and network delays",
+   "page": 350,
+   "how": "Each core caches writes in store buffers, so reads on another core may see old values unless a memory fence is used, trading recency for speed.",
+   "lesson": "Recency costs performance, even inside one machine."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "Railway ticket booking, last seat (illustrative)",
+   "concept": "Uniqueness constraints",
+   "page": 343,
+   "how": "Only one passenger can get the last berth, so the seat inventory per train is decided by one authoritative store (illustrative), while waitlist confirmations and SMS can lag.",
+   "lesson": "Be strict on the scarce resource; be relaxed on notifications."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "National payments transfer across banks (illustrative)",
+   "concept": "Atomic commit vs compensation",
+   "page": 368,
+   "how": "A transfer touches two banks with different systems; rather than one global two-phase commit, such networks typically use staged messages with reversals (illustrative).",
+   "lesson": "Across organisations, prefer compensation to holding cross-system locks."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Certificate issuance on a national learning portal (illustrative)",
+   "concept": "Total order broadcast",
+   "page": 362,
+   "how": "Learners complete a course and partner retries cause duplicate completion events. All issuance requests for a learner go through one ordered log (illustrative), and the first one wins, so one certificate exists.",
+   "lesson": "A single agreed order per key gives exactly-once outcomes under retries."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Learner sees course missing after enrolling (illustrative)",
+   "concept": "Linearizability and recency",
+   "page": 337,
+   "how": "After enrolling, the confirmation page reads from a lagging replica of the learner database. The fix is to read from the primary for a short window after writes, not to make all catalogue reads linearizable.",
+   "lesson": "Give recency to the writer's own view; keep browse traffic cheap."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Two people claiming the same cinema seat",
+   "concept": "Compensating transactions",
+   "page": 343,
+   "how": "If two seats are sold twice, the cinema offers another showing or a refund; the apology workflow already exists because things go wrong anyway.",
+   "lesson": "Cheap compensation can replace expensive coordination."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "In-doubt transactions after coordinator log loss",
+   "concept": "2PC problems",
+   "page": 375,
+   "how": "Orphaned in-doubt transactions sit holding locks and survive reboots; operators have to examine every participant and manually commit or roll back during an outage.",
+   "lesson": "The transaction coordinator is a critical database; replicate and back it up."
+  }
+ ],
+ "connections": [
+  "Ch 5 Replication: single-leader logs, failover and split brain are the problems consensus solves; replication lag is why linearizability is expensive.",
+  "Ch 7 Transactions: serializability and 2PL vs 2PC; atomic commit; write skew needs more than linearizability.",
+  "Ch 8 Trouble with Distributed Systems: unreliable clocks, pauses, fencing tokens and majority truth underlie these algorithms.",
+  "Ch 6 Partitioning: ordering is usually per partition; cross-partition guarantees require extra coordination.",
+  "Ch 11 Stream Processing: state machine replication and exactly-once processing build on total order broadcast and logs."
+ ],
+ "interview": [
+  {
+   "q": "How would you enforce unique usernames in a multi-region system?",
+   "points": [
+    "Needs one agreed order per username: consensus-backed compare-and-set or ordered log",
+    "Partition by username hash for throughput; uniqueness is per key",
+    "Lamport timestamps alone cannot decide live",
+    "Cost: cross-region latency and no progress on minority side",
+    "Alternative: allow duplicates and compensate if business permits"
+   ]
+  },
+  {
+   "q": "Explain CAP and its limits as you would to a colleague.",
+   "points": [
+    "Partition: linearizable means unavailable on cut-off side, else non-linearizable",
+    "Partitions are faults, not a choice; 'pick two' is misleading",
+    "Covers only linearizability and partitions, not latency or crashes",
+    "Linearizability is slow even without faults",
+    "Causal consistency avoids CAP's restriction"
+   ]
+  },
+  {
+   "q": "Why is two-phase commit criticised and what is the alternative?",
+   "points": [
+    "Blocks if coordinator crashes; in-doubt participants hold locks",
+    "Coordinator log is critical state; XA makes app servers stateful",
+    "Failures amplify across participants",
+    "Consensus needs only a majority and elects new leaders",
+    "Sagas, outbox and compensating actions for cross-system work"
+   ]
+  },
+  {
+   "q": "How does a Raft or Paxos cluster stay safe when the leader pauses?",
+   "points": [
+    "Epoch (term) numbers increase on each election",
+    "Higher epoch wins, old leader's proposals are rejected",
+    "Decisions need a majority; majorities overlap",
+    "Old leader must check it has not been ousted",
+    "3 nodes tolerate 1 failure, 5 tolerate 2"
+   ]
+  },
+  {
+   "q": "When would you reach for ZooKeeper or etcd in a design?",
+   "points": [
+    "Leader election, locks with fencing tokens, membership",
+    "Small slow-changing metadata, not runtime state",
+    "Ephemeral nodes and watches for failure detection and notifications",
+    "3 or 5 voting nodes serving many clients",
+    "Discovery alone may not need consensus"
+   ]
+  }
+ ]
+}
