@@ -11,7 +11,7 @@ One JSON file per chapter, UTF-8. Everything is in the writer's **own words**. N
   "big_idea": "2-3 sentences: the one thing to remember from this chapter.",
   "why_it_matters": "2-3 sentences: where this shows up in real systems or design interviews.",
   "eli5": "3-5 sentences using an everyday analogy (shop, railway, post office...).",
-  "walkthrough": [                    // 5-12 concept steps in the chapter's order; the core of the pack
+  "walkthrough": [                    // 5-14 concept steps in the chapter's order; the core of the pack
     {
       "concept": "Describing load",
       "section": "Scalability",

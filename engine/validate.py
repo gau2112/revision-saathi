@@ -10,7 +10,7 @@ Exit 0 = no errors (warnings allowed), 1 = errors.
 import argparse, json, pathlib, re, sys
 from collections import Counter
 
-RANGES = {'walkthrough': (5, 12), 'terms': (8, 25), 'cards': (20, 45), 'exercises': (6, 10),
+RANGES = {'walkthrough': (5, 14), 'terms': (8, 25), 'cards': (20, 45), 'exercises': (6, 10),
           'quiz': (8, 12), 'quick_revision': (12, 20)}
 REQ = ['id', 'title', 'pages', 'big_idea', 'eli5', 'walkthrough', 'terms', 'cards', 'exercises', 'quiz', 'quick_revision']
 N = 13

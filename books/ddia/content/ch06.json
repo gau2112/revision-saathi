@@ -1,0 +1,907 @@
+{
+ "id": "ch06",
+ "title": "Partitioning",
+ "pages": [
+  213,
+  234
+ ],
+ "minutes": 40,
+ "big_idea": "When one machine cannot hold or serve all the data, split it into partitions so every record lives in exactly one piece, and spread the pieces evenly across nodes. The scheme you pick (key range or hash) decides which queries are cheap, which keys become hot spots, and how painful it is to add nodes.",
+ "why_it_matters": "Every large-scale system design answer eventually says 'shard it', and interviewers then probe: by what key, what about hot keys, secondary indexes, adding a node, and how requests find the right node. This chapter gives you the vocabulary and trade-offs for those follow-ups.",
+ "eli5": "Imagine a huge library that no single room can hold. You split the books into volumes by alphabet and put volumes in different rooms: finding a title is easy, but if everyone wants books starting with 'S' one room gets crowded. Alternatively you shuffle books by a fixed formula so rooms fill evenly, but 'all books from A to C' is now scattered everywhere. When a new room opens, you want to carry over only a few whole shelves, not re-shelve every book. And a front desk needs an up-to-date map of which room has which shelf.",
+ "walkthrough": [
+  {
+   "concept": "Why partition, and how it combines with replication",
+   "section": "Partitioning and replication",
+   "page": 214,
+   "explain": "Replication keeps copies of the same data; it does not help when the dataset or the query rate is too big for one machine. Partitioning cuts the dataset into pieces so that each record belongs to exactly one piece, and each piece can sit on a different node in a shared-nothing cluster. Storage and query load then spread over many disks and CPUs. Single-partition queries scale by adding nodes; big cross-partition queries are harder to parallelise. In practice both are combined: each partition is replicated on several nodes, and one node can lead some partitions while following others. The choice of partitioning scheme is largely independent of the replication scheme.",
+   "example": "A 4-node cluster with 4 partitions and 3 copies each: every node leads about one partition and follows about two others.",
+   "diagram": "Node1: P1(L) P2(f) P3(f)\nNode2: P2(f) P3(L) P4(f)\nNode3: P1(f) P2(L) P4(f)\nNode4: P1(f) P3(f) P4(L)\n  L = leader, f = follower",
+   "pitfall": "Thinking partitioning replaces replication; it does not, you normally need both.",
+   "remember": "Partition to scale, replicate to survive; each record in exactly one partition."
+  },
+  {
+   "concept": "Skew and hot spots",
+   "section": "Partitioning of key-value data",
+   "page": 215,
+   "explain": "The goal is to spread both data and request load evenly, so ten nodes give roughly ten times one node's capacity. If the split is unfair it is called skewed, and a partition with far more load than the rest is a hot spot; in the worst case one node does all the work while the rest idle. Assigning records to nodes at random would balance perfectly, but then no one knows where a given record lives, so every read must ask every node. So we want a rule that is deterministic from the key yet still balanced.",
+   "example": "If all traffic after a launch-day announcement hits one course ID, the node holding that ID is the bottleneck however many nodes you own.",
+   "pitfall": "Believing more nodes always means more capacity; skew can leave nine of ten nodes idle.",
+   "remember": "Aim for even data and load; random placement balances but makes lookups impossible."
+  },
+  {
+   "concept": "Partitioning by key range",
+   "section": "Partitioning by key range",
+   "page": 216,
+   "explain": "Give each partition a continuous slice of the sorted key space, like encyclopedia volumes. Knowing the boundaries, you can route a key straight to its partition. Boundaries must follow the data, not be evenly spaced, because real keys cluster (many words start with S, few with X). Inside a partition keys stay sorted, so range scans are cheap: fetch all sensor readings for one month in one go. The danger is access patterns that hit neighbouring keys together. With timestamp keys, today's writes all land in today's partition while the others sit idle. A fix is to lead with another field, such as sensor name, then time; but a multi-sensor time-range query now needs one range query per sensor.",
+   "example": "Used by BigTable-style stores and HBase. A key like (sensor_id, timestamp) spreads writes across sensors but needs a query per sensor for cross-sensor ranges.",
+   "pitfall": "Using a monotonically increasing key (timestamp, serial number) as the leading part of a range-partitioned key.",
+   "remember": "Range partitioning: cheap range scans, but sequential keys create write hot spots."
+  },
+  {
+   "concept": "Partitioning by hash of key",
+   "section": "Partitioning by hash of key",
+   "page": 217,
+   "explain": "Run each key through a hash function that turns similar inputs into seemingly random numbers, then assign each partition a range of hash values rather than key values. Even timestamp keys one second apart land all over the partitions, so skew largely disappears. The hash need not be cryptographically strong. The price: neighbouring keys are scattered, so sorted order is lost and range queries must be sent to all partitions (or are not supported at all). Boundaries can be evenly spaced or pseudo-randomly chosen; the latter is sometimes called consistent hashing, a term the author advises avoiding because it is confusing and works poorly for databases.",
+   "example": "Hashing two timestamps one second apart gives unrelated numbers, so those two writes go to different partitions.",
+   "diagram": "key --hash--> 0..65535\n p0 p1 p2 p3 p4 p5 p6 p7\n 8 partitions, each owns a\n slice of the hash range",
+   "pitfall": "Assuming hashing keeps range queries working; sort order is destroyed.",
+   "remember": "Hash partitioning: even spread, but no efficient range queries."
+  },
+  {
+   "concept": "Compound keys and hot keys",
+   "section": "Skewed workloads and relieving hot spots",
+   "page": 218,
+   "explain": "Cassandra's compromise is a compound primary key: only the first column is hashed to pick the partition, the remaining columns keep data sorted inside it. So with key (user_id, update_timestamp), one user's updates sit together in time order on one partition, while different users spread out. But hashing cannot fix one key that is itself extremely hot, such as a celebrity account; identical keys hash identically. Most databases do not detect this, so the application must act: append a random number to the hot key to split writes over, say, 100 keys. Then reads must fetch all variants and merge them, and you must track which keys are split.",
+   "example": "Salt a celebrity's key with a two-digit random suffix; writes spread over 100 keys, but a read now needs 100 lookups.",
+   "pitfall": "Thinking hash partitioning removes all hot spots; a single hot key defeats it.",
+   "remember": "Hashing fixes pattern skew, not a single hot key; salt hot keys and pay on reads."
+  },
+  {
+   "concept": "Secondary index by document (local index)",
+   "section": "Partitioning secondary indexes by document",
+   "page": 220,
+   "explain": "A secondary index finds records by a non-key attribute, like the colour of a car. It does not map neatly onto partitions. In the document-partitioned (local) approach each partition keeps an index covering only its own documents. A write touches only one partition, which is simple and fast. But a read such as 'all red cars' could match documents in any partition, so the query is sent to all of them and the answers are combined: scatter/gather. This is costly and suffers tail-latency amplification, since the slowest partition sets the response time. Even so, MongoDB, Cassandra and Elasticsearch work this way.",
+   "example": "Used-car site, listings split by ID range: red cars live in both partitions, so 'red' queries hit both.",
+   "pitfall": "Believing parallel scatter/gather is cheap; one slow partition delays the whole answer.",
+   "remember": "Local index: single-partition writes, scatter/gather reads."
+  },
+  {
+   "concept": "Secondary index by term (global index)",
+   "section": "Partitioning secondary indexes by term",
+   "page": 222,
+   "explain": "A global index covers all documents, but is itself partitioned, usually differently from the data: for example colours a-r on one index partition and s-z on another. The term being searched decides which index partition to ask, so a read goes to one partition instead of all. The cost moves to writes: one document has several terms, each possibly on a different index partition and node, so a single write can touch many. Keeping that atomically in sync needs distributed transactions, which many databases lack, so global indexes are usually updated asynchronously and may briefly lag. Partitioning by term itself helps range scans; by hash of the term balances load.",
+   "example": "DynamoDB global secondary indexes update shortly after the write, normally within a fraction of a second but possibly longer during faults.",
+   "diagram": "Local:  query -> ask P0, P1, P2 ... (all)\n        write -> one partition\nGlobal: query -> ask one index partition\n        write -> several index partitions",
+   "pitfall": "Expecting a global index to be instantly consistent with the data.",
+   "remember": "Global index: fast single-partition reads, slower multi-partition writes, often lagging."
+  },
+  {
+   "concept": "Why hash mod N is a bad way to rebalance",
+   "section": "Strategies for rebalancing",
+   "page": 223,
+   "explain": "Rebalancing is moving data between nodes when load grows, data grows, or a machine fails. Good rebalancing leaves load fair, keeps serving reads and writes meanwhile, and moves no more data than needed. Using hash(key) mod N to pick the node looks easy but breaks the last rule: when N changes, most keys get a new answer. A key whose hash gives node 6 with ten nodes goes to node 3 with eleven, then node 0 with twelve. Nearly everything must be shuffled across the network for a small change in cluster size.",
+   "example": "Going from 4 to 5 nodes with mod N moves roughly 80 percent of keys; the hands-on below measures this.",
+   "pitfall": "Using mod N because it is the obvious formula for 'which of N nodes'.",
+   "remember": "Mod N reshuffles most keys whenever the node count changes."
+  },
+  {
+   "concept": "Fixed number of partitions",
+   "section": "Strategies for rebalancing",
+   "page": 224,
+   "explain": "Create many more partitions than nodes up front, say 1,000 for 10 nodes, and give each node many. The key-to-partition mapping never changes; only the partition-to-node assignment does. A new node steals a few whole partitions from each existing node until things even out, and removal does the reverse. Only the stolen partitions move, so rebalancing is cheap. While data is copying, the old assignment keeps serving. Stronger machines can be given more partitions. The catch: the partition count is set at start and caps the maximum number of nodes, yet too many partitions add management overhead, so you must guess future growth. Used by Riak, Elasticsearch, Couchbase, and Cassandra since version 1.2.",
+   "example": "20 partitions on 4 nodes, 5 each; a fifth node takes 4 partitions, one from each, so about 20 percent of data moves.",
+   "diagram": "4 nodes, 20 partitions -> 5 nodes\nN0: p0 p4 p8 p12 p16 -> keeps 4\nN1..N3 similar, each gives 1\nN4: receives 4 whole partitions\nkey->partition never changes",
+   "pitfall": "Picking too few partitions at setup; the count limits how far you can grow.",
+   "remember": "Fixed partitions: move whole shelves, not individual keys; choose the count generously."
+  },
+  {
+   "concept": "Dynamic partitioning and manual vs automatic rebalancing",
+   "section": "Strategies for rebalancing",
+   "page": 225,
+   "explain": "With key-range partitioning, fixed boundaries are risky: wrong guesses can put all data in one partition. So HBase and RethinkDB split a partition when it grows past a size limit (HBase default 10 GB) and merge neighbours when data shrinks, then move one half elsewhere. The partition count follows data volume. An empty database starts with one partition, so early writes hit one node; pre-splitting fixes this if you know the key distribution. MongoDB splits dynamically for hash too. On operations: fully automatic rebalancing is convenient but dangerous. A slow, overloaded node may be declared dead, load is shifted away, other nodes overload, and a cascading failure follows. A human approving the plan is safer.",
+   "example": "Pre-split a new key-range table into regions before a big data load so the first writes do not all hit one node.",
+   "pitfall": "Letting auto-failure-detection and auto-rebalance run together unattended; they can trigger cascades.",
+   "remember": "Dynamic splitting suits key ranges; keep a human approving expensive rebalances."
+  },
+  {
+   "concept": "Request routing and service discovery",
+   "section": "Request routing",
+   "page": 227,
+   "explain": "After rebalancing, how does a client know which node holds key 'foo'? This is service discovery. Three options: the client contacts any node, which forwards if needed; a partition-aware routing tier forwards every request; or the client itself knows the partition map and connects directly. Whoever routes must learn assignment changes, and all parties must agree, otherwise requests go to the wrong node. Consensus is hard, so many systems use a coordination service such as ZooKeeper that holds the authoritative map and notifies routers. Cassandra and Riak instead gossip among nodes. Machine IP addresses change slowly, so ordinary DNS is usually enough for those.",
+   "example": "A routing proxy asks the coordination service which node owns the partition, then forwards the get request.",
+   "diagram": "client -> routing tier -> node\n              ^\n   ZooKeeper tells tier which\n   partition lives on which node",
+   "pitfall": "Assuming every component's partition map is always current; stale maps send traffic to the wrong node.",
+   "remember": "Route via any node, a routing tier, or smart clients; a coordination service keeps the map."
+  },
+  {
+   "concept": "Parallel query execution",
+   "section": "Parallel query execution",
+   "page": 229,
+   "explain": "Most NoSQL stores only offer single-key reads and writes plus scatter/gather. Analytics-oriented massively parallel processing (MPP) relational databases go much further: their optimiser breaks a query with joins, filters, grouping and aggregation into stages and partitions that run in parallel across nodes. Scans over large parts of the data benefit most. The chapter only introduces the idea and defers details to later chapters. It closes by noting that partitions work mostly independently, which is what lets them scale, but writes spanning partitions are hard to reason about, which leads to transactions next.",
+   "example": "A report counting enrolments by state can be computed per partition in parallel and then the partial counts combined.",
+   "pitfall": "Equating partitioned databases with simple key lookups only; analytics engines parallelise complex queries.",
+   "remember": "MPP engines split complex queries into parallel stages across partitions."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Key range vs hash partitioning",
+   "page": 217,
+   "options": [
+    {
+     "name": "Key range",
+     "good": "Sorted keys; cheap range scans; dynamic splitting follows data",
+     "bad": "Hot spots if neighbouring keys are accessed together (timestamps)",
+     "use_when": "You need range queries and can design keys that spread writes"
+    },
+    {
+     "name": "Hash of key",
+     "good": "Even spread of keys and load",
+     "bad": "Sort order lost; range queries hit all partitions or are unsupported",
+     "use_when": "Access is mostly by exact key and balance matters most"
+    }
+   ]
+  },
+  {
+   "topic": "Local (document) vs global (term) secondary index",
+   "page": 222,
+   "options": [
+    {
+     "name": "Local / document-partitioned",
+     "good": "Writes touch one partition; simple",
+     "bad": "Reads need scatter/gather with tail-latency amplification",
+     "use_when": "Write-heavy, or queries can be confined to one partition"
+    },
+    {
+     "name": "Global / term-partitioned",
+     "good": "Reads go to one index partition",
+     "bad": "A write touches several index partitions; usually updated asynchronously, so can lag",
+     "use_when": "Read-heavy and slightly stale index results are acceptable"
+    }
+   ]
+  },
+  {
+   "topic": "Rebalancing strategy: mod N vs fixed vs dynamic",
+   "page": 224,
+   "options": [
+    {
+     "name": "hash mod N",
+     "good": "Trivial to compute",
+     "bad": "Most keys move when N changes",
+     "use_when": "Almost never for a changing cluster"
+    },
+    {
+     "name": "Fixed number of partitions",
+     "good": "Only whole partitions move; simple operations",
+     "bad": "Count must be chosen upfront and caps node count",
+     "use_when": "Hash partitioning with predictable maximum growth"
+    },
+    {
+     "name": "Dynamic splitting",
+     "good": "Partition count follows data; size bounded",
+     "bad": "Starts with one partition unless pre-split",
+     "use_when": "Key-range partitioning or unpredictable data size"
+    }
+   ]
+  },
+  {
+   "topic": "Automatic vs manual rebalancing",
+   "page": 227,
+   "options": [
+    {
+     "name": "Automatic",
+     "good": "Less operational work",
+     "bad": "Unpredictable; with auto failure detection can cascade",
+     "use_when": "Well-tested, rate-limited, low-risk clusters"
+    },
+    {
+     "name": "Human approves",
+     "good": "Prevents surprises on an expensive operation",
+     "bad": "Slower to react",
+     "use_when": "Large or critical clusters"
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Partition (shard)",
+   "meaning": "A slice of the dataset; each record belongs to exactly one, and it behaves like a small database.",
+   "page": 213
+  },
+  {
+   "term": "Skew",
+   "meaning": "Uneven spread of data or requests across partitions.",
+   "page": 215
+  },
+  {
+   "term": "Hot spot",
+   "meaning": "A partition (or key) receiving disproportionately high load.",
+   "page": 215
+  },
+  {
+   "term": "Key range partitioning",
+   "meaning": "Each partition owns a contiguous range of sorted keys.",
+   "page": 216
+  },
+  {
+   "term": "Hash partitioning",
+   "meaning": "A hash of the key decides the partition; each partition owns a range of hash values.",
+   "page": 217
+  },
+  {
+   "term": "Compound primary key",
+   "meaning": "Multi-column key where the first part picks the partition and the rest sort data inside it.",
+   "page": 218
+  },
+  {
+   "term": "Secondary index",
+   "meaning": "An index on a non-key attribute, used to find all records with a given value.",
+   "page": 219
+  },
+  {
+   "term": "Document-partitioned (local) index",
+   "meaning": "Each partition indexes only its own documents.",
+   "page": 220
+  },
+  {
+   "term": "Term-partitioned (global) index",
+   "meaning": "One index covering all data, itself partitioned by the indexed term.",
+   "page": 222
+  },
+  {
+   "term": "Scatter/gather",
+   "meaning": "Send a query to all partitions in parallel and merge the replies.",
+   "page": 221
+  },
+  {
+   "term": "Rebalancing",
+   "meaning": "Moving partitions between nodes as the cluster changes size or a node fails.",
+   "page": 223
+  },
+  {
+   "term": "Pre-splitting",
+   "meaning": "Configuring an initial set of partitions on an empty database to avoid a single-node start.",
+   "page": 226
+  },
+  {
+   "term": "Dynamic partitioning",
+   "meaning": "Splitting a partition when it grows too big and merging when it shrinks.",
+   "page": 225
+  },
+  {
+   "term": "Request routing",
+   "meaning": "Deciding which node should receive a given request.",
+   "page": 227
+  },
+  {
+   "term": "Service discovery",
+   "meaning": "Finding the network address of the component that serves a request.",
+   "page": 227
+  },
+  {
+   "term": "ZooKeeper",
+   "meaning": "A coordination service holding the authoritative partition-to-node map and notifying subscribers.",
+   "page": 228
+  },
+  {
+   "term": "Gossip protocol",
+   "meaning": "Nodes spread cluster-state changes to each other, with no external coordinator.",
+   "page": 229
+  },
+  {
+   "term": "MPP database",
+   "meaning": "Analytics database that runs the stages of a complex query in parallel across nodes.",
+   "page": 229
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "What is partitioning and how does it differ from replication?",
+   "back": "Partitioning splits a dataset so each record lives in one piece; replication keeps copies of the same data. Partitioning scales size and throughput; replication gives fault tolerance. Usually both are combined.",
+   "page": 213,
+   "tag": "basics"
+  },
+  {
+   "type": "basic",
+   "front": "Is partitioning related to network partitions?",
+   "back": "No. A network partition is a fault between nodes; database partitioning is a deliberate split of data into smaller pieces.",
+   "page": 213,
+   "tag": "basics"
+  },
+  {
+   "type": "cloze",
+   "text": "A partition is called a {{c1::shard}} in MongoDB and Elasticsearch, a region in HBase, and a tablet in BigTable.",
+   "page": 213,
+   "tag": "basics"
+  },
+  {
+   "type": "basic",
+   "front": "Why partition data at all?",
+   "back": "Scalability: data spreads over many disks and query load over many CPUs in a shared-nothing cluster, so single-partition queries scale by adding nodes.",
+   "page": 214,
+   "tag": "basics"
+  },
+  {
+   "type": "basic",
+   "front": "How can one node serve as both leader and follower with partitioning plus replication?",
+   "back": "Each partition has its own leader and followers placed on different nodes, so a node can lead some partitions and follow others.",
+   "page": 214,
+   "tag": "replication"
+  },
+  {
+   "type": "basic",
+   "front": "What is skew, and what is a hot spot?",
+   "back": "Skew is an uneven spread of data or load across partitions. A hot spot is a partition with disproportionately high load, which becomes the bottleneck.",
+   "page": 215,
+   "tag": "skew"
+  },
+  {
+   "type": "basic",
+   "front": "Why not assign records to nodes randomly?",
+   "back": "It balances data well, but a read cannot know where a record is, so it must query every node.",
+   "page": 215,
+   "tag": "skew"
+  },
+  {
+   "type": "cloze",
+   "text": "With key range partitioning each partition owns a continuous range of {{c1::sorted keys}}.",
+   "page": 216,
+   "tag": "key-range"
+  },
+  {
+   "type": "basic",
+   "front": "Why must key-range boundaries adapt to the data?",
+   "back": "Keys are not evenly distributed; for example, far more words start with some letters than others, so evenly spaced ranges give some partitions much more data.",
+   "page": 216,
+   "tag": "key-range"
+  },
+  {
+   "type": "basic",
+   "front": "What is the big advantage of key range partitioning?",
+   "back": "Keys stay sorted, so range scans are efficient, such as fetching all sensor readings for one month.",
+   "page": 216,
+   "tag": "key-range"
+  },
+  {
+   "type": "basic",
+   "front": "Why is a timestamp a bad leading key in range partitioning?",
+   "back": "Writes happen in time order, so all current writes hit the partition for the current time range while the other partitions sit idle.",
+   "page": 216,
+   "tag": "key-range"
+  },
+  {
+   "type": "basic",
+   "front": "How can you fix timestamp hot spots in a sensor database, and what does it cost?",
+   "back": "Lead the key with the sensor name, then the time. Writes spread across sensors, but a time-range query across many sensors needs one range query per sensor.",
+   "page": 217,
+   "tag": "key-range"
+  },
+  {
+   "type": "cloze",
+   "text": "A good hash function turns skewed input into a {{c1::uniformly distributed}} output.",
+   "page": 217,
+   "tag": "hash"
+  },
+  {
+   "type": "basic",
+   "front": "What do you give up when partitioning by hash of key?",
+   "back": "The sort order of keys, so efficient range queries are lost; they must hit all partitions or are not supported.",
+   "page": 218,
+   "tag": "hash"
+  },
+  {
+   "type": "basic",
+   "front": "Does the hash function for partitioning need to be cryptographically strong?",
+   "back": "No. It only needs to spread keys evenly; for example MD5 is used by some databases.",
+   "page": 217,
+   "tag": "hash"
+  },
+  {
+   "type": "cloze",
+   "text": "The term {{c1::consistent hashing}} here describes a rebalancing approach, unrelated to replica or ACID consistency.",
+   "page": 218,
+   "tag": "hash"
+  },
+  {
+   "type": "basic",
+   "front": "How does Cassandra's compound primary key compromise between range and hash?",
+   "back": "Only the first column is hashed to choose the partition; remaining columns sort data within it, enabling range scans for a fixed first column.",
+   "page": 218,
+   "tag": "hash"
+  },
+  {
+   "type": "basic",
+   "front": "Why can hashing not remove a hot spot from one celebrity key?",
+   "back": "Identical keys give identical hashes, so all requests still go to one partition.",
+   "page": 218,
+   "tag": "skew"
+  },
+  {
+   "type": "basic",
+   "front": "How can an application relieve a single hot key, and what is the cost?",
+   "back": "Add a random suffix or prefix to split writes over many keys. Reads must query all variants and merge, and you must track which keys are split.",
+   "page": 219,
+   "tag": "skew"
+  },
+  {
+   "type": "basic",
+   "front": "Why are secondary indexes hard in a partitioned database?",
+   "back": "They find records by non-key values, and matching records can lie in any partition, so they do not map neatly onto partitions.",
+   "page": 219,
+   "tag": "indexes"
+  },
+  {
+   "type": "cloze",
+   "text": "A document-partitioned index is also called a {{c1::local}} index.",
+   "page": 221,
+   "tag": "indexes"
+  },
+  {
+   "type": "basic",
+   "front": "What happens when you write a document with a document-partitioned index?",
+   "back": "Only the partition holding that document needs updating, since it maintains its own index of its own documents.",
+   "page": 221,
+   "tag": "indexes"
+  },
+  {
+   "type": "basic",
+   "front": "What is scatter/gather and why is it costly?",
+   "back": "A query goes to all partitions and results are merged. Even in parallel it is prone to tail latency amplification: the slowest partition sets the response time.",
+   "page": 221,
+   "tag": "indexes"
+  },
+  {
+   "type": "cloze",
+   "text": "In a term-partitioned index, the {{c1::term}} being searched decides which index partition is queried.",
+   "page": 222,
+   "tag": "indexes"
+  },
+  {
+   "type": "basic",
+   "front": "Local vs global secondary index: which is better at reads, which at writes?",
+   "back": "Global (term) index reads from one partition but writes touch several. Local index writes touch one partition but reads scatter/gather.",
+   "page": 222,
+   "tag": "indexes"
+  },
+  {
+   "type": "basic",
+   "front": "Why are global secondary index updates often asynchronous?",
+   "back": "Keeping them in step with a write would need a distributed transaction across the affected index partitions, which many databases do not support.",
+   "page": 222,
+   "tag": "indexes"
+  },
+  {
+   "type": "basic",
+   "front": "What three requirements should rebalancing meet?",
+   "back": "Load shared fairly afterwards, reads and writes continue during it, and no more data is moved than necessary.",
+   "page": 223,
+   "tag": "rebalancing"
+  },
+  {
+   "type": "cloze",
+   "text": "With hash mod N, changing N moves {{c1::most}} of the keys, making rebalancing expensive.",
+   "page": 224,
+   "tag": "rebalancing"
+  },
+  {
+   "type": "basic",
+   "front": "In the fixed-partitions strategy, what changes when a node is added?",
+   "back": "Only the assignment of whole partitions to nodes. The number of partitions and the key-to-partition mapping stay the same.",
+   "page": 224,
+   "tag": "rebalancing"
+  },
+  {
+   "type": "basic",
+   "front": "What is the main drawback of a fixed number of partitions?",
+   "back": "The count is set at the outset and caps the maximum node count; too few limits growth, too many adds management overhead.",
+   "page": 224,
+   "tag": "rebalancing"
+  },
+  {
+   "type": "cloze",
+   "text": "Key-range databases such as HBase use {{c1::dynamic}} partitioning: split a partition when it grows beyond a size limit.",
+   "page": 225,
+   "tag": "rebalancing"
+  },
+  {
+   "type": "basic",
+   "front": "Why does dynamic partitioning start slowly on an empty database, and how is it mitigated?",
+   "back": "It begins with one partition, so all writes hit one node. Pre-splitting configures initial partitions, but needs knowledge of the key distribution.",
+   "page": 226,
+   "tag": "rebalancing"
+  },
+  {
+   "type": "basic",
+   "front": "Why can fully automatic rebalancing be dangerous?",
+   "back": "With automatic failure detection, a merely slow node may be declared dead, load moves to others, they overload, and a cascading failure follows.",
+   "page": 227,
+   "tag": "operations"
+  },
+  {
+   "type": "basic",
+   "front": "Name the three approaches to request routing.",
+   "back": "Contact any node which forwards; a partition-aware routing tier; or partition-aware clients connecting directly.",
+   "page": 227,
+   "tag": "routing"
+  },
+  {
+   "type": "basic",
+   "front": "Why do many systems use ZooKeeper for routing?",
+   "back": "All participants must agree on the partition map; consensus is hard to implement, so a coordination service holds the authoritative map and notifies routers of changes.",
+   "page": 228,
+   "tag": "routing"
+  },
+  {
+   "type": "cloze",
+   "text": "Cassandra and Riak spread cluster-state changes using a {{c1::gossip}} protocol instead of ZooKeeper.",
+   "page": 229,
+   "tag": "routing"
+  },
+  {
+   "type": "basic",
+   "front": "Why is DNS often enough for finding node addresses?",
+   "back": "IP addresses of machines change much more slowly than the assignment of partitions to nodes.",
+   "page": 229,
+   "tag": "routing"
+  },
+  {
+   "type": "basic",
+   "front": "How do MPP databases differ from simple key-value stores in query power?",
+   "back": "They break complex queries (joins, grouping, aggregation) into stages and partitions that run in parallel across nodes.",
+   "page": 229,
+   "tag": "mpp"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "List the two main partitioning approaches and one strength and one weakness of each.",
+   "hint": "Think range scans vs hot spots.",
+   "answer": "Key range: partitions own sorted contiguous ranges, so range queries are efficient and partitions split dynamically; weakness is hot spots when accesses cluster, such as timestamp keys. Hash: partitions own ranges of hash values, spreading keys evenly; weakness is lost key order, so range queries must hit all partitions. A hybrid compound key (hash the first column, sort by the rest) mixes both.",
+   "page": 230
+  },
+  {
+   "level": "recall",
+   "q": "Explain scatter/gather and name when it occurs.",
+   "hint": "Secondary index plus document partitioning.",
+   "answer": "Scatter/gather sends a query to every partition and merges the answers. It occurs when reading through a document-partitioned (local) secondary index, because matching documents can be anywhere, and with range queries on hash-partitioned data. It is costly: even in parallel, the slowest partition determines latency, so tail latency is amplified.",
+   "page": 221
+  },
+  {
+   "level": "apply",
+   "q": "A table is hash-partitioned by learner ID. A query 'all enrolments between 1 Jan and 31 Jan' becomes slow. Why, and what are two options?",
+   "hint": "What did hashing destroy?",
+   "answer": "Hashing scatters adjacent keys, and the date is not the partition key, so the query is sent to all partitions. Options: a compound key (learner_id, enrolment_date) only helps per learner; a secondary index on date, either local (scatter/gather) or global (one partition read, async lag); or a separate reporting copy range-partitioned by date, accepting that it lags.",
+   "page": 218
+  },
+  {
+   "level": "apply",
+   "q": "Your cluster has 4 nodes and uses hash mod N. You add a fifth. Roughly what share of keys move, and what would a 20-partition fixed scheme move?",
+   "hint": "Think of the hands-on results.",
+   "answer": "With mod N roughly 80 percent of keys change node, because most hash remainders differ between mod 4 and mod 5. With 20 fixed partitions and 5 each on 4 nodes, the new node steals 4 partitions, one from each node, about 20 percent of data, which is its fair share and no more.",
+   "page": 224
+  },
+  {
+   "level": "apply",
+   "q": "A single trending course has 90 percent of the writes for progress counters. Hash partitioning on course ID does not help. What do you do, and what does it cost?",
+   "hint": "Splitting a key.",
+   "answer": "Spread that key by adding a random suffix (for example 0 to 9) so writes go to ten sub-keys on different partitions. Keep a list of which keys are split, since only hot ones should be. Reads of the total must read all ten sub-keys and sum, so reads become ten times more expensive, and consistency of the sum needs care.",
+   "page": 219
+  },
+  {
+   "level": "design",
+   "q": "Design the partitioning for a national learning portal's event table: learner progress events arrive at thousands per second; reports need per-learner history and monthly state-wise counts.",
+   "hint": "Do not lead the key with time.",
+   "answer": "Partition the event table by hash of learner ID with a compound key (learner_id, event_time): writes spread evenly and a learner's history is a single-partition range scan. Do not lead with time or all current writes hit one partition. Use many fixed partitions so nodes can be added cheaply. Feed monthly state-wise counts to a separate reporting store (range-partitioned by month or an analytics engine), accepting lag, rather than scatter/gather over the event table.",
+   "page": 218
+  },
+  {
+   "level": "design",
+   "q": "Design the course search for the portal: filter by provider, subject and language. Choose local or global secondary indexes and justify it.",
+   "hint": "Reads dominate, writes are catalogue updates.",
+   "answer": "Catalogue changes are rare and browsing is heavy, which favours global (term-partitioned) indexes: a query goes to one index partition per term. Writes touch several index partitions and update asynchronously, so a new course may take a moment to appear; acceptable for search. If multi-filter queries are common, expect cross-partition combination anyway. A dedicated search engine with document-partitioned indexes is a valid alternative, tolerating scatter/gather as the catalogue is small enough for few shards.",
+   "page": 222
+  },
+  {
+   "level": "design",
+   "q": "Design how requests find the right node for a cluster that adds nodes before every public announcement. Choose routing approach and rebalancing policy.",
+   "hint": "Who knows the map, who approves moves?",
+   "answer": "Use a stateless routing tier subscribed to a coordination service that stores the authoritative partition map, so clients stay simple and see updates quickly. Use a fixed, generous number of partitions, so adding nodes moves only whole partitions. Add nodes well before the spike, with a human approving the generated plan and throttling the copy, and keep the old assignment serving until a partition has fully moved. Disable auto-rebalancing triggered by failure detection during peaks to avoid cascades.",
+   "page": 227
+  }
+ ],
+ "quiz": [
+  {
+   "q": "A range-partitioned sensor table uses timestamp as the key. What problem appears?",
+   "options": [
+    "Range scans become impossible",
+    "All current writes go to one partition",
+    "Hash collisions increase",
+    "Replication stops working"
+   ],
+   "answer": 1,
+   "why": "Writes arrive in time order, so they all land in the partition covering the present, creating a write hot spot.",
+   "page": 216
+  },
+  {
+   "q": "What do you lose when you hash keys to choose partitions?",
+   "options": [
+    "Even distribution",
+    "Ability to find a key by primary key",
+    "Efficient range queries on the key",
+    "Ability to replicate partitions"
+   ],
+   "answer": 2,
+   "why": "Hashing scatters adjacent keys across partitions, so sort order and cheap range scans are lost.",
+   "page": 218
+  },
+  {
+   "q": "All requests are for one celebrity user ID and you hash the ID. What happens?",
+   "options": [
+    "Load spreads evenly",
+    "The hash function fails",
+    "All requests still hit the same partition",
+    "The key moves each request"
+   ],
+   "answer": 2,
+   "why": "Equal keys give equal hashes, so hashing cannot spread a single hot key.",
+   "page": 219
+  },
+  {
+   "q": "A document-partitioned secondary index query for 'colour = red' typically requires:",
+   "options": [
+    "One partition's index",
+    "Contacting all partitions and merging results",
+    "A distributed transaction",
+    "A full table rewrite"
+   ],
+   "answer": 1,
+   "why": "Red documents may be in any partition, so the query is scattered to all and gathered.",
+   "page": 221
+  },
+  {
+   "q": "Which is true of a term-partitioned (global) secondary index?",
+   "options": [
+    "Writes are always single-partition",
+    "Reads need scatter/gather",
+    "It cannot be partitioned",
+    "Reads hit one partition but a write may touch several"
+   ],
+   "answer": 3,
+   "why": "The term fixes the index partition for reads; a document with many terms spreads writes over several index partitions.",
+   "page": 222
+  },
+  {
+   "q": "Why is hash(key) mod N poor for a growing cluster?",
+   "options": [
+    "It is not uniform",
+    "Most keys change node when N changes",
+    "It cannot be computed quickly",
+    "It requires ZooKeeper"
+   ],
+   "answer": 1,
+   "why": "A new N changes the remainder for most keys, so a large share of data must move.",
+   "page": 223
+  },
+  {
+   "q": "In the fixed-number-of-partitions scheme, what happens when a node joins?",
+   "options": [
+    "Keys are rehashed to new partitions",
+    "Partitions are split in half",
+    "All partitions are recreated",
+    "Whole partitions are moved to it from existing nodes"
+   ],
+   "answer": 3,
+   "why": "Only the partition-to-node assignment changes; the key-to-partition mapping stays.",
+   "page": 224
+  },
+  {
+   "q": "Why do HBase-style key-range databases split partitions dynamically?",
+   "options": [
+    "Fixed boundaries could leave nearly all data in one partition",
+    "Hashing is not supported",
+    "Splits improve consistency",
+    "Splits remove need for routing"
+   ],
+   "answer": 0,
+   "why": "Wrongly guessed fixed boundaries could produce one huge partition and empty ones; splitting follows the actual data.",
+   "page": 225
+  },
+  {
+   "q": "What risk does automatic rebalancing combined with automatic failure detection create?",
+   "options": [
+    "Keys hash incorrectly",
+    "Partitions are duplicated",
+    "A slow node is declared dead, load shifts, and others overload in a cascade",
+    "Secondary indexes disappear"
+   ],
+   "answer": 2,
+   "why": "Rebalancing is costly; moving load off an overloaded node can overload others.",
+   "page": 227
+  },
+  {
+   "q": "How does ZooKeeper help request routing?",
+   "options": [
+    "It keeps the authoritative partition-to-node map and notifies routers",
+    "It stores the data",
+    "It hashes the keys",
+    "It performs scatter/gather"
+   ],
+   "answer": 0,
+   "why": "Routing components subscribe to the map so they learn of ownership changes.",
+   "page": 228
+  }
+ ],
+ "quick_revision": [
+  "Partitioning splits data so each record lives in exactly one partition; usually combined with replication of each partition.",
+  "Goal: spread data and query load evenly; uneven spread is skew, an overloaded partition is a hot spot.",
+  "Random placement balances but forces every read to ask every node.",
+  "Key range partitioning: sorted ranges, cheap range scans, boundaries must follow data distribution.",
+  "Range partitioning with timestamp keys creates write hot spots; lead with another field such as sensor name.",
+  "Hash partitioning spreads keys evenly but destroys sort order, so range queries hit all partitions.",
+  "Compound key: hash first column for partition, sort by the rest; range scans work within one first-column value.",
+  "A single hot key cannot be fixed by hashing; the application adds random suffixes and reads all variants.",
+  "Local (document) index: each partition indexes its own data; writes are single-partition, reads scatter/gather.",
+  "Scatter/gather suffers tail latency amplification: the slowest partition decides the response time.",
+  "Global (term) index: partitioned by term; reads go to one partition, writes touch several, often asynchronous.",
+  "Rebalancing should keep load fair, stay available, and move only the necessary data.",
+  "hash mod N is bad: changing N moves most keys.",
+  "Fixed partitions: many more partitions than nodes; move whole partitions; count caps maximum nodes.",
+  "Dynamic partitioning: split at size limit, merge when small; pre-split empty tables to avoid a one-node start.",
+  "Automatic rebalancing plus failure detection can cascade; a human approving moves is safer.",
+  "Routing: any node forwards, a routing tier, or smart clients; all must agree on the partition map.",
+  "Coordination service (ZooKeeper) holds the map; gossip is the alternative; DNS suffices for node addresses.",
+  "MPP analytics databases run stages of complex queries in parallel across partitions."
+ ],
+ "handson": [
+  {
+   "title": "Hot spots: key range vs hash, and a hot key",
+   "concept": "Skew and hot spots",
+   "page": 216,
+   "goal": "See timestamp keys overload one range partition, hashing spread them, and a celebrity key defeat hashing until salted.",
+   "lang": "python",
+   "code": "import hashlib, random\nfrom collections import Counter\nrandom.seed(1)\ndef h(k): return int(hashlib.md5(k.encode()).hexdigest(), 16)\ndef hash_part(k): return h(k) >> 126          # top 2 bits of 128 -> 0..3\ndef range_part(k): return min((int(k[8:10]) - 1) // 8, 3)   # day ranges\n# today's sensor writes: 30 June, every 3 minutes\nrecent = [\"2024-06-30-%02d-%02d\" % (hh, m) for hh in range(24) for m in range(0, 60, 3)]\nprint(\"sensor writes by key range:\", sorted(Counter(map(range_part, recent)).items()))\nprint(\"sensor writes by hash     :\", sorted(Counter(map(hash_part, recent)).items()))\n# one celebrity key gets 900 of 1000 lookups\ntraffic = [\"celeb\"] * 900 + [\"user%d\" % i for i in range(100)]\nprint(\"celebrity, plain hash     :\", sorted(Counter(hash_part(k) for k in traffic).items()))\nsalted = [k + \"#%d\" % random.randrange(10) if k == \"celeb\" else k for k in traffic]\nprint(\"celebrity, 10-way salted  :\", sorted(Counter(hash_part(k) for k in salted).items()))\nprint(\"cost: a read of 'celeb' now touches\", len({k for k in salted if k.startswith(\"celeb\")}), \"keys\")\n",
+   "run": "python handson.py",
+   "expect": "Range puts all 480 sensor writes on partition 3; hash spreads them near-evenly. A hot key sends about 920 of 1000 lookups to one partition; salting spreads it, at a cost of 10 keys per read.",
+   "try_next": "Change the salt range from 10 to 100 and watch balance improve while read fan-out grows to 100."
+  },
+  {
+   "title": "Count keys moved: hash mod N vs fixed partitions",
+   "concept": "Rebalancing",
+   "page": 224,
+   "goal": "Measure how many keys move when going from 4 to 5 nodes under each scheme.",
+   "lang": "python",
+   "code": "import hashlib\ndef h(k): return int(hashlib.md5(str(k).encode()).hexdigest(), 16)\nkeys = range(10000)\nmoved = sum(1 for k in keys if h(k) % 4 != h(k) % 5)\nprint(\"hash mod N, 4 -> 5 nodes: keys moved = %d of 10000 (%.0f%%)\" % (moved, moved / 100))\nP = 20                                   # fixed number of partitions, never changes\nowner = {p: p % 4 for p in range(P)}     # 5 partitions per node on nodes 0..3\nbefore = dict(owner)\ntaken = {n: 0 for n in range(4)}\nfor p in range(P):                       # new node 4 steals one partition from each old node\n    n = owner[p]\n    if taken[n] < 1:\n        owner[p] = 4\n        taken[n] += 1\npart_of = lambda k: h(k) % P             # key -> partition never changes\nmoved2 = sum(1 for k in keys if before[part_of(k)] != owner[part_of(k)])\nprint(\"fixed 20 partitions, 4 -> 5 nodes: keys moved = %d of 10000 (%.0f%%)\" % (moved2, moved2 / 100))\nloads = {n: sum(1 for p in owner if owner[p] == n) for n in range(5)}\nprint(\"partitions per node after:\", loads)\n",
+   "run": "python handson.py",
+   "expect": "Mod N moves about 80 percent of keys; fixed 20 partitions move 20 percent, and every node ends with 4 partitions.",
+   "try_next": "Add a sixth node with mod N and compare, then try 100 partitions and watch the moved share stay near 1/new_node_count."
+  },
+  {
+   "title": "Local vs global secondary index cost",
+   "concept": "Secondary indexes",
+   "page": 222,
+   "goal": "Count partitions touched by reads and writes under local and global indexes.",
+   "lang": "python",
+   "code": "import hashlib, random\nrandom.seed(7)\ndef h(s): return int(hashlib.md5(s.encode()).hexdigest(), 16)\nP = 4\ncolors = [\"red\", \"black\", \"silver\", \"white\", \"blue\"]\nmakes = [\"Ford\", \"Honda\", \"Audi\", \"Volvo\", \"Dodge\", \"Kia\"]\ncities = [\"Delhi\", \"Pune\", \"Patna\", \"Surat\"]\ndocs = [(i, random.choice(colors), random.choice(makes), random.choice(cities)) for i in range(1000)]\ndoc_part = lambda i: i * P // 1000                  # documents split by id range\nterm_part = lambda t: h(t) % P                       # global index split by term hash\n# READ: find red cars\nlocal_reads = len({doc_part(d[0]) for d in docs})    # every partition may hold some red car\nglobal_reads = 1                                     # only the partition owning \"color:red\"\nprint(\"read color=red  -> local index asks %d partitions, global index asks %d\" % (local_reads, global_reads))\n# WRITE: add one document, count partitions touched (primary + index)\nlocal_w, global_w = [], []\nfor i, c, m, city in docs:\n    local_w.append(1)                                # doc and its index entries share a partition\n    terms = {\"color:\" + c, \"make:\" + m, \"city:\" + city}\n    global_w.append(len({doc_part(i)} | {term_part(t) for t in terms}))\nprint(\"write one doc   -> local touches avg %.2f partitions, global avg %.2f\" % (sum(local_w) / 1000, sum(global_w) / 1000))\nprint(\"worst case global write touches\", max(global_w), \"of\", P, \"partitions (async or distributed txn needed)\")\n",
+   "run": "python handson.py",
+   "expect": "Local index: a colour query asks all 4 partitions, a write touches 1. Global index: the read asks 1 partition, a write touches about 2.7 on average, up to 4.",
+   "try_next": "Raise P to 16 and see how local reads fan out further while global writes can touch up to the number of terms (3) plus the document partition."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Global tech",
+   "system": "HBase/BigTable-style region splitting",
+   "concept": "Dynamic partitioning",
+   "page": 225,
+   "how": "Tables are range-partitioned into regions that split when they exceed a configured size (HBase default 10 GB) and are moved to balance load.",
+   "lesson": "Key-range stores adapt partition count to data, but sequential keys still need careful design."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Cassandra compound keys",
+   "concept": "Hash plus sort",
+   "page": 218,
+   "how": "The first key column is hashed to choose the partition; the other columns keep rows ordered within it, such as (user_id, update_timestamp).",
+   "lesson": "Hash for distribution, sort within a partition for useful range scans."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "DynamoDB global secondary indexes",
+   "concept": "Global index lag",
+   "page": 222,
+   "how": "Its documentation says global secondary indexes update within a fraction of a second normally, but may take longer during infrastructure faults.",
+   "lesson": "Global indexes trade read efficiency for asynchronous, briefly stale results."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "Ticket booking opening for a popular train (illustrative)",
+   "concept": "Hot spots",
+   "page": 219,
+   "how": "Millions of people hit the same few train and date keys at one moment; hashing the train ID does not help because it is one key. (illustrative)",
+   "lesson": "A single hot key needs application-level splitting or queueing, not just hashing."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Learning portal progress events (illustrative)",
+   "concept": "Compound key and hot spots",
+   "page": 218,
+   "how": "With about 1 crore learners sending progress events, partitioning by time would overload today's partition. Key by (learner_id, time) so each learner's history is one range scan and writes spread. (illustrative)",
+   "lesson": "Never lead with time for append-heavy event data."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Course search by provider and subject (illustrative)",
+   "concept": "Secondary indexes",
+   "page": 221,
+   "how": "With catalogue shards by course ID, filtering by provider scatters to every shard, so a launch-day spike multiplies load. A global index or a search engine absorbs reads. (illustrative)",
+   "lesson": "Read-heavy search favours global indexes, accepting lag after catalogue updates."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Library or encyclopedia volumes",
+   "concept": "Key range partitioning",
+   "page": 216,
+   "how": "Volumes cover alphabet ranges of unequal width because titles cluster; picking the right volume is easy but a popular range gets crowded.",
+   "lesson": "Range boundaries must match the data, and popular ranges become hot."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Rebalancing cascade (illustrative)",
+   "concept": "Automatic rebalancing",
+   "page": 227,
+   "how": "An overloaded node responds slowly, peers declare it dead and move its partitions away, extra load overloads others, and more nodes get evicted. (illustrative)",
+   "lesson": "Keep a human or rate limit between failure detection and rebalancing."
+  }
+ ],
+ "connections": [
+  "Ch 5 Replication: each partition is replicated with its own leader and followers; the two schemes are mostly independent.",
+  "Ch 3 Storage and Retrieval: sorted SSTables inside partitions enable range scans and compound-key sorting; secondary indexes come from there.",
+  "Ch 7 Transactions: writes spanning partitions or index partitions need transactions to reason about failures.",
+  "Ch 8 Trouble with Distributed Systems: slow nodes mistaken for dead ones drive the rebalancing cascade.",
+  "Ch 9 Consistency and Consensus: agreeing on the partition map is a consensus problem, hence ZooKeeper."
+ ],
+ "interview": [
+  {
+   "q": "Design the sharding scheme for a high-volume store, such as a social media update table.",
+   "points": [
+    "State goal: even data and load, no hot spots",
+    "Choose hash of user ID with timestamp as sort column (compound key)",
+    "Many fixed partitions so adding nodes moves whole partitions",
+    "Handle celebrity keys by salting and tracking split keys",
+    "Replicate each partition for fault tolerance"
+   ]
+  },
+  {
+   "q": "How would you support secondary-index queries on a sharded database?",
+   "points": [
+    "Local index: single-partition writes, scatter/gather reads, tail latency",
+    "Global index: one-partition reads, multi-partition and usually async writes",
+    "Pick by read/write ratio and staleness tolerance",
+    "Confine common queries to one partition via key design"
+   ]
+  },
+  {
+   "q": "You need to add nodes to a running cluster. How do you do it safely?",
+   "points": [
+    "Avoid hash mod N; use fixed partitions or dynamic splitting",
+    "Move whole partitions, keep serving from old assignment",
+    "Throttle copying to protect network",
+    "Human approves plan; avoid coupling to failure detection",
+    "Update routing map via coordination service"
+   ]
+  },
+  {
+   "q": "How does a client find the right shard for a key?",
+   "points": [
+    "Three options: any node forwards, routing tier, smart client",
+    "Authoritative map in a coordination service or via gossip",
+    "Stale-map handling",
+    "DNS for node addresses"
+   ]
+  }
+ ]
+}
