@@ -1,0 +1,964 @@
+{
+ "id": "ch08",
+ "title": "The Trouble with Distributed Systems",
+ "pages": [
+  287,
+  324
+ ],
+ "minutes": 40,
+ "big_idea": "Once work spans several machines, the network, the clocks and the processes can all misbehave in ways that look identical from outside, so no node can be sure of anything. You design by stating what you assume (a system model), using majorities rather than one node's opinion, and protecting shared resources with checks such as fencing tokens.",
+ "why_it_matters": "Every outage story about split brain, duplicate leaders, lost writes or cascading failures traces back to ideas in this chapter. In design interviews it is the vocabulary for explaining why timeouts, leases, last-write-wins and wall-clock ordering are dangerous, and what to use instead.",
+ "eli5": "Imagine you post a letter to a friend and hear nothing back. Did the post office lose it, is your friend on holiday, or did the reply get lost on its way home? You cannot tell, so you wait a while and then guess. Now imagine each friend also wears a slightly wrong watch and sometimes falls asleep for an hour without knowing it. A group of friends therefore trusts a majority vote about who is 'out', and a guard at the door who checks numbered tickets so a sleepy person with an old ticket cannot barge in.",
+ "walkthrough": [
+  {
+   "concept": "Partial failure is the new normal",
+   "section": "Faults and Partial Failures",
+   "page": 288,
+   "explain": "A single computer is nearly all-or-nothing: it works deterministically or it crashes outright, because designers prefer a crash to a wrong answer. Several computers joined by a network lose that comfort. Some parts can be broken while others run fine, and the failures are nondeterministic: the same multi-node operation may work once and fail the next time, and you may not even learn which happened. That nondeterminism, not any single fault, is what makes distributed systems hard. So you must assume that something is always broken in a large system, build fault handling into the design, and test it on purpose. The aim is a reliable system built from unreliable parts.",
+   "example": "For example, a learner-enrolment call touches three services; one of the three may time out while the other two commit.",
+   "pitfall": "Assuming faults are rare and simply hoping for the best.",
+   "remember": "Partial, nondeterministic failure is the defining difficulty; design and test for it."
+  },
+  {
+   "concept": "Cloud versus supercomputer thinking",
+   "section": "Cloud computing and supercomputing",
+   "page": 289,
+   "explain": "Large systems follow two philosophies. A supercomputer checkpoints its work and, when one node fails, stops the whole job and restarts from the checkpoint, so partial failure is escalated into total failure like a single machine. Internet services cannot do that: they are online, must answer users with low latency at any hour, run on cheap commodity machines with higher failure rates, and sit on ordinary IP networks, often spread over geographies. With thousands of nodes, something is always broken. The upside of tolerating node failure is operational: rolling upgrades and replacing a slow virtual machine without downtime. This book's systems therefore choose fault tolerance in software.",
+   "example": "A weather simulation may pause for a repair; a ticket-booking site may not.",
+   "pitfall": "Thinking a system is only as reliable as its weakest component; layering (like TCP over IP) can raise reliability.",
+   "remember": "Online services need software fault tolerance; batch supercomputers can simply stop and restart."
+  },
+  {
+   "concept": "Why a missing reply tells you almost nothing",
+   "section": "Unreliable Networks",
+   "page": 292,
+   "explain": "Machines here share nothing except messages over an asynchronous packet network, which promises neither delivery nor timing. When you send a request and hear nothing, several different worlds are possible: the request was lost, it is queued, the node crashed, the node is paused, the node handled it but the reply was lost, or the reply is merely late. From the sender's side all of these look the same. The only tool is a timeout, and even after one you do not know whether the request will still be delivered or has already been processed. Real datacenters see network faults regularly, and redundant hardware does not remove human configuration errors.",
+   "example": "A client posts a payment and times out. The payment may have succeeded, failed or still be in a queue.",
+   "diagram": "client --request--> node\nclient <--response-- node\n  (a) request lost?\n  (b) node down/paused?\n  (c) response lost/late?\nAll three: just silence",
+   "pitfall": "Treating a timeout as proof that the operation failed.",
+   "remember": "No reply is ambiguous: lost request, dead node or lost response look identical."
+  },
+  {
+   "concept": "Timeouts, congestion and unbounded delay",
+   "section": "Timeouts and unbounded delays",
+   "page": 295,
+   "explain": "A timeout is the main way to detect a dead node, but picking its length is a trade-off. Too long and users wait while a dead node is still being used. Too short and a node that is only slow gets declared dead; its work moves to other nodes, adding load, and in the worst case everyone declares everyone dead (a cascading failure). If the network had a guaranteed maximum delay d and nodes a maximum handling time r, then 2d + r would be a safe timeout, but real networks and servers give neither guarantee. Delay variation comes mostly from queueing: switch queues, busy CPUs, paused virtual machines, TCP retransmission. Queues grow fast near full capacity, and noisy neighbours add more. So choose timeouts from measured delay distributions, or let the system adapt them, as with a phi accrual detector.",
+   "example": "For example, a health check with a 50 ms timeout on a network whose spikes reach 400 ms will repeatedly evict healthy servers.",
+   "pitfall": "Believing there is one correct timeout value to look up.",
+   "remember": "Timeouts trade detection speed against false alarms; measure delay, do not guess."
+  },
+  {
+   "concept": "Why networks are not made synchronous",
+   "section": "Synchronous vs. asynchronous networks",
+   "page": 298,
+   "explain": "Telephone networks reserve a circuit: a fixed slice of bandwidth along the whole route, so there is no queueing and delay has a fixed upper bound. Ethernet and IP use packet switching instead, because most computer traffic is bursty (web pages, files, email) and circuits would force you to guess a bandwidth: too low is slow, too high may be refused. Packet switching shares the wire dynamically, which maximises use and lowers cost, but creates queues and unbounded delay. Guaranteed latency is possible with dedicated resources, but it costs lower utilisation. Variable delay is therefore an economic choice, not a law of nature, and public clouds and the internet do not offer such guarantees.",
+   "example": "A voice call needs steady bits, so a circuit fits; a file download wants whatever is free, so packets fit.",
+   "pitfall": "Assuming better hardware would simply give bounded delays for free.",
+   "remember": "Unbounded delay is the price of cheap, well-utilised shared networks."
+  },
+  {
+   "concept": "Clocks: time-of-day versus monotonic",
+   "section": "Monotonic vs. time-of-day clocks",
+   "page": 301,
+   "explain": "Each machine has its own quartz clock that drifts, and NTP only corrects it to the extent that network delay allows. A time-of-day clock gives calendar time (since 1970 UTC); it can be reset and jump backwards, so it is wrong for measuring durations. A monotonic clock only moves forward and is meant for intervals such as timeouts and response times, but its absolute value means nothing and cannot be compared across machines. Clock problems are quiet: a bad clock rarely crashes a machine, it silently skews results. Real causes include drift (a few milliseconds per 30 seconds is plausible), leap seconds, firewalled NTP, paused virtual machines and mobile devices set to wrong dates. Monitor offsets and eject nodes that drift.",
+   "example": "For example, timing a request with the wall clock during an NTP step back can yield a negative duration.",
+   "pitfall": "Using wall-clock timestamps to measure how long something took.",
+   "remember": "Monotonic for durations, time-of-day for dates; never trust either across machines."
+  },
+  {
+   "concept": "Timestamps, last-write-wins and confidence intervals",
+   "section": "Relying on synchronized clocks",
+   "page": 305,
+   "explain": "Ordering events from different nodes by time-of-day timestamps is tempting and dangerous. With multi-leader or leaderless replication and last-write-wins (LWW), the write with the larger timestamp survives. A node with a slow clock can write something causally later with a smaller timestamp, and it is silently discarded. LWW also cannot tell sequential writes from truly concurrent ones, and ties need a tiebreaker. Even good NTP cannot fix this, because its accuracy is limited by the same network delay you are trying to beat. A clock reading is really a range, a confidence interval, though most APIs hide the width. Logical clocks (counters) order cause and effect safely. Spanner's TrueTime exposes the interval and waits it out before commit.",
+   "example": "For example, two nodes 3 ms apart give an increment the older timestamp, so the increment vanishes with no error.",
+   "diagram": "A: x=1 on fast node  ts=1005\nB: x+=1 on slow node ts=1001  (later!)\nLWW keeps largest ts -> keeps x=1\nResult: B's update silently lost",
+   "pitfall": "Thinking microsecond-precision timestamps mean microsecond-accurate time.",
+   "remember": "LWW with wall clocks silently drops newer writes; use logical clocks for ordering."
+  },
+  {
+   "concept": "Process pauses",
+   "section": "Process pauses",
+   "page": 309,
+   "explain": "A node can freeze at any instruction and not notice. Causes include stop-the-world garbage collection (sometimes minutes), virtual machine suspend or live migration, context switches and steal time, slow disk or swap thrashing, laptop lids, and a stray SIGSTOP. Meanwhile the world moves on: others may declare the node dead and take over. The classic trap is a leader that checks 'my lease is valid', then pauses, then acts on an expired lease. Even replacing wall time with a monotonic clock does not help, since the pause falls between the check and the action. Single-machine thread tools do not translate, because there is no shared memory. Hard real-time systems avoid pauses but are costly; elsewhere you limit GC impact by draining a node before collection or restarting processes regularly.",
+   "example": "For example, a leader checks its lease, freezes for 15 seconds and then accepts a write although a new leader exists.",
+   "pitfall": "Believing a check done just before an action is still true when the action runs.",
+   "remember": "Any node may pause anywhere; a 'valid' check can be stale by the time you act."
+  },
+  {
+   "concept": "The majority decides, and fencing protects",
+   "section": "Knowledge, Truth and Lies",
+   "page": 314,
+   "explain": "A node cannot trust its own view: a half-connected node or a freshly unpaused node may feel healthy while everyone else has declared it dead. So decisions, including 'this node is dead' and 'who is leader', rest on a quorum, since two conflicting majorities cannot exist. But even a demoted node may still believe it holds a lock and send writes. The fix is a fencing token: the lock service hands out an ever-increasing number with each lease, the client sends it with every write, and the storage service rejects any token lower than one it has seen. The check must live in the resource, not the client, which also protects the service from careless clients.",
+   "example": "For example, a client with token 33 is rejected once storage has accepted token 34.",
+   "diagram": "client1 token 33 -> lease expires (GC pause)\nclient2 token 34 -> write ok (storage max=34)\nclient1 wakes, writes token 33\nstorage: 33 < 34  -> REJECTED",
+   "pitfall": "Relying on the client to check its own lease before writing.",
+   "remember": "Majority decides who is alive; the resource enforces fencing tokens against stale holders."
+  },
+  {
+   "concept": "Byzantine faults and weak lying",
+   "section": "Byzantine faults",
+   "page": 317,
+   "explain": "Fencing stops nodes that are mistaken, not nodes that lie. A Byzantine fault is a node sending false or arbitrary messages; tolerating it needs more than two thirds of nodes behaving correctly and complicated protocols. It matters in aerospace (radiation-corrupted memory) and where mutually distrusting organisations must agree, as in blockchains. In a datacenter run by one organisation, the usual assumption is nodes are unreliable but honest. The same bug on every node defeats Byzantine tolerance, and an attacker who takes one node can likely take all, so ordinary security (authentication, encryption, firewalls) remains the defence. Cheap protection against weak lying is sensible: application checksums, input validation, and asking several NTP servers.",
+   "example": "For example, add a checksum on messages between services to catch corrupted packets.",
+   "pitfall": "Treating Byzantine tolerance as a cure for software bugs or security breaches.",
+   "remember": "Assume honest-but-faulty nodes; add cheap sanity checks, not full Byzantine protocols."
+  },
+  {
+   "concept": "System models, safety and liveness",
+   "section": "System model and reality",
+   "page": 320,
+   "explain": "To reason about algorithms, you state a system model. For timing there are three: synchronous (bounded delay, pauses and clock error), partially synchronous (usually bounded, occasionally wildly not) and asynchronous (no timing assumptions at all). For nodes: crash-stop, crash-recovery (disk survives, memory is lost) and Byzantine. The most useful for real systems is partial synchrony with crash-recovery. Correctness means stated properties hold. Safety properties (such as unique, increasing fencing tokens) say nothing bad happens, and once broken stay broken, so they must hold always. Liveness properties (such as a request eventually getting a reply) may be conditional on the network recovering. Real implementations must still handle events the model says cannot happen.",
+   "example": "For example, a token service must never issue duplicate tokens (safety), though it may be slow while a majority is down (liveness).",
+   "pitfall": "Assuming a proof of correctness in a model guarantees correct behaviour in production.",
+   "remember": "Safety must hold always; liveness holds eventually; pick a realistic system model."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Short vs long failure-detection timeout",
+   "page": 295,
+   "options": [
+    {
+     "name": "Short timeout",
+     "good": "Dead nodes noticed fast; users wait less.",
+     "bad": "Slow nodes wrongly declared dead; extra load, possible cascading failure.",
+     "use_when": "Delay is stable and failover is cheap and harmless."
+    },
+    {
+     "name": "Long timeout",
+     "good": "Few false alarms during spikes.",
+     "bad": "Users hit a dead node longer before failover.",
+     "use_when": "Network is noisy or failover is expensive."
+    },
+    {
+     "name": "Adaptive (measured) timeout",
+     "good": "Adjusts to observed delay and jitter.",
+     "bad": "More machinery; still a guess about the future.",
+     "use_when": "Delays vary over time and across machines."
+    }
+   ]
+  },
+  {
+   "topic": "Circuit-switched vs packet-switched networks",
+   "page": 298,
+   "options": [
+    {
+     "name": "Circuit switching",
+     "good": "Bounded delay, no queueing.",
+     "bad": "Reserved bandwidth sits idle; poor fit for bursty data; costly.",
+     "use_when": "Constant-rate streams that need guaranteed latency."
+    },
+    {
+     "name": "Packet switching",
+     "good": "High utilisation and low cost; adapts to bursts.",
+     "bad": "Queueing and unbounded, variable delay.",
+     "use_when": "Bursty general traffic, i.e. most internet and datacenter use."
+    }
+   ]
+  },
+  {
+   "topic": "Monotonic vs time-of-day clock",
+   "page": 301,
+   "options": [
+    {
+     "name": "Monotonic clock",
+     "good": "Never goes backwards; right for durations.",
+     "bad": "Value is meaningless; cannot compare across machines.",
+     "use_when": "Timeouts, elapsed time, response times."
+    },
+    {
+     "name": "Time-of-day clock",
+     "good": "Gives a calendar timestamp, roughly comparable via NTP.",
+     "bad": "Can jump back; drift and skew; false precision.",
+     "use_when": "Human-facing times such as logs or scheduled emails, not ordering."
+    }
+   ]
+  },
+  {
+   "topic": "Synchronous, partially synchronous and asynchronous models",
+   "page": 320,
+   "options": [
+    {
+     "name": "Synchronous",
+     "good": "Simplest to reason about.",
+     "bad": "Unrealistic; delays and pauses are unbounded in practice.",
+     "use_when": "Specialised real-time hardware with hard bounds."
+    },
+    {
+     "name": "Partially synchronous",
+     "good": "Matches reality: mostly well-behaved, sometimes not.",
+     "bad": "Algorithms must stay safe when bounds break.",
+     "use_when": "Most real services and consensus designs."
+    },
+    {
+     "name": "Asynchronous",
+     "good": "Makes no timing assumptions at all.",
+     "bad": "Very restrictive; no clocks, so no timeouts.",
+     "use_when": "Algorithms that must hold under any timing."
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Partial failure",
+   "meaning": "Some parts of a system are broken, unpredictably, while others work fine.",
+   "page": 289
+  },
+  {
+   "term": "Shared-nothing",
+   "meaning": "Machines with own memory and disk that communicate only over the network.",
+   "page": 291
+  },
+  {
+   "term": "Asynchronous packet network",
+   "meaning": "A network giving no promise of delivery or delay for each message.",
+   "page": 292
+  },
+  {
+   "term": "Timeout",
+   "meaning": "Giving up waiting after a set time and assuming no reply will come.",
+   "page": 293
+  },
+  {
+   "term": "Network fault (partition)",
+   "meaning": "Part of the network is cut off from the rest.",
+   "page": 293
+  },
+  {
+   "term": "Cascading failure",
+   "meaning": "Premature death verdicts shift load onto others, causing more verdicts and wider collapse.",
+   "page": 295
+  },
+  {
+   "term": "Circuit switching",
+   "meaning": "Reserving fixed bandwidth along a route for a connection, giving bounded delay.",
+   "page": 298
+  },
+  {
+   "term": "Packet switching",
+   "meaning": "Sharing links dynamically in packets; efficient for bursts but queues cause variable delay.",
+   "page": 299
+  },
+  {
+   "term": "Time-of-day clock",
+   "meaning": "Calendar time since the epoch; can be reset or jump backwards.",
+   "page": 301
+  },
+  {
+   "term": "Monotonic clock",
+   "meaning": "A clock that only moves forward, suitable for measuring durations on one machine.",
+   "page": 302
+  },
+  {
+   "term": "Clock drift",
+   "meaning": "A quartz clock running slightly faster or slower than true time.",
+   "page": 303
+  },
+  {
+   "term": "Last write wins (LWW)",
+   "meaning": "Conflict rule keeping the value with the highest timestamp and discarding others.",
+   "page": 306
+  },
+  {
+   "term": "Logical clock",
+   "meaning": "A counter-based clock that orders events by cause and effect, not time of day.",
+   "page": 306
+  },
+  {
+   "term": "Confidence interval (clock)",
+   "meaning": "The range within which the true time lies, wider than a reading suggests.",
+   "page": 307
+  },
+  {
+   "term": "Lease",
+   "meaning": "A lock with an expiry, which the holder must renew to keep.",
+   "page": 309
+  },
+  {
+   "term": "Stop-the-world GC pause",
+   "meaning": "Garbage collection freezing all application threads, sometimes for long periods.",
+   "page": 310
+  },
+  {
+   "term": "Quorum",
+   "meaning": "A majority of nodes whose agreement is required for a decision.",
+   "page": 314
+  },
+  {
+   "term": "Fencing token",
+   "meaning": "An ever-increasing number issued with each lock grant, checked by the resource to reject stale holders.",
+   "page": 316
+  },
+  {
+   "term": "Byzantine fault",
+   "meaning": "A node sending false or arbitrary messages, not just failing or being slow.",
+   "page": 317
+  },
+  {
+   "term": "System model",
+   "meaning": "A statement of what timing and failure behaviour an algorithm may assume.",
+   "page": 320
+  },
+  {
+   "term": "Crash-recovery model",
+   "meaning": "Nodes may crash and return; disk survives and memory is lost.",
+   "page": 321
+  },
+  {
+   "term": "Safety property",
+   "meaning": "Nothing bad happens; once violated, the damage cannot be undone.",
+   "page": 322
+  },
+  {
+   "term": "Liveness property",
+   "meaning": "Something good eventually happens; may hold only after recovery.",
+   "page": 322
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "Why is partial failure the core difficulty of distributed systems?",
+   "back": "Parts break independently and nondeterministically: the same operation across nodes sometimes works and sometimes fails, and you may not know which happened.",
+   "page": 289,
+   "tag": "faults"
+  },
+  {
+   "type": "basic",
+   "front": "How does a supercomputer treat a node failure, versus an internet service?",
+   "back": "The supercomputer stops the whole job and restarts from a checkpoint, turning partial into total failure. An online service must keep serving, so it tolerates the failure in software.",
+   "page": 289,
+   "tag": "faults"
+  },
+  {
+   "type": "basic",
+   "front": "Why can a system be more reliable than its parts?",
+   "back": "Layers handle low-level faults: TCP retransmits and reorders over unreliable IP, error-correcting codes fix bit errors. Limits remain, e.g. TCP cannot remove delay.",
+   "page": 291,
+   "tag": "faults"
+  },
+  {
+   "type": "basic",
+   "front": "Name four things that may have happened when a request gets no reply.",
+   "back": "Request lost, request queued, node crashed or paused, or the node processed it and the response was lost or delayed. All look identical to the sender.",
+   "page": 292,
+   "tag": "network"
+  },
+  {
+   "type": "basic",
+   "front": "After a timeout, what do you still not know?",
+   "back": "Whether the remote node received the request, processed it, or will still process it later from a queue.",
+   "page": 293,
+   "tag": "network"
+  },
+  {
+   "type": "basic",
+   "front": "Why does redundant networking hardware not remove network faults?",
+   "back": "Many outages come from human error such as misconfigured switches, which duplicate gear does not prevent.",
+   "page": 293,
+   "tag": "network"
+  },
+  {
+   "type": "basic",
+   "front": "Why can a TCP acknowledgement not prove the request was handled?",
+   "back": "TCP only shows the packet arrived. The application may crash before processing it, so you need an application-level response.",
+   "page": 295,
+   "tag": "network"
+  },
+  {
+   "type": "basic",
+   "front": "Why is a short failure-detection timeout risky?",
+   "back": "A node that is only slow gets declared dead, its load shifts to others, and under stress this can cascade until nodes declare each other dead.",
+   "page": 295,
+   "tag": "timeouts"
+  },
+  {
+   "type": "basic",
+   "front": "What are the main sources of variable network delay?",
+   "back": "Queueing: switch queues under congestion, OS run queues on busy CPUs, paused virtual machines, TCP flow control and retransmission, plus noisy neighbours.",
+   "page": 296,
+   "tag": "timeouts"
+  },
+  {
+   "type": "basic",
+   "front": "Why does UDP suit voice calls?",
+   "back": "Late data is worthless, so retransmission only adds delay. UDP skips retransmission and flow control, trading reliability for steadier timing.",
+   "page": 297,
+   "tag": "timeouts"
+  },
+  {
+   "type": "basic",
+   "front": "How should you choose a timeout in a shared cloud?",
+   "back": "Measure round-trip delay distributions over time and machines, weigh detection delay against false alarms, or adapt automatically from observed delay as a phi accrual detector does.",
+   "page": 298,
+   "tag": "timeouts"
+  },
+  {
+   "type": "basic",
+   "front": "Why do datacenter networks use packet switching rather than circuits?",
+   "back": "Traffic is bursty and circuits need a reserved bandwidth guess, wasting capacity or slowing transfers. Packets share links dynamically, giving better utilisation and lower cost.",
+   "page": 299,
+   "tag": "network"
+  },
+  {
+   "type": "basic",
+   "front": "Circuit vs packet switching: what is the delay property of each?",
+   "back": "Circuits reserve bandwidth end to end, so no queueing and a bounded delay. Packet switching queues, so delay is unbounded.",
+   "page": 298,
+   "tag": "network"
+  },
+  {
+   "type": "basic",
+   "front": "Time-of-day clock vs monotonic clock: which measures durations?",
+   "back": "The monotonic clock. Time-of-day clocks can jump backwards after resets; monotonic values only increase but mean nothing across machines.",
+   "page": 302,
+   "tag": "clocks"
+  },
+  {
+   "type": "basic",
+   "front": "Why is a leap second dangerous?",
+   "back": "A minute of 59 or 61 seconds breaks assumptions in software; smearing it gradually over a day avoids the jump.",
+   "page": 303,
+   "tag": "clocks"
+  },
+  {
+   "type": "basic",
+   "front": "Why do bad clocks cause silent damage rather than crashes?",
+   "back": "A faulty clock still lets the machine run normally, so errors go unnoticed while results quietly drift, often as lost data.",
+   "page": 304,
+   "tag": "clocks"
+  },
+  {
+   "type": "basic",
+   "front": "What goes wrong with last write wins when clocks are skewed?",
+   "back": "A causally later write on a slower clock gets an earlier timestamp and is discarded silently; no error reaches the application.",
+   "page": 306,
+   "tag": "clocks"
+  },
+  {
+   "type": "basic",
+   "front": "What can LWW not distinguish?",
+   "back": "Writes in quick sequence versus genuinely concurrent writes. Causality tracking such as version vectors is needed.",
+   "page": 306,
+   "tag": "clocks"
+  },
+  {
+   "type": "basic",
+   "front": "Why can better NTP not fully fix timestamp ordering?",
+   "back": "Its accuracy is limited by network round-trip time, the very delay you want to out-measure. The clock must be much finer than the thing measured.",
+   "page": 306,
+   "tag": "clocks"
+  },
+  {
+   "type": "basic",
+   "front": "What does Spanner's TrueTime return, and why?",
+   "back": "An interval [earliest, latest] around the current time, exposing uncertainty. Spanner waits out the interval before commit so transaction intervals never overlap.",
+   "page": 307,
+   "tag": "clocks"
+  },
+  {
+   "type": "basic",
+   "front": "Why is checking a lease and then acting unsafe?",
+   "back": "The process may pause between check and action, e.g. in GC, so the lease can expire before the request is handled.",
+   "page": 309,
+   "tag": "pauses"
+  },
+  {
+   "type": "basic",
+   "front": "Why can a node not rely on a single node's judgment of liveness or leadership?",
+   "back": "A node may be paused or partitioned and unaware. A majority's view prevails, because two conflicting majorities cannot coexist.",
+   "page": 314,
+   "tag": "truth"
+  },
+  {
+   "type": "basic",
+   "front": "What is a fencing token and who must check it?",
+   "back": "An increasing number issued with each lock grant and sent with writes. The storage resource itself must reject lower tokens; clients checking themselves is insufficient.",
+   "page": 316,
+   "tag": "truth"
+  },
+  {
+   "type": "basic",
+   "front": "Why are fencing checks on the server good design?",
+   "back": "A service should not assume clients behave; checking tokens protects it from accidentally abusive or stale clients.",
+   "page": 317,
+   "tag": "truth"
+  },
+  {
+   "type": "basic",
+   "front": "Byzantine fault vs crash fault: what differs?",
+   "back": "Crashed or slow nodes are honest; Byzantine nodes send false or arbitrary messages. Tolerating it needs a supermajority above two thirds correct.",
+   "page": 318,
+   "tag": "truth"
+  },
+  {
+   "type": "basic",
+   "front": "What weak lying defences are worth adding even without Byzantine tolerance?",
+   "back": "Application checksums against corrupted packets, input sanity checks, and querying multiple NTP servers so outliers are rejected.",
+   "page": 319,
+   "tag": "truth"
+  },
+  {
+   "type": "basic",
+   "front": "Which system model best fits most real services?",
+   "back": "Partially synchronous timing with crash-recovery nodes: mostly well-behaved, occasionally unbounded, disk survives and memory is lost.",
+   "page": 321,
+   "tag": "models"
+  },
+  {
+   "type": "basic",
+   "front": "Safety vs liveness: how do they differ?",
+   "back": "Safety means nothing bad ever happens and violations are irreversible; liveness means something good eventually happens and may depend on recovery.",
+   "page": 322,
+   "tag": "models"
+  },
+  {
+   "type": "basic",
+   "front": "Why must real code handle cases the model calls impossible?",
+   "back": "Models simplify reality; disks may lose data or nodes may forget state. Implementations need at least a safe stop for a human.",
+   "page": 323,
+   "tag": "models"
+  },
+  {
+   "type": "cloze",
+   "text": "A node with a long stop-the-world {{c1::GC pause}} may be declared dead, then resume unaware of it.",
+   "extra": "Process pauses",
+   "page": 310,
+   "tag": "pauses"
+  },
+  {
+   "type": "cloze",
+   "text": "In an asynchronous network, a missing reply is resolved only by a {{c1::timeout}}, which cannot say whether the request was processed.",
+   "extra": "",
+   "page": 293,
+   "tag": "network"
+  },
+  {
+   "type": "cloze",
+   "text": "Variable packet delay is mostly caused by {{c1::queueing}}.",
+   "extra": "",
+   "page": 296,
+   "tag": "timeouts"
+  },
+  {
+   "type": "cloze",
+   "text": "Use a {{c1::monotonic}} clock to measure elapsed time, and a time-of-day clock for calendar time.",
+   "extra": "",
+   "page": 302,
+   "tag": "clocks"
+  },
+  {
+   "type": "cloze",
+   "text": "A clock reading should be treated as a range, a {{c1::confidence interval}}.",
+   "extra": "",
+   "page": 307,
+   "tag": "clocks"
+  },
+  {
+   "type": "cloze",
+   "text": "A {{c1::fencing token}} that increases with every lock grant lets storage reject stale writers.",
+   "extra": "",
+   "page": 316,
+   "tag": "truth"
+  },
+  {
+   "type": "cloze",
+   "text": "Distributed decisions use a {{c1::quorum}} (majority) because two conflicting majorities cannot exist.",
+   "extra": "",
+   "page": 314,
+   "tag": "truth"
+  },
+  {
+   "type": "cloze",
+   "text": "A node that sends false or arbitrary messages has a {{c1::Byzantine}} fault.",
+   "extra": "",
+   "page": 317,
+   "tag": "truth"
+  },
+  {
+   "type": "cloze",
+   "text": "A {{c1::safety}} property cannot be undone once violated; a {{c2::liveness}} property says something good happens eventually.",
+   "extra": "",
+   "page": 322,
+   "tag": "models"
+  },
+  {
+   "type": "cloze",
+   "text": "Variable network delay is not a law of nature but a {{c1::cost-benefit trade-off}} favouring utilisation over guaranteed latency.",
+   "extra": "",
+   "page": 300,
+   "tag": "network"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "List the possible reasons that a request to a remote node receives no response, and say why a sender cannot tell them apart.",
+   "hint": "Think of both directions and of the node itself.",
+   "answer": "The request may be lost, queued and delivered later, or the node may have crashed or be paused (e.g. a GC pause). It may also have processed the request while the response was lost or delayed. All of these produce the same observation, silence, because the only evidence of delivery is a reply, which itself can be lost or delayed. Hence a timeout only means you gave up, not that the operation failed.",
+   "page": 292
+  },
+  {
+   "level": "recall",
+   "q": "Explain the difference between a time-of-day clock and a monotonic clock, and where each belongs.",
+   "hint": "One can jump back; one has an arbitrary zero.",
+   "answer": "A time-of-day clock gives calendar time since 1970 UTC and is NTP-synchronised, but it can be reset and jump backwards or forwards, so it is wrong for measuring intervals. A monotonic clock only increases and suits timeouts and response times on one machine, but its absolute value is arbitrary and cannot be compared across machines. Use monotonic for durations, time-of-day for human-facing dates, and neither for ordering events across nodes.",
+   "page": 301
+  },
+  {
+   "level": "recall",
+   "q": "State the three timing system models and the three node-failure models, and which pair best matches real services.",
+   "hint": "Synchronous, ..., and crash-...",
+   "answer": "Timing: synchronous (bounded delays, pauses, clock error), partially synchronous (usually bounded but sometimes arbitrarily violated) and asynchronous (no timing assumptions, no clocks). Nodes: crash-stop (dies forever), crash-recovery (may return, disk survives, memory lost) and Byzantine (arbitrary, possibly lying). Most real services are best modelled as partially synchronous with crash-recovery faults.",
+   "page": 321
+  },
+  {
+   "level": "apply",
+   "q": "Two nodes run clocks 5 ms apart. Client A writes x=1 at the faster node; 3 ms later client B, having read it, writes x=2 on the slower node. With LWW, what survives, and why?",
+   "hint": "Compare timestamps, not true time.",
+   "answer": "The faster node stamps A's write 5 ms ahead of true time; the slower node stamps B's write roughly 3 ms after truth but behind A's stamp, so B's timestamp is lower. LWW keeps the larger timestamp and discards x=2, even though B's write was causally later and B had seen A's. The loss is silent. A logical clock or version vector would record that B followed A and keep x=2.",
+   "page": 305
+  },
+  {
+   "level": "apply",
+   "q": "A worker holds a 30-second lease and checks its remaining time before every write. It still corrupts data once a month. Explain a likely cause and fix.",
+   "hint": "What happens between the check and the write?",
+   "answer": "A pause (GC, VM suspension, swapping, a stray stop signal) can occur between the validity check and the write, so the lease expires and a new holder is elected while the old worker still believes it is valid. Checking harder cannot fix it. Have the lock service issue an increasing fencing token with each lease and make the storage layer reject writes carrying a token lower than the highest it has seen.",
+   "page": 309
+  },
+  {
+   "level": "apply",
+   "q": "Your health checker uses a fixed 50 ms timeout and keeps evicting healthy servers during traffic peaks, which worsens load. Diagnose and propose changes.",
+   "hint": "Think about queueing and false verdicts.",
+   "answer": "Peaks raise queueing delay, so replies exceed 50 ms and healthy nodes are declared dead; their traffic moves to others, raising delay further, a cascading failure. Measure the round-trip distribution under peak load and set the timeout above its tail, or use an adaptive detector based on observed delay and jitter. Require several missed checks, or agreement from several checkers, before evicting, and rate-limit how many nodes can be evicted at once.",
+   "page": 295
+  },
+  {
+   "level": "design",
+   "q": "Design certificate issuance for a national learning portal so that exactly one certificate is produced per learner-course, even when the issuing worker is retried, paused or two workers briefly both believe they own the job.",
+   "hint": "Combine a lease, a fencing token and a check at the resource.",
+   "answer": "A coordination service grants a lease per learner-course with a monotonically increasing fencing token. The worker includes the token with every write to the certificate store, which keeps the highest token seen per key and rejects lower ones, and also uses a unique key (learner, course) so a duplicate insert fails. Do not rely on the worker's own lease check, since a GC pause can outlast the lease. Retries after timeouts are safe because the unique key makes the operation idempotent.",
+   "page": 316
+  },
+  {
+   "level": "design",
+   "q": "A reporting service merges progress events from many partner systems and several portal regions. Propose how to order updates without trusting wall-clock timestamps.",
+   "hint": "Logical clocks, per-partner sequence numbers, conflict detection.",
+   "answer": "Have each partner attach a per-learner, per-course sequence number or version, and have the portal accept an update only if it advances the version it has stored; out-of-order or duplicate events are ignored or queued. Within the portal, use version vectors or a single ordered log per learner partition rather than server clocks. Keep time-of-day stamps only for display and audit. Where genuine concurrency is detected, surface it for a merge rule instead of silently letting the larger timestamp win.",
+   "page": 306
+  },
+  {
+   "level": "design",
+   "q": "Design failure detection and leader election for a three-node catalogue database spread over two availability zones, and say which assumptions you make.",
+   "hint": "Quorum, system model, timeouts, fencing.",
+   "answer": "Assume partial synchrony with crash-recovery nodes. Nodes exchange heartbeats using monotonic-clock timeouts tuned from measured delay. A node is only treated as dead if a majority agrees, and leadership needs a majority vote, so a partitioned or paused node steps down. The leader holds a lease, and every write carries a fencing token the storage layer checks. Accept that with two nodes down the system loses liveness, not safety. Test with injected delays and pauses.",
+   "page": 314
+  }
+ ],
+ "quiz": [
+  {
+   "q": "A client sends a payment request and times out. What can it conclude?",
+   "options": [
+    "The payment failed",
+    "The server crashed",
+    "The payment may or may not have been processed",
+    "The network dropped the request"
+   ],
+   "answer": 2,
+   "why": "Request loss, a dead node and a lost response are indistinguishable, so the outcome is unknown.",
+   "page": 293
+  },
+  {
+   "q": "Why is a very short failure-detection timeout dangerous?",
+   "options": [
+    "Slow but healthy nodes are declared dead, shifting load and possibly cascading",
+    "It uses more bandwidth per heartbeat",
+    "It cannot detect real crashes",
+    "TCP forbids short timeouts"
+   ],
+   "answer": 0,
+   "why": "False death verdicts move work to other nodes, which can overload them and trigger more verdicts.",
+   "page": 295
+  },
+  {
+   "q": "Which statement about timeouts in a shared cloud network is best?",
+   "options": [
+    "Use 2d + r from the network specification",
+    "Pick one standard value used everywhere",
+    "Disable them and rely on TCP acknowledgements",
+    "Choose from measured delay distributions or adapt automatically"
+   ],
+   "answer": 3,
+   "why": "There is no guaranteed maximum delay, so d and r are unknown; measure or adapt.",
+   "page": 298
+  },
+  {
+   "q": "Why do Ethernet and IP use packet switching instead of circuits?",
+   "options": [
+    "Circuits cannot carry voice",
+    "Traffic is bursty and shared links give better utilisation at lower cost",
+    "Packets guarantee bounded latency",
+    "Circuits need more complex software"
+   ],
+   "answer": 1,
+   "why": "Circuits would waste reserved bandwidth on bursty traffic; the price paid is queueing.",
+   "page": 299
+  },
+  {
+   "q": "Which clock should measure how long a remote call took?",
+   "options": [
+    "The time-of-day clock, since it is NTP-synced",
+    "A time-of-day clock from the remote node",
+    "A monotonic clock on the caller",
+    "A logical clock from the lock service"
+   ],
+   "answer": 2,
+   "why": "Monotonic clocks never go backwards; the wall clock may be stepped by NTP.",
+   "page": 302
+  },
+  {
+   "q": "Node 3's clock is slightly behind node 1's. B's write is causally after A's. With LWW across them, what may happen?",
+   "options": [
+    "B's write is dropped silently",
+    "Both writes are kept as siblings",
+    "An error is raised to the client",
+    "A's write is dropped, as it is older"
+   ],
+   "answer": 0,
+   "why": "B's smaller timestamp loses, and LWW reports no error.",
+   "page": 305
+  },
+  {
+   "q": "A leader checks 'lease valid' and then writes. Why is this unsafe even with perfect clocks?",
+   "options": [
+    "Leases cannot be renewed",
+    "Monotonic clocks are unreliable",
+    "Storage ignores leases",
+    "A pause between check and write can outlast the lease"
+   ],
+   "answer": 3,
+   "why": "Pauses such as GC can strike at any point, and the process cannot notice.",
+   "page": 309
+  },
+  {
+   "q": "Where must a fencing token be checked to be effective?",
+   "options": [
+    "In the client before writing",
+    "In the resource being protected",
+    "In the lock service only",
+    "In the load balancer"
+   ],
+   "answer": 1,
+   "why": "A stale client cannot be trusted to know it is stale, so the resource rejects low tokens.",
+   "page": 316
+  },
+  {
+   "q": "What does a quorum decision guarantee about declaring a node dead?",
+   "options": [
+    "The node is really dead",
+    "The node will restart soon",
+    "Two conflicting majorities cannot exist, so the system agrees on one view",
+    "The decision is instant"
+   ],
+   "answer": 2,
+   "why": "Majorities overlap, hence only one decision stands, even if the declared node feels alive.",
+   "page": 314
+  },
+  {
+   "q": "Which is a safety property of a fencing-token service?",
+   "options": [
+    "No two requests return the same token",
+    "A requesting node eventually gets a token",
+    "Eventual consistency",
+    "The service is fast"
+   ],
+   "answer": 0,
+   "why": "Uniqueness is violated at an identifiable moment and cannot be undone; the others are liveness or neither.",
+   "page": 322
+  },
+  {
+   "q": "Which model best describes most real distributed services?",
+   "options": [
+    "Synchronous with crash-stop",
+    "Asynchronous with Byzantine nodes",
+    "Synchronous with crash-recovery",
+    "Partially synchronous with crash-recovery"
+   ],
+   "answer": 3,
+   "why": "Systems are mostly well-behaved but sometimes break timing bounds, and nodes restart with disk intact.",
+   "page": 321
+  }
+ ],
+ "quick_revision": [
+  "Single computers fail wholly or work; distributed systems fail partly and nondeterministically.",
+  "Assume something is always broken at scale; build and test fault handling deliberately.",
+  "Supercomputers restart everything from a checkpoint; online services must tolerate node failure in software.",
+  "Reliable layers can be built on unreliable ones, but limits remain, such as unavoidable delay.",
+  "No reply is ambiguous: lost request, dead or paused node, or lost response look the same.",
+  "A timeout does not tell you whether the request was processed.",
+  "Network faults happen even in well-run datacenters; human misconfiguration is a major cause.",
+  "Timeout length trades detection speed against false death verdicts, which can cascade.",
+  "Delay variation comes mostly from queueing; it explodes near full utilisation.",
+  "Packet switching favours utilisation and cost; circuits give bounded delay at high cost.",
+  "Use monotonic clocks for durations; time-of-day clocks may jump and drift.",
+  "Clock errors are silent: monitor offsets and eject drifting nodes.",
+  "Last-write-wins on wall-clock timestamps can silently drop causally later writes.",
+  "A clock reading is a confidence interval; logical clocks order causality safely.",
+  "Any process can pause at any moment, so a lease check can be stale when acted on.",
+  "Decisions use a majority quorum, not one node's opinion.",
+  "Fencing tokens, checked by the resource, stop stale lock holders.",
+  "Assume honest but faulty nodes; add checksums and sanity checks, not full Byzantine tolerance.",
+  "Pick a system model; real services are partially synchronous with crash-recovery.",
+  "Safety must always hold; liveness may depend on recovery; still handle 'impossible' cases."
+ ],
+ "handson": [
+  {
+   "title": "Timeouts versus variable delay: count false deaths",
+   "concept": "Timeouts and unbounded delays",
+   "page": 295,
+   "goal": "See how a short timeout wrongly declares healthy nodes dead as queueing rises, while a long one detects real death slowly.",
+   "lang": "python",
+   "code": "import random\n\nrandom.seed(7)\n# Round-trip delays (ms): mostly quick, sometimes queued behind other traffic.\ndef delay(load):\n    base = random.gauss(20, 4)\n    if random.random() < load:          # busy network: queueing spike\n        base += random.expovariate(1 / 150)\n    return max(base, 1)\n\nprint(\"timeout  load  false_dead  detect_delay_if_dead(ms)\")\nfor load in (0.02, 0.25):\n    for timeout in (30, 100, 300, 1000):\n        false_dead = sum(delay(load) > timeout for _ in range(10000))\n        # a truly dead node is only noticed after the full timeout\n        print(f\"{timeout:6d}  {load:4.2f}  {false_dead:10d}  {timeout:10d}\")\n",
+   "run": "python handson.py",
+   "expect": "A table by timeout and load: false-dead counts are high for 30 ms and fall toward zero at 1000 ms, and far higher at 0.25 load, while detection delay equals the timeout.",
+   "try_next": "Raise the spike mean from 150 to 400 and see which timeout stays safe; or require three misses in a row before declaring death."
+  },
+  {
+   "title": "Paused lease holder and fencing tokens",
+   "concept": "The leader and the lock; fencing tokens",
+   "page": 316,
+   "goal": "Watch an expired-lease client write after a pause, and see storage-side token checks reject it.",
+   "lang": "python",
+   "code": "class Storage:\n    def __init__(self, check_tokens):\n        self.check, self.max_token, self.log = check_tokens, 0, []\n    def write(self, client, token, data):\n        if self.check and token < self.max_token:\n            self.log.append(f\"{client} token={token} REJECTED\")\n            return\n        self.max_token = max(self.max_token, token)\n        self.log.append(f\"{client} token={token} wrote {data!r}\")\n\nclass LockService:\n    def __init__(self, lease_len):\n        self.token, self.expiry, self.lease_len = 0, 0, lease_len\n    def grant(self, now):\n        self.token += 1\n        self.expiry = now + self.lease_len\n        return self.token, self.expiry\n\ndef run(check_tokens):\n    store, locks = Storage(check_tokens), LockService(lease_len=30)\n    tok1, exp1 = locks.grant(now=0)           # client1 gets lease at t=0\n    assert 0 < exp1                           # lease looks valid, client1 is about to write\n    now = 0 + 45                              # client1 freezes (GC pause) for 45 s\n    tok2, _ = locks.grant(now=now)            # lease expired, client2 gets a new one\n    store.write(\"client2\", tok2, \"B\")\n    store.write(\"client1\", tok1, \"A\")         # client1 wakes up, still thinks it holds the lease\n    return store\n\nfor check in (False, True):\n    s = run(check)\n    print(\"storage checks tokens:\", check)\n    for line in s.log:\n        print(\"  \", line)\n",
+   "run": "python handson.py",
+   "expect": "Without checks, the stale client1 write lands after client2's. With token checks, client1's token 1 is rejected because storage has seen token 2.",
+   "try_next": "Make the client check the lease itself before writing and note that it still passes, since the pause happened after the check."
+  },
+  {
+   "title": "Clock skew makes last-write-wins lose the newer write",
+   "concept": "Timestamps for ordering events",
+   "page": 305,
+   "goal": "Show a causally later write being discarded because of a few milliseconds of skew, and a logical clock fixing it.",
+   "lang": "python",
+   "code": "class Node:\n    def __init__(self, name, skew_ms):\n        self.name, self.skew = name, skew_ms\n    def stamp(self, true_ms):\n        return true_ms + self.skew          # time-of-day clock = truth + error\n\ndef lww_merge(store, key, value, ts):\n    if key not in store or ts > store[key][1]:\n        store[key] = (value, ts)\n\nnode1 = Node(\"node1\", skew_ms=+5)   # runs 5 ms fast\nnode3 = Node(\"node3\", skew_ms=-2)   # runs 2 ms slow\nreplica = {}\n\n# true time: A writes x=1 at t=1000 ms; B reads it and writes x=2 at t=1003 ms\na_ts = node1.stamp(1000)\nb_ts = node3.stamp(1003)\nprint(\"A timestamp:\", a_ts, \" B timestamp:\", b_ts, \"(B is truly later)\")\n\nfor value, ts in [(2, b_ts), (1, a_ts)]:   # arrival order does not matter\n    lww_merge(replica, \"x\", value, ts)\nprint(\"final x =\", replica[\"x\"][0], \"(correct answer is 2)\")\n\n# a logical (counter) clock respects cause and effect\ncounter = 0\ndef causal_write(seen):\n    global counter\n    counter = max(counter, seen) + 1\n    return counter\na_l = causal_write(0)\nb_l = causal_write(a_l)     # B saw A's write first\nreplica2 = {}\nfor value, ts in [(2, b_l), (1, a_l)]:\n    lww_merge(replica2, \"x\", value, ts)\nprint(\"with logical clock x =\", replica2[\"x\"][0])\n",
+   "run": "python handson.py",
+   "expect": "A gets timestamp 1005, B gets 1001, so final x is 1 (wrong); with the logical counter x is 2.",
+   "try_next": "Set both skews to 0 and see it resolve correctly; then set node3's skew to -10 and see how far behind a clock can make you lose."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Global tech",
+   "system": "Google Spanner TrueTime",
+   "concept": "Clock confidence intervals",
+   "page": 307,
+   "how": "Spanner's clock API returns an earliest and latest time and the database waits out the uncertainty before committing, with GPS or atomic clocks in each datacenter.",
+   "lesson": "Expose clock uncertainty and wait it out to order transactions."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "ZooKeeper-style lock services",
+   "concept": "Fencing tokens",
+   "page": 316,
+   "how": "Lock services issue monotonically increasing identifiers (such as a transaction id) that can serve as fencing tokens for the protected storage.",
+   "lesson": "Increasing grant numbers let storage reject stale holders."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Cassandra and Riak conflict resolution",
+   "concept": "Last write wins",
+   "page": 306,
+   "how": "Both commonly resolve conflicting writes by timestamp, so a lagging clock can silently drop newer data.",
+   "lesson": "Timestamp-based LWW trades correctness for simplicity."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "HBase lock bug",
+   "concept": "Process pauses and leases",
+   "page": 315,
+   "how": "An older version of HBase let a client pause past its lease and then write to a file another client now held, corrupting it.",
+   "lesson": "Clients cannot police their own leases; the resource must check."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Leap second crashes",
+   "concept": "Clock assumptions",
+   "page": 303,
+   "how": "Leap seconds, giving a 59- or 61-second minute, have crashed large systems; some operators smear them gradually over a day.",
+   "lesson": "Wall-clock assumptions fail rarely and then badly."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Partner progress webhooks and certificates",
+   "concept": "Ambiguous timeouts and fencing",
+   "page": 293,
+   "how": "(Illustrative) A national learning portal asks a partner to confirm a completion, times out, and retries; the partner had already processed it, so the learner could get two certificates unless issuing is idempotent and fenced.",
+   "lesson": "Treat timeouts as unknown outcomes; make operations safe to repeat."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Sign-in and health checking on launch day",
+   "concept": "Short timeouts and cascades",
+   "page": 295,
+   "how": "(Illustrative) After a public announcement, queueing pushes replies past a tight health-check limit, healthy sign-in servers are removed, and the rest are overwhelmed.",
+   "lesson": "Tune detection timeouts to measured peak-load delay."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Calling a friend who does not answer",
+   "concept": "Silence is ambiguous",
+   "page": 292,
+   "how": "A missed call could mean the phone is off, the line is busy or the person ignores you; you cannot tell and just retry later.",
+   "lesson": "With silence you only guess, so plan for each possibility."
+  }
+ ],
+ "connections": [
+  "Ch 5 Replication: failover and leader election rely on failure detection that this chapter shows is only a guess; LWW depends on clocks.",
+  "Ch 6 Partitioning: 'network fault' avoids confusion with shards; one leader per partition needs leases and fencing.",
+  "Ch 7 Transactions: snapshot isolation needs ordered transaction ids; distributed ids need coordination or clocks.",
+  "Ch 9 Consistency and Consensus: gives the algorithms (quorums, consensus) that work within this chapter's system models.",
+  "Ch 1 Reliability: chaos testing and fault tolerance principles echo the 'assume faults happen' stance."
+ ],
+ "interview": [
+  {
+   "q": "How do you detect a failed node in a distributed system, and what can go wrong?",
+   "points": [
+    "Heartbeats and timeouts are the only general tool; they cannot tell slow from dead",
+    "Short timeouts cause false positives and cascading failure; long ones delay failover",
+    "Use measured or adaptive timeouts and require several missed beats or quorum agreement",
+    "Fast signals (connection refused, switch queries) help but cannot be counted on"
+   ]
+  },
+  {
+   "q": "Design a distributed lock or leader lease that is safe when a client pauses.",
+   "points": [
+    "Lease with expiry is not enough; a client can pause after its check",
+    "Issue fencing tokens that increase on each grant",
+    "Storage rejects writes with a token lower than the highest seen",
+    "Majority-based coordination service to decide the holder",
+    "Idempotent writes as an extra defence"
+   ]
+  },
+  {
+   "q": "Why is last-write-wins with timestamps dangerous, and what would you use instead?",
+   "points": [
+    "Clock skew can give later writes smaller timestamps; they are dropped silently",
+    "Cannot tell causal from concurrent writes",
+    "Prefer logical clocks, version vectors or per-key sequence numbers",
+    "Keep wall-clock time for display and audit only",
+    "Mention TrueTime-style confidence intervals as the costly alternative"
+   ]
+  },
+  {
+   "q": "What assumptions do you state when designing a distributed algorithm?",
+   "points": [
+    "System model: synchronous, partially synchronous or asynchronous",
+    "Node faults: crash-stop, crash-recovery or Byzantine",
+    "Safety must hold always; liveness may need the network to recover",
+    "Assume honest nodes in a single-organisation datacenter, add checksums and validation",
+    "Test the assumptions with fault injection"
+   ]
+  }
+ ]
+}
