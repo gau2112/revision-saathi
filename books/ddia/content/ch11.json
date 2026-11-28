@@ -1,0 +1,1025 @@
+{
+ "id": "ch11",
+ "title": "Stream Processing",
+ "pages": [
+  447,
+  484
+ ],
+ "minutes": 45,
+ "big_idea": "Stream processing is batch processing without an end: events flow through durable, ordered logs and are processed continuously. Treating database changes and application events as an immutable log lets you keep many derived views in sync, rebuild them by replay, and recover from failures, if you handle event time, late data and duplicates carefully.",
+ "why_it_matters": "Almost every modern platform keeps caches, search indexes, dashboards and notifications fed from a change stream, and interviews expect you to explain Kafka-style logs, CDC, windows, and exactly-once effects. Duplicates, out-of-order events and stale views are the daily problems of any public platform.",
+ "eli5": "Imagine a railway station announcement register where every announcement is written on the next line and never erased. Several clerks each keep a bookmark in it and read forward at their own pace, one making posters and one updating the notice board. If a clerk faints, a new one starts from the last bookmark and may repeat a line or two. If a poster was made wrongly, a clerk can restart from an old page and make it again. That register is the log; the bookmarks are offsets.",
+ "walkthrough": [
+  {
+   "concept": "From batch to event streams",
+   "section": "Introduction",
+   "page": 448,
+   "explain": "Batch jobs assume bounded input, but real data is unbounded: users keep producing it. Batch copes by slicing time and processing each slice at the end, so results are a slice late. Shrink the slice to nothing and handle each event as it happens, and you have stream processing. The unit is the event: a small, immutable, usually timestamped record, written once by a producer and read by many consumers, grouped into topics. Polling a database for new events gets wasteful as latency drops, and databases notify poorly, so consumers should be told when something new arrives.",
+   "example": "A dashboard that shows yesterday's enrolments is a daily batch. One that updates within seconds of a learner finishing a module is a stream job.",
+   "pitfall": "Believing streaming is only 'faster batch'; the never-ending input changes sorting, joins and fault tolerance.",
+   "remember": "Stream processing is batch processing with the time slices shrunk to nothing."
+  },
+  {
+   "concept": "Messaging choices: direct messaging and brokers",
+   "section": "Messaging systems",
+   "page": 449,
+   "explain": "Any messaging system must answer two questions. First, what if producers outrun consumers? The options are to drop messages, queue them, or apply backpressure that blocks the sender (Unix pipes and TCP do this). Second, what if a node crashes: are messages lost, and how much durability (disk writes, replication) are you paying for? Direct approaches, such as UDP multicast, brokerless libraries and webhooks (HTTP calls to a registered callback URL), are fast but assume consumers are online; an offline consumer misses messages and a crashed producer loses its retry buffer. A message broker is effectively a database tuned for message streams. It holds the messages, so clients can come and go, and producers only wait for the broker to confirm receipt, which makes consumers asynchronous.",
+   "example": "A partner webhook that posts progress to the portal fails if the portal is down for ten minutes, unless the partner keeps its own retry queue.",
+   "pitfall": "Assuming an unreliable transport is fine for counting; every lost message makes the count wrong.",
+   "remember": "Decide what happens on overload and on crashes; brokers centralise durability, direct messaging does not."
+  },
+  {
+   "concept": "AMQP/JMS-style brokers: load balancing, fan-out, acknowledgements",
+   "section": "Message brokers",
+   "page": 452,
+   "explain": "Traditional brokers hand messages to consumers and delete them once processed. With several consumers on one topic there are two patterns. Load balancing gives each message to just one consumer, so consumers share expensive work. Fan-out gives every message to all consumers, so independent consumers each see the whole stream. You can combine them, using groups. To avoid losing messages when consumers crash, the client sends an acknowledgement; if the connection closes without one, the broker redelivers the message to someone else. Combined with load balancing, redelivery reorders messages: a crashed consumer's message arrives after later ones. Also, reading is destructive, so a new consumer sees only future messages and you cannot re-run a consumer on old data.",
+   "example": "Two workers pull from a task queue. Worker 2 dies while handling task 3, so task 3 is re-sent to worker 1 after it has already done task 4.",
+   "diagram": "queue: m1 m2 m3 m4 m5\n  worker1: m1  m4  m3(again) m5\n  worker2: m2  m3 X crash\n  => m4 processed before m3",
+   "pitfall": "Expecting order to be kept when redelivery and load balancing are mixed.",
+   "remember": "Ack-and-delete brokers give flexible work sharing but reorder on failure and cannot replay."
+  },
+  {
+   "concept": "Partitioned logs (Kafka-style brokers)",
+   "section": "Partitioned logs",
+   "page": 455,
+   "explain": "A log-based broker joins database durability with messaging notifications. A log is an append-only sequence on disk. Producers append at the end; consumers read sequentially and wait for new entries, like tail -f. To scale beyond one disk, the log is split into partitions spread over machines, with a topic being a group of partitions. Within a partition each message gets an increasing sequence number, the offset, so order is total within a partition but not across partitions. Fan-out is free, since readers do not affect each other. Load balancing is done by giving whole partitions to consumers in a group. Cost: at most as many consumers as partitions, and one slow message blocks the rest of its partition (head-of-line blocking).",
+   "example": "A topic of 8 partitions keyed by learner ID keeps each learner's events in order, and allows up to 8 parallel consumers in one group.",
+   "diagram": "producer -> [p0: 0 1 2 3 4 5 ->]  consumer A (offset 4)\nproducer -> [p1: 0 1 2 3 ->]      consumer B (offset 2)\nproducer -> [p2: 0 1 2 3 4 ->]    consumer B (offset 3)\nappend at the right; read sequentially from an offset",
+   "pitfall": "Expecting global ordering across partitions, or more consumers than partitions to speed things up.",
+   "remember": "Per-partition order, parallelism capped by partition count; whole partitions go to consumers."
+  },
+  {
+   "concept": "Consumer offsets, disk usage and replay",
+   "section": "Consumer offsets",
+   "page": 457,
+   "explain": "Because a partition is read in order, progress is just one number: everything below the consumer's offset is done, everything above is not. The broker records offsets periodically instead of tracking every acknowledgement, which gives high throughput. This is the same idea as a follower's log position in leader-follower replication. If a consumer dies, another picks up from the last recorded offset; anything processed after that offset is processed again, so duplicates are possible. Disk is finite, so old segments are deleted or archived and the log acts like a large ring buffer. At full disk speed a big drive holds around 11 hours of data, and in practice days or weeks. A slow consumer only harms itself, and you can alert on lag. Reading is non-destructive, so you can start a consumer from an older offset into a new output to reprocess.",
+   "example": "A reporting bug is found on Monday. Start a corrected consumer at Friday's offset, write to a fresh table, and swap it in once it catches up.",
+   "pitfall": "Thinking a recorded offset means 'processed exactly once'; a crash between processing and recording replays work.",
+   "remember": "Offsets make progress cheap and replay easy, but crashes cause reprocessing."
+  },
+  {
+   "concept": "Keeping systems in sync: dual writes vs change data capture",
+   "section": "Databases and streams",
+   "page": 460,
+   "explain": "Real applications use several stores for one dataset: an OLTP database, cache, search index and warehouse. They must agree. Periodic full dumps (ETL) are batch and slow. Dual writes, where application code updates each system itself, are fragile. Two clients racing can write to the database in one order and to the search index in the other, leaving them permanently different with no error. And if one write fails while the other succeeds, they drift apart too. The fix is a single leader. Change data capture (CDC) observes every change made to the system of record, in commit order, and publishes it as a stream. The search index, cache and warehouse are then followers that apply the same changes in the same order. It is normally asynchronous, so replication lag applies. Triggers can do CDC but are fragile and costly; reading the replication log is sturdier but must handle schema changes.",
+   "example": "A learner's profile is edited twice in quick succession. With dual writes the search index may keep the older name; with CDC both stores see edits in the database's order.",
+   "diagram": "clients -> DB (system of record) -> change log -> search index\n                                      \\-> cache\n                                       \\-> warehouse\neach consumer applies the SAME order",
+   "pitfall": "Assuming dual writes are fine when no error shows; the race produces silent, permanent inconsistency.",
+   "remember": "One system of record, an ordered change log, and all copies as followers."
+  },
+  {
+   "concept": "Snapshots and log compaction",
+   "section": "Change data capture",
+   "page": 462,
+   "explain": "A new derived system cannot be built from only recent changes, because items not recently updated would be missing. If the log has been truncated, you start with a consistent snapshot of the database tied to a known log position, then apply changes after it. Log compaction avoids repeating snapshots. The broker, in the background, keeps only the latest record for each key; a null value marks a deletion. The compacted log's size depends on how much data currently exists, not on how many writes ever happened. A new consumer reads from offset 0 and gets a full copy of the database. This works for CDC because each change carries the whole new record. It makes the broker usable as durable storage, not only transient messaging.",
+   "example": "To add a new recommendations index, start a consumer at offset 0 of the compacted course-changes topic and let it scan to the end.",
+   "pitfall": "Believing any log can be compacted; it only works when later records for a key fully replace earlier ones.",
+   "remember": "Compaction keeps latest value per key, so a log can rebuild a whole database."
+  },
+  {
+   "concept": "Event sourcing, commands and immutable facts",
+   "section": "Event sourcing",
+   "page": 464,
+   "explain": "Event sourcing applies the log idea at the application level. In CDC the app mutates a database freely and the log is extracted underneath. In event sourcing the app writes immutable events that express user intent (such as 'seat reserved') into an append-only log, and the current state is derived from them by a deterministic function. Snapshots are only a speed-up. Compaction usually cannot be used, because later events do not simply replace earlier ones. A request is first a command that may be rejected after validation; once accepted it becomes an event, a fact that consumers cannot reject. So validate synchronously first, or split into a tentative event and a later confirmation. State and event log are two sides of the same coin: state is the integral of events over time.",
+   "example": "A certificate request is a command; the check that the learner passed and no certificate exists yet runs first. Then 'CertificateIssued' is appended.",
+   "pitfall": "Letting consumers reject events after the fact; once written an event is a fact, so validate before appending.",
+   "remember": "Validate commands, then record events as immutable facts; state is derived from them."
+  },
+  {
+   "concept": "Why immutable logs help: ledgers, many views, CQRS, deletion",
+   "section": "State, streams, and immutability",
+   "page": 467,
+   "explain": "Accountants never erase a ledger entry; they add a compensating one, so history remains auditable. Immutable events give the same benefits in software. Bugs are recoverable because bad code cannot destroy the input, and the log keeps information that state loses (an item added to a cart and then removed). From one log you can build several read-optimised views, run old and new side by side, and retire the old one, which is easier than a risky schema migration. Separating the write form from the read form is CQRS, and it makes the normalise-or-denormalise debate mostly moot. Downsides: consumers are asynchronous, so a user may not see their own write straight away, and truly deleting data (privacy law, leaks) needs rewriting history, which is hard because copies live in backups and SSDs. Upside for concurrency: one event is one atomic write, and a single-threaded consumer per partition needs no locks.",
+   "example": "A new state-wise dashboard is built by replaying the enrolment log into a fresh view, without touching the existing reports.",
+   "pitfall": "Assuming appending a 'deleted' event satisfies a legal erasure request; copies remain.",
+   "remember": "Immutable log as truth, views as derived caches; deletion and read-your-writes are the costs."
+  },
+  {
+   "concept": "Uses of stream processing: CEP, analytics, views, stream search",
+   "section": "Processing Streams",
+   "page": 471,
+   "explain": "You can write stream output to a store, push it to humans, or feed it to another stream job; the chapter focuses on the last. A job reads inputs read-only and appends outputs, like Unix or MapReduce, but the input never ends: sorting and sort-merge joins make no sense, and restarting from the beginning is not an option. Common uses: complex event processing (CEP), where stored pattern queries watch events flow past (fraud, machine faults); stream analytics, with rates, rolling averages and percentiles over windows, sometimes using approximate structures such as Bloom filters or HyperLogLog (approximation is a choice, not a property of streaming); maintaining materialized views such as caches and indexes, which need history back to the beginning of time; and searching a stream, where saved queries are matched against arriving documents. Actor frameworks differ: they manage concurrency, are often ephemeral and one-to-one, and can be cyclic.",
+   "example": "A fraud rule such as 'three failed OTPs from different devices within 5 minutes' is stored once, and every login event flows past it.",
+   "pitfall": "Thinking streaming means approximate; exact results are possible, and approximations are a memory-saving choice.",
+   "remember": "Queries are stored, data flows past; views need all history, analytics need windows."
+  },
+  {
+   "concept": "Event time vs processing time, and stragglers",
+   "section": "Reasoning about time",
+   "page": 475,
+   "explain": "A window like 'the last five minutes' is trickier than it sounds. Batch uses timestamps inside the events, so re-runs give the same answer. Many stream tools use the processor's own clock (processing time), which is simple but wrong whenever events are delayed by network faults, restarts or replays. After a one-minute outage the backlog is processed in a burst and the request rate looks like a spike, though the true rate was steady. Windows by event time are right but you cannot know when a window is complete: stragglers may still arrive. Options: drop them and count the drops, or recompute and publish a correction. A watermark states 'nothing older than t will come', yet client timestamps still allow stragglers. Device clocks are untrustworthy, so log three timestamps (event time and send time by device clock, receive time by server clock) to estimate the clock offset.",
+   "example": "A field-survey app used offline for two days uploads its events together. By processing time they look like a burst today; by event time they belong to earlier days.",
+   "diagram": "event time:      1  4  8  12 15      (true order)\narrival order:   1  4  12 8  15      (8 is a straggler)\nwindow [0,10):   closed by watermark? 8 may be too late",
+   "pitfall": "Using the server clock for analytics and then being puzzled by false spikes after any restart or backlog.",
+   "remember": "Window by event time; accept that completeness is a guess, and plan for late data."
+  },
+  {
+   "concept": "Window types",
+   "section": "Types of window",
+   "page": 478,
+   "explain": "Once you know which timestamp to use, choose the window shape. A tumbling window has fixed length and each event falls in exactly one (round the timestamp down). A hopping window has fixed length but overlaps, say 5 minutes advancing by 1, which smooths results; build it from 1-minute tumbling windows. A sliding window holds all events within some distance of each other, implemented by a time-sorted buffer from which expired events are removed, so boundaries are not fixed. A session window has no set length: it groups one user's events that are close together and closes after an inactivity gap such as 30 minutes. Sessionisation is common in website analytics.",
+   "example": "Counting enrolments per hour uses tumbling; a smooth 'last 15 minutes, updated each minute' graph uses hopping; user visits use session.",
+   "pitfall": "Choosing tumbling windows for everything; an event near a boundary can make a trend look jagged.",
+   "remember": "Tumbling: fixed, no overlap. Hopping: fixed, overlapping. Sliding: by distance. Session: by inactivity."
+  },
+  {
+   "concept": "Stream joins and their time dependence",
+   "section": "Stream joins",
+   "page": 479,
+   "explain": "Joins on streams need state, because either side can arrive any time. A stream-stream (window) join pairs events like a search and its later click by session ID within a window (say one hour), buffering both sides, since a click may come first or never. A stream-table join enriches each activity event with a profile; querying a remote database per event is slow and risky, so the processor keeps a local copy of the table, kept fresh by subscribing to its CDC changelog. A table-table join, such as tweets with followers, maintains a materialized view: every change on one side joins with the current state of the other. The catch is time dependence: across streams or partitions there is no ordering, so which profile version an event joins with can differ between runs, making the job nondeterministic.",
+   "example": "Enrich each progress event with the learner's state and gender from a locally cached copy of the learner table, refreshed from its change feed.",
+   "pitfall": "Forgetting that the table side changes over time; replays may join an old event with a newer profile.",
+   "remember": "Joins keep state from one side, probe it from the other; order across streams is undefined."
+  },
+  {
+   "concept": "Fault tolerance: exactly-once effects, idempotence, state recovery",
+   "section": "Fault tolerance",
+   "page": 482,
+   "explain": "Batch jobs retry failed tasks and discard partial output, so results look as if each record was processed once. Streams never finish, so you cannot wait for completion. Microbatching treats each second-sized block as a tiny batch; checkpointing snapshots state at barriers in the stream and restarts from the last one. Both give exactly-once effects inside the framework, but not for outside side effects (a database write, an email), which would run twice on retry. Two remedies. Treat the output and offset advance as one atomic commit, as in a restricted transaction. Or make operations idempotent: setting a value is, incrementing is not, yet you can store the source offset or event ID with the write and skip repeats. This needs deterministic, in-order replay, no concurrent writers, and fencing when failing over. State (windows, join tables) must also survive failure: replicate it periodically, send changes to a compacted topic, or rebuild it by replaying input.",
+   "example": "Issuing a certificate: store the event ID with the certificate row, so a replayed event finds it and does nothing.",
+   "pitfall": "Believing checkpointing alone prevents duplicate emails; side effects outside the framework are not rolled back.",
+   "remember": "Exactly-once appearance comes from atomic commit or idempotence plus replayable input."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "AMQP/JMS-style broker vs log-based broker",
+   "page": 485,
+   "options": [
+    {
+     "name": "Ack-and-delete queue",
+     "good": "Per-message load balancing; slow messages do not block others; simple task queue.",
+     "bad": "Reads are destructive, no replay, order lost on redelivery.",
+     "use_when": "Expensive independent tasks where order and history do not matter."
+    },
+    {
+     "name": "Partitioned log",
+     "good": "Ordered per partition, replay, cheap offsets, free fan-out, durable history.",
+     "bad": "Parallelism limited by partitions; one slow message blocks its partition.",
+     "use_when": "High throughput, fast messages, ordering needed, derived data to rebuild."
+    }
+   ]
+  },
+  {
+   "topic": "Dual writes vs change data capture",
+   "page": 460,
+   "options": [
+    {
+     "name": "Dual writes",
+     "good": "Simple, needs no extra infrastructure.",
+     "bad": "Races and partial failures cause permanent silent inconsistency.",
+     "use_when": "Rarely; only when divergence is tolerable or repaired by other means."
+    },
+    {
+     "name": "Change data capture",
+     "good": "One ordered source of truth; copies converge; slow consumers do not slow writes.",
+     "bad": "Asynchronous lag; schema changes and log parsing are hard.",
+     "use_when": "Search index, cache or warehouse must follow a database."
+    }
+   ]
+  },
+  {
+   "topic": "Event time vs processing time windows",
+   "page": 475,
+   "options": [
+    {
+     "name": "Processing time",
+     "good": "Simple, no waiting for stragglers.",
+     "bad": "Spikes and gaps after delays, restarts or replays; not reproducible.",
+     "use_when": "Delay is negligible and approximate monitoring suffices."
+    },
+    {
+     "name": "Event time",
+     "good": "Matches reality; replays give the same answer.",
+     "bad": "Need watermarks, late-data policy and trustworthy timestamps.",
+     "use_when": "Analytics, billing or reports that must reflect when things happened."
+    }
+   ]
+  },
+  {
+   "topic": "Change data capture vs event sourcing",
+   "page": 464,
+   "options": [
+    {
+     "name": "CDC",
+     "good": "App stays a normal mutable database app; log is extracted underneath; compaction works.",
+     "bad": "Log reflects low-level row changes, not business intent.",
+     "use_when": "Retrofitting streams onto an existing database."
+    },
+    {
+     "name": "Event sourcing",
+     "good": "Events express intent; rich history; audit and flexible views.",
+     "bad": "Needs full history, no simple compaction, a different programming model.",
+     "use_when": "Designing a new domain where history and audit matter."
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Stream",
+   "meaning": "Data made available incrementally over time, with no known end.",
+   "page": 447
+  },
+  {
+   "term": "Event",
+   "meaning": "Small, self-contained, immutable record of something that happened, usually timestamped.",
+   "page": 448
+  },
+  {
+   "term": "Topic",
+   "meaning": "A named group of related events or messages in a messaging system.",
+   "page": 449
+  },
+  {
+   "term": "Backpressure",
+   "meaning": "Blocking the sender when the receiver cannot keep up, instead of dropping or queueing.",
+   "page": 449
+  },
+  {
+   "term": "Message broker",
+   "meaning": "A server, essentially a database tuned for message streams, between producers and consumers.",
+   "page": 451
+  },
+  {
+   "term": "Acknowledgement",
+   "meaning": "Consumer telling the broker it finished a message, so the broker may delete it.",
+   "page": 453
+  },
+  {
+   "term": "Partition",
+   "meaning": "A slice of a log hosted on one machine; ordered internally, unordered against others.",
+   "page": 455
+  },
+  {
+   "term": "Offset",
+   "meaning": "Increasing sequence number of a message within a partition; also a consumer's progress marker.",
+   "page": 455
+  },
+  {
+   "term": "Consumer group",
+   "meaning": "Consumers sharing a topic, each partition assigned to exactly one member.",
+   "page": 456
+  },
+  {
+   "term": "Head-of-line blocking",
+   "meaning": "One slow message delaying all later messages queued behind it in the same partition.",
+   "page": 457
+  },
+  {
+   "term": "Dual writes",
+   "meaning": "Application code updating several systems itself; prone to races and partial failure.",
+   "page": 459
+  },
+  {
+   "term": "Change data capture (CDC)",
+   "meaning": "Observing all database changes and exposing them as an ordered stream for other systems.",
+   "page": 461
+  },
+  {
+   "term": "Log compaction",
+   "meaning": "Keeping only the latest record per key in a log, with null marking deletion.",
+   "page": 463
+  },
+  {
+   "term": "Event sourcing",
+   "meaning": "Storing immutable application-level events as the truth and deriving state from them.",
+   "page": 464
+  },
+  {
+   "term": "Command vs event",
+   "meaning": "A command may still be rejected; an accepted one becomes an immutable event.",
+   "page": 465
+  },
+  {
+   "term": "CQRS",
+   "meaning": "Separating the write-side form from one or more read-optimised views.",
+   "page": 468
+  },
+  {
+   "term": "Complex event processing",
+   "meaning": "Stored pattern queries run continuously over event streams to detect patterns.",
+   "page": 471
+  },
+  {
+   "term": "Materialized view",
+   "meaning": "A derived, query-friendly copy of data kept up to date as the source changes.",
+   "page": 473
+  },
+  {
+   "term": "Watermark",
+   "meaning": "A claim that no events older than time t will arrive anymore.",
+   "page": 477
+  },
+  {
+   "term": "Straggler",
+   "meaning": "An event that arrives after its window was declared complete.",
+   "page": 476
+  },
+  {
+   "term": "Tumbling window",
+   "meaning": "Fixed-length, non-overlapping window; each event belongs to exactly one.",
+   "page": 478
+  },
+  {
+   "term": "Session window",
+   "meaning": "Window of one user's closely spaced events, closed after an inactivity gap.",
+   "page": 478
+  },
+  {
+   "term": "Idempotent operation",
+   "meaning": "Applying it many times has the same effect as applying it once.",
+   "page": 483
+  },
+  {
+   "term": "Microbatching",
+   "meaning": "Treating the stream as tiny batches, typically about a second long.",
+   "page": 482
+  },
+  {
+   "term": "Checkpoint",
+   "meaning": "Periodic durable snapshot of operator state, used to restart after a crash.",
+   "page": 482
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "Why is polling a datastore for new events costly at low latency?",
+   "back": "The more often you poll, the smaller the share of polls that find anything new, so overhead rises while useful work does not.",
+   "page": 449,
+   "tag": "messaging"
+  },
+  {
+   "type": "basic",
+   "front": "What are the three options when producers send faster than consumers can process?",
+   "back": "Drop messages, buffer them in a queue, or apply backpressure by blocking the producer. Unix pipes and TCP use backpressure.",
+   "page": 449,
+   "tag": "messaging"
+  },
+  {
+   "type": "cloze",
+   "text": "In a webhook, a {{c1::callback URL}} is registered with another service, which calls it whenever an event occurs.",
+   "page": 451,
+   "tag": "messaging"
+  },
+  {
+   "type": "basic",
+   "front": "Why do direct messaging systems (UDP, webhooks) need application-level loss handling?",
+   "back": "They assume producers and consumers are always online. An offline consumer misses messages, and a crashed producer loses its retry buffer.",
+   "page": 451,
+   "tag": "messaging"
+  },
+  {
+   "type": "basic",
+   "front": "Load balancing vs fan-out in a messaging topic?",
+   "back": "Load balancing sends each message to one consumer to share work. Fan-out sends each message to all consumers so they each see the full stream. Groups combine the two.",
+   "page": 452,
+   "tag": "messaging"
+  },
+  {
+   "type": "basic",
+   "front": "Why does an AMQP-style broker reorder messages under load balancing?",
+   "back": "If a consumer crashes without acknowledging, the broker redelivers that message to another consumer, which may already have processed later messages.",
+   "page": 453,
+   "tag": "messaging"
+  },
+  {
+   "type": "basic",
+   "front": "Why is consuming from an ack-and-delete broker not repeatable?",
+   "back": "Processing deletes the message, so you cannot re-run a consumer on the same input, and a new consumer sees only future messages.",
+   "page": 455,
+   "tag": "logs"
+  },
+  {
+   "type": "cloze",
+   "text": "A log-based broker stores messages as an {{c1::append-only}} sequence and consumers read it {{c2::sequentially}}, like tail -f.",
+   "page": 455,
+   "tag": "logs"
+  },
+  {
+   "type": "basic",
+   "front": "What guarantees does an offset give?",
+   "back": "Within one partition, offsets are increasing, so messages are totally ordered. There is no ordering guarantee across partitions.",
+   "page": 455,
+   "tag": "logs"
+  },
+  {
+   "type": "basic",
+   "front": "What caps the number of consumers sharing a topic in a log-based broker?",
+   "back": "The partition count, because a whole partition is assigned to one consumer in the group.",
+   "page": 456,
+   "tag": "logs"
+  },
+  {
+   "type": "basic",
+   "front": "Why can a slow message hurt a partitioned log?",
+   "back": "Head-of-line blocking: later messages in the same partition wait behind it, since consumption is sequential and single-threaded.",
+   "page": 457,
+   "tag": "logs"
+  },
+  {
+   "type": "basic",
+   "front": "Why does a log broker need to record only offsets, not per-message acks?",
+   "back": "Everything below the consumer's offset is processed and everything above is not, so one periodic number tracks progress, cutting bookkeeping.",
+   "page": 457,
+   "tag": "logs"
+  },
+  {
+   "type": "basic",
+   "front": "What can go wrong when a consumer crashes between processing and recording its offset?",
+   "back": "The new consumer restarts at the last recorded offset, so messages processed after it are processed again: duplicates.",
+   "page": 457,
+   "tag": "logs"
+  },
+  {
+   "type": "cloze",
+   "text": "A log is a bounded {{c1::ring buffer}} on disk: when segments are deleted, a consumer too far behind {{c2::misses messages}}.",
+   "page": 458,
+   "tag": "logs"
+  },
+  {
+   "type": "basic",
+   "front": "Why is a slow consumer less dangerous with a log broker?",
+   "back": "It only affects itself: other consumers are not disrupted, and lag can be monitored with alerts while the disk buffer, holding days of data, gives time to fix it.",
+   "page": 458,
+   "tag": "logs"
+  },
+  {
+   "type": "basic",
+   "front": "How do you reprocess the last day's messages after fixing a bug in a log-based system?",
+   "back": "Start a copy of the consumer at yesterday's offset, write to a new location, and compare or swap. Reading does not change the log.",
+   "page": 458,
+   "tag": "logs"
+  },
+  {
+   "type": "basic",
+   "front": "Name the two problems of dual writes.",
+   "back": "Race: concurrent writers apply updates in different orders to each system. Partial failure: one write succeeds and the other fails. Either leaves the systems inconsistent.",
+   "page": 460,
+   "tag": "cdc"
+  },
+  {
+   "type": "basic",
+   "front": "How does CDC avoid the dual-write race?",
+   "back": "It takes the order of changes from the single database log and applies the same order to every derived system.",
+   "page": 461,
+   "tag": "cdc"
+  },
+  {
+   "type": "cloze",
+   "text": "CDC is usually {{c1::asynchronous}}, so adding a slow consumer does not slow the database, but replication {{c2::lag}} applies.",
+   "page": 462,
+   "tag": "cdc"
+  },
+  {
+   "type": "basic",
+   "front": "Why are database triggers a weak way to do CDC?",
+   "back": "They are fragile and add notable performance overhead. Parsing the replication log is more robust, though schema changes complicate it.",
+   "page": 462,
+   "tag": "cdc"
+  },
+  {
+   "type": "basic",
+   "front": "Why is a snapshot needed when building a new search index from a truncated change log?",
+   "back": "Items that were not recently updated never appear in recent changes, so you need a full consistent copy tied to a known log position, then apply later changes.",
+   "page": 462,
+   "tag": "cdc"
+  },
+  {
+   "type": "basic",
+   "front": "What does log compaction do, and what does a null value mean?",
+   "back": "It keeps only the latest record per key, discarding older ones. A null value for a key marks that key as deleted.",
+   "page": 463,
+   "tag": "cdc"
+  },
+  {
+   "type": "cloze",
+   "text": "A compacted log's size depends on the {{c1::current data size}}, not on the {{c2::number of writes ever made}}.",
+   "page": 463,
+   "tag": "cdc"
+  },
+  {
+   "type": "basic",
+   "front": "CDC vs event sourcing: where is the log captured?",
+   "back": "CDC extracts the log beneath a mutable database, so the app is unaware. Event sourcing has the app write immutable, intent-level events itself.",
+   "page": 464,
+   "tag": "eventsourcing"
+  },
+  {
+   "type": "basic",
+   "front": "Why can event sourcing usually not use key-based log compaction?",
+   "back": "Events express intent, so later events do not override earlier ones. You need the full history to rebuild the state.",
+   "page": 465,
+   "tag": "eventsourcing"
+  },
+  {
+   "type": "basic",
+   "front": "What is the difference between a command and an event?",
+   "back": "A command is a request that may still fail validation. Once accepted it becomes an event: durable, immutable and a fact that consumers cannot reject.",
+   "page": 465,
+   "tag": "eventsourcing"
+  },
+  {
+   "type": "cloze",
+   "text": "Mutable state and an append-only log are {{c1::two sides of the same coin}}: state is derived by {{c2::integrating}} the event stream over time.",
+   "page": 466,
+   "tag": "eventsourcing"
+  },
+  {
+   "type": "basic",
+   "front": "How do accountants correct a mistake, and what is the software lesson?",
+   "back": "They add a compensating entry rather than erasing the wrong one. Appending corrections preserves an audit trail and makes recovery from bad data easier.",
+   "page": 467,
+   "tag": "eventsourcing"
+  },
+  {
+   "type": "basic",
+   "front": "What is CQRS and what does it free you from?",
+   "back": "Separating the write-optimised event log from read-optimised views. It makes normalisation debates moot, as views can be denormalised freely and rebuilt.",
+   "page": 468,
+   "tag": "eventsourcing"
+  },
+  {
+   "type": "basic",
+   "front": "How does CEP invert the usual database relationship between data and queries?",
+   "back": "Queries are stored long-term, and events flow past them looking for a match. In a database, data is stored and queries are transient.",
+   "page": 472,
+   "tag": "processing"
+  },
+  {
+   "type": "basic",
+   "front": "Is stream processing inherently approximate?",
+   "back": "No. Approximate algorithms such as HyperLogLog or Bloom filters are chosen to save memory; streaming itself can be exact.",
+   "page": 472,
+   "tag": "processing"
+  },
+  {
+   "type": "basic",
+   "front": "Why do materialized views need a window that stretches to the beginning of time?",
+   "back": "Building the view needs every event that ever happened (perhaps after compaction), unlike analytics, which look only at recent windows.",
+   "page": 473,
+   "tag": "processing"
+  },
+  {
+   "type": "basic",
+   "front": "Event time vs processing time?",
+   "back": "Event time is when the thing happened, stored in the event. Processing time is the processor's clock when it handles the event. They diverge under delay.",
+   "page": 475,
+   "tag": "time"
+  },
+  {
+   "type": "basic",
+   "front": "What artifact appears if you count request rate by processing time after a restart?",
+   "back": "A fake spike: the backlog is processed in a burst, though the true request rate was steady.",
+   "page": 476,
+   "tag": "time"
+  },
+  {
+   "type": "basic",
+   "front": "What are the two ways to handle stragglers?",
+   "back": "Ignore them (and track dropped counts, alerting if high), or recompute the window and publish a correction, possibly retracting the earlier output.",
+   "page": 477,
+   "tag": "time"
+  },
+  {
+   "type": "cloze",
+   "text": "A {{c1::watermark}} declares that no events with a timestamp earlier than t are expected, but client-generated timestamps can still produce {{c2::stragglers}}.",
+   "page": 477,
+   "tag": "time"
+  },
+  {
+   "type": "basic",
+   "front": "How can you correct for a wrong device clock?",
+   "back": "Log device event time, device send time and server receive time. The send-to-receive gap estimates the offset, assuming negligible network delay.",
+   "page": 477,
+   "tag": "time"
+  },
+  {
+   "type": "basic",
+   "front": "Tumbling vs hopping window?",
+   "back": "Tumbling windows are fixed-length with no overlap, so each event lands in one window. Hopping windows are fixed-length but overlap, giving smoothing; each event can be in several.",
+   "page": 478,
+   "tag": "windows"
+  },
+  {
+   "type": "basic",
+   "front": "When is a session window used and how does it end?",
+   "back": "To group one user's closely spaced events, as in website analytics. It ends after an inactivity gap, such as 30 minutes.",
+   "page": 478,
+   "tag": "windows"
+  },
+  {
+   "type": "basic",
+   "front": "Why must a stream-stream join keep state?",
+   "back": "Either event may arrive first, or never, so the processor buffers recent events of both sides indexed by key and checks the other index on each arrival.",
+   "page": 479,
+   "tag": "joins"
+  },
+  {
+   "type": "basic",
+   "front": "How is a stream-table join kept correct as the table changes?",
+   "back": "The processor holds a local copy of the table and updates it by consuming the table's CDC changelog.",
+   "page": 480,
+   "tag": "joins"
+  },
+  {
+   "type": "basic",
+   "front": "Why can a stream join be nondeterministic?",
+   "back": "There is no ordering across streams or partitions, so a re-run may interleave events differently and join an event with a different version of the state.",
+   "page": 481,
+   "tag": "joins"
+  },
+  {
+   "type": "cloze",
+   "text": "Setting a key to a fixed value is {{c1::idempotent}}; incrementing a counter is {{c2::not}}.",
+   "page": 483,
+   "tag": "faulttolerance"
+  },
+  {
+   "type": "basic",
+   "front": "Why is checkpointing alone not enough for exactly-once output?",
+   "back": "Checkpointing resets only framework state. External side effects, such as database writes or emails, are not undone, so a restarted task repeats them.",
+   "page": 483,
+   "tag": "faulttolerance"
+  },
+  {
+   "type": "basic",
+   "front": "What assumptions does idempotence-based exactly-once rely on?",
+   "back": "Replay yields the same messages in the same order, processing is deterministic, no other node updates the value concurrently, and fencing is used on failover.",
+   "page": 484,
+   "tag": "faulttolerance"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "Explain why an AMQP-style broker cannot replay old messages but a log-based broker can, and what the consumer offset has to do with it.",
+   "hint": "Think destructive reads vs. position in a file.",
+   "answer": "An AMQP/JMS-style broker deletes a message once it is acknowledged, so processing is destructive and a new or re-run consumer sees only future messages. A log-based broker keeps messages on disk in append-only partitions and reading changes nothing in the log. The only state a consumer changes is its offset, a single number it controls. Setting the offset back to an earlier value re-reads old messages, so you can reprocess with new code into a separate output. The limit is retention: segments older than the retention period are deleted.",
+   "page": 455
+  },
+  {
+   "level": "recall",
+   "q": "List the three kinds of stream join and say what each one maintains as state.",
+   "hint": "Search+click, activity+profile, tweets+follows.",
+   "answer": "Stream-stream (window) join: buffers recent events from both streams, indexed by a join key such as session ID, to match events within a time window. Stream-table (enrichment) join: keeps a local copy of a table, updated by its changelog, and looks up each event in it. Table-table join: keeps both tables, fed by two changelogs, and every change on one side is joined with the current state of the other, so the output is a stream of changes to a materialized view.",
+   "page": 479
+  },
+  {
+   "level": "apply",
+   "q": "A metrics job counts requests per minute using processing time. After a 3-minute deployment the graph shows a huge spike. Explain the cause and give two fixes.",
+   "hint": "What does the job do with the backlog?",
+   "answer": "While the job was down, events queued. On restart it processed the backlog quickly, and every one of them was assigned to the current processing minute, so that minute looks very busy. The real rate was steady. Fix one: window by event timestamps carried in the events, so backlog events land in the minutes they belong to. Fix two: keep processing-time windows but treat deploy periods specially, which is a weaker option. With event-time windows, add a watermark and decide whether stragglers are dropped or corrected.",
+   "page": 475
+  },
+  {
+   "level": "apply",
+   "q": "A consumer processes a batch of 100 messages from a partition, crashes before committing offsets, and restarts. What happens to a non-idempotent 'send SMS' step, and how would you fix it?",
+   "hint": "Where does the new consumer start?",
+   "answer": "It restarts at the last recorded offset, so the same 100 messages are processed again and learners receive duplicate SMS messages. The fix is to make the step idempotent: record the message offset or a unique event ID in a table, in the same atomic write as the 'sent' marker, and skip an ID already present. Idempotence needs replay in the same order, deterministic processing and no concurrent writers for the same key. A provider-side idempotency key does the same job.",
+   "page": 483
+  },
+  {
+   "level": "apply",
+   "q": "Choose a window type for each: (a) enrolments per hour for the public dashboard, (b) a smooth 'last 15 minutes' traffic chart updated each minute, (c) time a learner spends in one continuous study sitting.",
+   "hint": "Fixed or overlapping or inactivity-based.",
+   "answer": "(a) Tumbling one-hour windows: fixed, each event counted exactly once, so totals add up for reporting. (b) Hopping window of 15 minutes with a 1-minute hop, giving overlapping windows and a smooth line; it can be built from 1-minute tumbling counts. (c) Session window per learner that closes after an inactivity gap, such as 30 minutes, because a sitting has no fixed length. A sliding window is for 'events within X of each other' questions.",
+   "page": 478
+  },
+  {
+   "level": "design",
+   "q": "Design how a search index and a cache for a course catalogue should stay in sync with the catalogue database, avoiding dual-write problems. Cover bootstrap and rebuild.",
+   "hint": "One leader, ordered log, compaction, snapshot.",
+   "answer": "Treat the catalogue database as the single system of record. Capture its changes with CDC (read the replication log, not triggers if possible) into a partitioned log keyed by course ID, so each course's changes stay ordered. The search indexer and cache invalidator are separate consumers with their own offsets. Use a log-compacted topic so a new index can start at offset 0 and obtain the latest record per course, with null marking removed courses; otherwise start from a consistent snapshot tied to a log position. Accept asynchronous lag: show a 'recently enrolled' course from the database for the user's own writes. Make index updates idempotent by course ID and version.",
+   "page": 461
+  },
+  {
+   "level": "design",
+   "q": "Design the progress-event pipeline for a national learning portal where partners may send the same event twice or out of order, and certificates must be issued exactly once.",
+   "hint": "Event ID, partition key, event time, idempotent sink.",
+   "answer": "Ingest webhook and polled data into a log topic partitioned by learner ID, so one learner's events are ordered by partition. Each event carries a partner ID, a unique event ID and an event-time stamp. A consumer deduplicates by event ID (stored with the write, atomically) and applies updates with an upsert keyed by learner and course, ignoring events with an older version. The certificate step is idempotent: a unique constraint on learner plus course means a replay changes nothing. Offsets are committed after the database write, so a crash causes re-processing, not loss. Dashboards use event-time windows with a late-data policy, and corrections are published for stragglers.",
+   "page": 483
+  },
+  {
+   "level": "design",
+   "q": "Design a dashboard pipeline that can be rebuilt from scratch when a counting bug is found, and that still honours a citizen's consent withdrawal.",
+   "hint": "Immutable log, derived views, deletion is hard.",
+   "answer": "Keep enrolment and completion events in a durable log as the system of record, and build dashboards as derived views through deterministic consumers. When a bug is found, start a corrected consumer from the beginning (or last snapshot) into a fresh view, compare totals, then switch over; closed reporting periods are corrected through a separate adjustment event rather than edits. For consent withdrawal, appending a 'withdrawn' event is not enough: personal data must be removed from the log, derived stores, caches and backups. Reduce the problem by keeping personal fields out of the event log (store a pseudonymous ID, with identity data in one deletable store), and run an erasure job over every copy.",
+   "page": 470
+  },
+  {
+   "level": "design",
+   "q": "You must detect 'learner completes a course within 10 minutes of starting' (a suspicious pattern) in real time. Choose the approach and state how you would handle late and out-of-order events.",
+   "hint": "CEP or windowed stream-stream join; event time.",
+   "answer": "Use a stream-stream join (or a CEP pattern) on learner and course ID between 'started' and 'completed' events, within a 10-minute event-time window; the processor stores unmatched start events keyed by learner and course. Use event timestamps from the partner, with a watermark allowing some lateness, because a completion can arrive before its start. Events arriving after the watermark are routed to a late stream and either ignored with a counter or used to issue a correction alert. State is checkpointed, and sinks are idempotent so a replay does not raise duplicate alerts.",
+   "page": 479
+  }
+ ],
+ "quiz": [
+  {
+   "q": "Which property is the main reason a log-based broker can replay messages?",
+   "options": [
+    "Messages are stored in memory",
+    "Reading does not delete messages; consumers just move an offset",
+    "Each message is acknowledged individually",
+    "The broker uses two-phase commit"
+   ],
+   "answer": 1,
+   "why": "Consuming is a read-only operation on an append-only log, and the offset is controlled by the consumer.",
+   "page": 458
+  },
+  {
+   "q": "A topic has 6 partitions. What is the largest number of consumers in one group that can usefully share the work?",
+   "options": [
+    "12",
+    "Unlimited, because messages are balanced individually",
+    "6",
+    "1"
+   ],
+   "answer": 2,
+   "why": "Whole partitions are assigned to consumers, so at most one consumer per partition can be busy.",
+   "page": 456
+  },
+  {
+   "q": "What is the actual problem with dual writes to a database and a search index?",
+   "options": [
+    "Search indexes cannot be written to directly",
+    "They always fail atomically",
+    "They require a log-compacted topic",
+    "Concurrent writers can be applied in different orders, leaving a permanent mismatch without any error"
+   ],
+   "answer": 3,
+   "why": "Races and partial failures silently diverge the systems; a single ordered log avoids this.",
+   "page": 460
+  },
+  {
+   "q": "Which log can be safely compacted by keeping only the latest record per key?",
+   "options": [
+    "An event-sourced log of user intents such as 'item added to cart'",
+    "A CDC log in which each record carries the full new row",
+    "A log of sensor readings used for rolling averages",
+    "A log of commands awaiting validation"
+   ],
+   "answer": 1,
+   "why": "Only when a later record for a key fully replaces earlier ones; intent events usually do not.",
+   "page": 465
+  },
+  {
+   "q": "A consumer is processing and crashes before recording its offset. What is the likely result?",
+   "options": [
+    "Messages are lost for good",
+    "Other consumers' offsets are reset",
+    "The messages after the last recorded offset are processed again",
+    "The broker rolls back the output"
+   ],
+   "answer": 2,
+   "why": "Restart resumes from the last recorded offset, so earlier unrecorded work repeats, giving at-least-once effects.",
+   "page": 457
+  },
+  {
+   "q": "Why does a stream processor measuring request rate by processing time show a spike after a restart?",
+   "options": [
+    "The network becomes faster",
+    "Events are duplicated by the broker",
+    "The watermark moves backwards",
+    "The backlog is processed in a burst, all stamped with the current time"
+   ],
+   "answer": 3,
+   "why": "Processing time reflects when events are handled, not when they occurred.",
+   "page": 475
+  },
+  {
+   "q": "What does a watermark guarantee in a system where clients generate timestamps?",
+   "options": [
+    "No later event can ever be older than t",
+    "Nothing for certain; stragglers older than the watermark remain possible",
+    "All windows will be exact",
+    "Events are ordered across partitions"
+   ],
+   "answer": 1,
+   "why": "It is a heuristic claim about completeness; with client timestamps pending events may still exist.",
+   "page": 477
+  },
+  {
+   "q": "Which window type groups a user's events and closes after a period of inactivity?",
+   "options": [
+    "Session",
+    "Tumbling",
+    "Hopping",
+    "Sliding"
+   ],
+   "answer": 0,
+   "why": "A session window has no fixed length; inactivity ends it.",
+   "page": 478
+  },
+  {
+   "q": "In a stream-table join, how is the local copy of the table kept up to date?",
+   "options": [
+    "By re-running a nightly batch export",
+    "By querying the remote database per event",
+    "By subscribing to the table's changelog (CDC)",
+    "It is never updated"
+   ],
+   "answer": 2,
+   "why": "The processor consumes the changelog and applies it to its local copy.",
+   "page": 480
+  },
+  {
+   "q": "Why is checkpointing or microbatching not sufficient to avoid duplicate emails after a failure?",
+   "options": [
+    "Checkpoints are never written to disk",
+    "Emails cannot be retried",
+    "Microbatches are too large",
+    "They only discard framework state; external side effects already happened and repeat on retry"
+   ],
+   "answer": 3,
+   "why": "The framework cannot undo output that has left it, so you need atomic commit or idempotence.",
+   "page": 483
+  },
+  {
+   "q": "Which operation is naturally idempotent?",
+   "options": [
+    "Set a field to a fixed value",
+    "Increment a counter by 1",
+    "Append a line to a file",
+    "Send an email"
+   ],
+   "answer": 0,
+   "why": "Repeating the same assignment leaves the same state; the others change something each time.",
+   "page": 483
+  }
+ ],
+ "quick_revision": [
+  "Streams are unbounded data processed incrementally; batch slices time into chunks, streaming drops the slices.",
+  "An event is an immutable, timestamped record; producers write once, many consumers read, grouped in topics.",
+  "Overload options: drop, queue, or backpressure. Crash options: accept loss or pay for durability.",
+  "Direct messaging (UDP, webhooks) assumes consumers are online; brokers centralise durability.",
+  "AMQP/JMS brokers: per-message ack, delete after delivery, redelivery reorders, no replay.",
+  "Log-based brokers: append-only partitions, offsets, per-partition order, whole partitions assigned to consumers.",
+  "Consumer count is capped by partitions; one slow message blocks its partition.",
+  "Consumer offsets are the only progress state; a crash before recording the offset causes reprocessing.",
+  "Logs behave as ring buffers on disk: days of retention, lag alerts, slow consumers only hurt themselves.",
+  "Dual writes race and partially fail; CDC fixes it with one ordered log from the system of record.",
+  "CDC needs a snapshot at a known log position, or a log-compacted topic from offset 0.",
+  "Compaction keeps latest value per key; null deletes; size follows current data, not write history.",
+  "Event sourcing stores intent-level immutable events; state is derived; compaction generally impossible.",
+  "Commands may fail; accepted ones become facts; validate synchronously before appending.",
+  "Immutable logs give audit, recoverable bugs, many views (CQRS); cost is async reads and hard deletion.",
+  "Stream uses: CEP (stored queries), analytics (windows, approximations), materialized views, search on streams.",
+  "Use event time, not processing time; completeness is unknowable, so drop or correct stragglers; watermarks help.",
+  "Windows: tumbling, hopping, sliding, session; pick by whether boundaries and overlap matter.",
+  "Joins: stream-stream (windowed), stream-table (local copy via CDC), table-table (materialized view).",
+  "Exactly-once effects come from atomic commit or idempotence plus deterministic replay; state needs checkpoints or rebuild."
+ ],
+ "handson": [
+  {
+   "title": "Partitioned log, consumer offsets, crash replay and dedupe",
+   "concept": "Partitioned logs and consumer offsets",
+   "page": 455,
+   "goal": "See offsets enable replay after a crash, and how at-least-once creates duplicates that an idempotent consumer removes.",
+   "lang": "python",
+   "code": "import zlib\n\nclass Log:\n    def __init__(self, n):\n        self.parts = [[] for _ in range(n)]\n    def append(self, key, value):\n        p = zlib.crc32(key.encode()) % len(self.parts)\n        self.parts[p].append((key, value))\n        return p, len(self.parts[p]) - 1\n    def read(self, p, offset):\n        return self.parts[p][offset:]\n\nlog = Log(2)\nfor i in range(6):\n    log.append(\"learner%d\" % i, \"progress-%d\" % i)\n\ncommitted = {0: 0, 1: 0}          # broker-side stored offsets\ncounter = {}                       # consumer's output: non-idempotent count\n\ndef consume(p, crash_after=None, dedupe=None):\n    done = 0\n    for off, (key, val) in enumerate(log.read(p, committed[p]), committed[p]):\n        if dedupe is not None:\n            if (p, off) in dedupe:\n                continue\n            dedupe.add((p, off))\n        counter[key] = counter.get(key, 0) + 1\n        done += 1\n        if crash_after is not None and done == crash_after:\n            return \"crashed\"       # died before committing offset\n    committed[p] = len(log.parts[p])\n    return \"ok\"\n\nfor p in (0, 1):\n    print(\"partition\", p, \"size\", len(log.parts[p]))\nprint(\"run 1:\", consume(0, crash_after=1), \"offset kept at\", committed[0])\nprint(\"run 2 (restart, replay):\", consume(0), \"offset now\", committed[0])\nconsume(1)\nprint(\"naive total:\", sum(counter.values()), \"expected 6 (duplicates!)\")\n\ncounter.clear(); committed.update({0: 0, 1: 0}); seen = set()\nconsume(0, crash_after=1, dedupe=seen); consume(0, dedupe=seen); consume(1, dedupe=seen)\nprint(\"with dedupe by (partition, offset):\", sum(counter.values()))",
+   "run": "python handson.py",
+   "expect": "Two partitions split six events; a crash leaves the offset at 0; the replay re-counts one event (naive total 7 instead of 6); de-duplicating by (partition, offset) gives 6.",
+   "try_next": "Commit the offset after each message instead of at the end and watch duplicates shrink (but not vanish between processing and commit)."
+  },
+  {
+   "title": "CDC: dual-write race, derived index, compaction rebuild",
+   "concept": "Change data capture and log compaction",
+   "page": 461,
+   "goal": "See why dual writes diverge and how one ordered change log rebuilds a search index, even from a compacted log.",
+   "lang": "python",
+   "code": "# Part A: dual-write race.  Part B: CDC log + compaction rebuild.\ndb, index = {}, {}\n# two clients race: both write DB then index, interleaved badly\ndb[\"X\"] = \"A\"; db[\"X\"] = \"B\"          # DB sees A then B\nindex[\"X\"] = \"B\"; index[\"X\"] = \"A\"    # index sees B then A\nprint(\"dual write -> db:\", db[\"X\"], \"index:\", index[\"X\"], \"(permanently differ)\")\n\nchange_log = []                        # single ordered log = the leader's order\ndef write(key, value):\n    if value is None:\n        db.pop(key, None)\n    else:\n        db[key] = value\n    change_log.append((key, value))    # CDC: same order as the DB applied\n\ndb.clear()\nfor k, v in [(\"c1\", \"Python\"), (\"c2\", \"Stats\"), (\"c1\", \"Python 2\"),\n             (\"c3\", \"SQL\"), (\"c2\", None), (\"c1\", \"Python 3\")]:\n    write(k, v)\n\ndef apply_log(log):\n    idx = {}\n    for k, v in log:\n        if v is None:\n            idx.pop(k, None)\n        else:\n            idx[k] = v\n    return idx\n\ndef compact(log):\n    last = {}\n    for k, v in log:                   # keep latest record per key\n        last[k] = v\n    return [(k, v) for k, v in last.items() if v is not None]\n\nsearch = apply_log(change_log)\nprint(\"index from log == db:\", search == db, search)\nsmall = compact(change_log)\nprint(\"log length\", len(change_log), \"-> compacted\", len(small))\nprint(\"rebuild from compacted log == db:\", apply_log(small) == db)",
+   "run": "python handson.py",
+   "expect": "Dual write ends with db B vs index A; the log-derived index equals the database; compaction shrinks the log from 6 to 2 records and still rebuilds the same data.",
+   "try_next": "Remove the delete (None) entry handling in compact() and see which stale course reappears in the rebuilt index."
+  },
+  {
+   "title": "Event-time windows, watermark lag and processing-time artifacts",
+   "concept": "Reasoning about time",
+   "page": 475,
+   "goal": "Compare windows by event time with different watermark lags to processing-time windows after a backlog.",
+   "lang": "python",
+   "code": "# events: (event_time_sec, arrival_order); window = 10 s tumbling\nevents = [(1, \"a\"), (4, \"b\"), (12, \"c\"), (8, \"late-b\"), (15, \"d\"),\n          (23, \"e\"), (11, \"late-c\"), (27, \"f\"), (31, \"g\")]\nW = 10\n\ndef event_time_counts(allowed_lateness):\n    windows, closed, dropped = {}, set(), []\n    watermark = 0\n    for t, name in events:\n        w = t // W * W\n        if w in closed:\n            dropped.append(name)\n        else:\n            windows[w] = windows.get(w, 0) + 1\n        watermark = max(watermark, t - allowed_lateness)   # no older events expected\n        for ww in list(windows):\n            if ww + W <= watermark:\n                closed.add(ww)\n    return dict(sorted(windows.items())), dropped\n\ntruth = {}\nfor t, _ in events:\n    truth[t // W * W] = truth.get(t // W * W, 0) + 1\nprint(\"truth by event time     :\", dict(sorted(truth.items())))\nfor lateness in (0, 5, 10):\n    res, dropped = event_time_counts(lateness)\n    print(\"watermark lag %2d s     :\" % lateness, res, \"dropped\", dropped)\n\n# processing-time windows: the consumer was down, then replayed a backlog at once\nproc = {}\nfor i, (t, name) in enumerate(events):\n    pt = 100 if i >= 3 else i * 4           # events 3.. processed in one burst\n    proc[pt // W * W] = proc.get(pt // W * W, 0) + 1\nprint(\"processing-time windows :\", dict(sorted(proc.items())), \"(fake spike)\")",
+   "run": "python handson.py",
+   "expect": "With zero lag two late events are dropped and counts are wrong; a lag of 5 s or more matches the truth; processing-time windows show a false spike of 6 in one window.",
+   "try_next": "Add an event with time 2 arriving at the very end and find how large the lag must be to keep it."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "India public platform",
+   "system": "UPI payment callbacks and reconciliation (illustrative)",
+   "concept": "Idempotence and exactly-once effects",
+   "page": 483,
+   "how": "A payment callback can be delivered more than once when networks time out, so receivers key each transaction by a unique reference and ignore repeats (illustrative).",
+   "lesson": "Unique IDs make retries safe; duplicates are normal in delivery."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "Railway seat availability feeds (illustrative)",
+   "concept": "CDC and derived views",
+   "page": 461,
+   "how": "Booking records change in a core database while enquiry screens, charts and SMS alerts read derived copies refreshed from a change stream (illustrative sketch).",
+   "lesson": "Serve reads from derived views fed by an ordered change log."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Kafka-style log brokers in data pipelines",
+   "concept": "Partitioned logs and replay",
+   "page": 455,
+   "how": "Companies use partitioned commit logs as the backbone between services, with retention of days so new consumers or fixed code can reread history; compacted topics store database state.",
+   "lesson": "A durable log decouples producers from many independent consumers."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Stream engines with checkpoints (Flink, Spark Streaming style)",
+   "concept": "Fault tolerance",
+   "page": 482,
+   "how": "Flink snapshots state at barriers and restarts from the last checkpoint, while Spark Streaming treats each second-scale block as a micro batch.",
+   "lesson": "Frameworks give exactly-once inside; outside effects need idempotence."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Learning portal progress dashboard (illustrative)",
+   "concept": "Event time vs processing time",
+   "page": 475,
+   "how": "A few thousand partner progress events per second arrive by webhook; after a pipeline restart the backlog replays. Processing-time counts show a false surge, while event-time windows keep the dashboard honest and late events trigger corrections.",
+   "lesson": "Window by event time, and plan a late-data policy."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Search index and cache for a course catalogue (illustrative)",
+   "concept": "CDC and log compaction",
+   "page": 463,
+   "how": "Instead of the catalogue service writing to its database, search and cache separately, catalogue changes flow through a compacted change log; a new search cluster rebuilds by reading from offset 0.",
+   "lesson": "One source of truth plus compacted change log makes rebuilds routine."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Bank passbook as a ledger",
+   "concept": "Immutable events and derived state",
+   "page": 467,
+   "how": "A passbook lists each credit and debit; the balance is the sum. A wrong entry is fixed by a new reversing entry, never erased.",
+   "lesson": "Append corrections; derive balances from immutable entries."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Search index disagreeing with the database after racing updates",
+   "concept": "Dual writes",
+   "page": 460,
+   "how": "Two simultaneous edits reach the database in order A then B but the search index in order B then A. No error appears, yet the index shows A until someone repairs it (illustrative).",
+   "lesson": "Dual writes fail silently; use a single ordered log."
+  }
+ ],
+ "connections": [
+  "Ch 10 Batch Processing: streams are the unbounded counterpart; immutable inputs and derived outputs, with replay as the batch rerun.",
+  "Ch 5 Replication: replication logs and log sequence numbers are the same idea as offsets and CDC.",
+  "Ch 3 Storage and Retrieval: log-structured storage and compaction reappear as log compaction in brokers.",
+  "Ch 8 The Trouble with Distributed Systems: unreliable clocks explain the event-time problems here.",
+  "Ch 9 Consistency and Consensus: total order broadcast, atomic commit and fencing back exactly-once processing."
+ ],
+ "interview": [
+  {
+   "q": "Design a pipeline that keeps a search index and a cache consistent with a primary database.",
+   "points": [
+    "Reject dual writes: races and partial failures",
+    "CDC from the database log into a partitioned log keyed by entity",
+    "Consumers per derived store with own offsets",
+    "Compacted topic or snapshot plus offset for rebuilds",
+    "Idempotent upserts and acceptance of replication lag"
+   ]
+  },
+  {
+   "q": "How do you get exactly-once processing in a stream pipeline?",
+   "points": [
+    "Inside framework: microbatch or checkpoints",
+    "Outside effects: atomic commit of output and offset",
+    "Or idempotent writes keyed by event ID or offset",
+    "Requires deterministic, ordered replay and fencing",
+    "Duplicates are normal; design sinks to tolerate them"
+   ]
+  },
+  {
+   "q": "Kafka vs a traditional queue: when would you pick each?",
+   "points": [
+    "Log: ordered per partition, replay, fan-out, durable",
+    "Queue: per-message balancing, no head-of-line blocking",
+    "Consumer count limited by partitions",
+    "Offsets vs per-message acknowledgements",
+    "Ordering vs work-parallelism trade"
+   ]
+  },
+  {
+   "q": "Design real-time counts of events per minute when events can arrive late.",
+   "points": [
+    "Use event time, not processing time",
+    "Tumbling or hopping windows with watermark",
+    "Policy for stragglers: drop and count or correct",
+    "Handle untrusted device clocks",
+    "Make results reproducible by replay"
+   ]
+  }
+ ]
+}

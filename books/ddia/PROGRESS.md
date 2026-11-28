@@ -13,4 +13,4 @@ ch07 | Chapter 7. Transactions | pp. 235-286 | 18195 words | status: done 2026-1
 ch08 | Chapter 8. The Trouble with Distributed Systems | pp. 287-332 | 16774 words | status: done 2026-11-28 (11 steps, 39 cards, 3 hands-on)
 ch09 | Chapter 9. Consistency and Consensus | pp. 333-396 | 23248 words | status: done 2026-11-28 (14 steps, 45 cards, 3 hands-on)
 ch10 | Chapter 10. Batch Processing | pp. 399-446 | 18764 words | status: done 2026-11-28 (13 steps, 42 cards, 3 hands-on)
-ch11 | Chapter 11. Stream Processing | pp. 447-491 | 16934 words | status: todo
+ch11 | Chapter 11. Stream Processing | pp. 447-491 | 16934 words | status: done 2026-11-28 (14 steps, 45 cards, 3 hands-on)
