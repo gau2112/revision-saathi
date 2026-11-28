@@ -150,6 +150,8 @@ def main():
         total_err += len(e)
         status = 'FAIL' if e else ('OK (warnings)' if w else 'OK')
         print(f'{f.stem}: {status}  errors {len(e)}  warnings {len(w)}')
+        for x in e: print(f'  ERROR {x}')
+        for x in w: print(f'  warn  {x}')
         if a.run_code and not e:
             run_code(f)
         rep += [f'## {f.stem}: {status}'] + [f'- ERROR {x}' for x in e] + [f'- warn {x}' for x in w] + ['']

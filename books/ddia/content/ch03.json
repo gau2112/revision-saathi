@@ -1,0 +1,1045 @@
+{
+ "id": "ch03",
+ "title": "Storage and Retrieval",
+ "pages": [
+  89,
+  128
+ ],
+ "minutes": 45,
+ "big_idea": "Databases choose storage layouts to match access patterns: logs, LSM-trees and B-trees for many small key-based transactions, and column stores with compression for scanning huge tables in analytics. Indexes always trade faster reads for slower writes, so choose them deliberately.",
+ "why_it_matters": "Choosing between B-tree and LSM engines, designing indexes and separating analytics from transactions are daily decisions in real systems. In design interviews you are expected to justify a storage engine and a reporting path from the workload.",
+ "eli5": "Imagine a shop owner who writes every sale on the next line of a notebook. Writing is quick, but finding one customer means reading the whole notebook, so she adds an index card box pointing to the right line. A tidier owner keeps notebooks sorted and merges small ones into big sorted ones, while a library keeps fixed-size shelves it can rearrange. For the accountant who wants only the total of one column, the shop keeps a separate sheet per column, so she reads just that sheet.",
+ "walkthrough": [
+  {
+   "concept": "Log plus index: the simplest database",
+   "section": "Data Structures that Power Your Database",
+   "page": 90,
+   "explain": "A database has two jobs: store what you give it and hand it back later. The simplest possible store appends every key-value pair to the end of a file and, to read, scans for the last occurrence of the key. Writes are about as cheap as writes can be, because appending is sequential. Reads are painful: a lookup costs O(n), so doubling the data doubles the time. The cure is an index, an extra structure derived from the main data that works like a signpost. An index never changes what the data says, only how fast you can find it. The catch is that every index must be updated on each write, so each one slows writes down. That is why databases make you choose indexes by hand, based on the queries you actually run.",
+   "example": "For example, a log of citizen profile updates is trivial to write, but finding one citizen by scanning millions of lines is hopeless without an index.",
+   "diagram": "write: append -> [k1 v][k2 v][k1 v'] ...\nread : scan whole file, keep LAST k1  -> O(n)\nindex: key -> where it lives  -> ~O(1)",
+   "pitfall": "Thinking indexes are free: every extra index makes every write slower and takes space.",
+   "remember": "Indexes speed reads and slow writes; pick them from your real query patterns."
+  },
+  {
+   "concept": "Hash index over an append-only log",
+   "section": "Hash indexes",
+   "page": 92,
+   "explain": "The simplest index for key-value data keeps an in-memory hash map from each key to the byte offset of its latest value in the data file. A write appends the record and updates the map; a read looks up the offset, seeks there and reads one record. This is essentially what Bitcask does. It is fast for both reads and writes, with one condition: all the keys must fit in RAM, though the values can be far bigger than memory. It suits workloads with few distinct keys but very many updates per key, such as a counter of plays per video. Because old versions stay in the file, the log keeps growing, which leads to the next step.",
+   "example": "For example, a page-view counter keyed by course ID: a few lakh keys, billions of increments.",
+   "diagram": "RAM hash map            disk log (append only)\n 'mew'  -> 0     --->  0: mew,1078\n 'purr' -> 25    --->  25: purr,2103\n 'mew'  -> 50    --->  50: mew,1079  (latest)",
+   "pitfall": "Assuming it scales to unlimited keys: the whole key set must fit in memory.",
+   "remember": "Hash index: one seek per read, but all keys must fit in RAM."
+  },
+  {
+   "concept": "Segments, compaction and what real logs need",
+   "section": "Hash indexes",
+   "page": 93,
+   "explain": "To stop the log eating the disk, split it into fixed-size segments. Once a segment is closed it is never edited. A background thread compacts segments: it keeps only the latest value per key and can merge several segments into one new file. Readers carry on using the old files until the new one is ready, then switch and delete the old ones. Each segment has its own hash map, and a read checks the newest segment first, then older ones. Real systems add more: a binary format with lengths, tombstone records to mark deletes, snapshots of the hash map for fast restart, checksums to skip half-written records, and a single writer thread. Append-only wins because sequential writes are fast, and crash recovery and concurrency are simpler.",
+   "example": "For example, after compaction a segment with 1,000 updates to 5 keys shrinks to 5 records.",
+   "diagram": "seg1: a=1 b=2 a=3 | seg2: b=4 c=5 a=6\n          \\  compact + merge  /\n merged:  a=6  b=4  c=5   (old files deleted)",
+   "pitfall": "Believing deletes erase data at once: a delete is just a new tombstone record until a merge.",
+   "remember": "Compaction keeps the newest value per key; tombstones carry deletes through merges."
+  },
+  {
+   "concept": "Limits of hash indexes",
+   "section": "Hash indexes",
+   "page": 95,
+   "explain": "Two limits push us to a better structure. First, the hash map must fit in memory. An on-disk hash map exists in principle but performs badly: it needs lots of random I/O, is costly to grow, and collisions need fiddly handling. Second, range queries are inefficient. Because the hash scatters keys, fetching everything from kitty00000 to kitty99999 means looking up every key individually. A good design for production data therefore needs two things at once: cheap sequential writes like a log, and the ability to find ranges of keys without holding every key in RAM. Sorting the data by key delivers both, and that is the idea behind SSTables.",
+   "example": "For example, listing all enrolments between two dates is a range query that a pure hash index cannot answer without probing each key.",
+   "pitfall": "Assuming a hash index handles 'all keys between X and Y' well.",
+   "remember": "Hash indexes: no range queries, and keys must fit in memory."
+  },
+  {
+   "concept": "SSTables",
+   "section": "SSTables and LSM-trees",
+   "page": 96,
+   "explain": "An SSTable (sorted string table) is a segment where key-value pairs are sorted by key and each key appears once. Sorting buys three things. Merging segments works like the merge step of mergesort: read the files side by side, copy the smallest key, and when a key is in several files keep the newest. This works even when files are bigger than memory. Lookup no longer needs every key in memory: a sparse index with one key per few kilobytes tells you where to start, and you scan a short stretch, because sorted order tells you a key lies between two known ones. Finally, records between index entries can be grouped into blocks and compressed, saving disk bandwidth.",
+   "example": "For example, to find handiwork you know it sits between handbag and handsome, so jump to handbag and scan forward.",
+   "diagram": "seg1: a  c  e  g        merge (newest wins)\nseg2: b  c' f        -> a b c' e f g\nsparse index: every ~4KB -> 'hand'@100491, 'hang'@104667",
+   "pitfall": "Thinking a sorted file needs a full index: a sparse index is enough.",
+   "remember": "Sorted segments give mergesort-style merging and a sparse in-memory index."
+  },
+  {
+   "concept": "LSM-trees: memtable, SSTables and a write-ahead log",
+   "section": "SSTables and LSM-trees",
+   "page": 98,
+   "explain": "Writes arrive in random order, so how do we build sorted files? Keep recent writes in an in-memory sorted tree called a memtable. When it passes a size threshold of a few megabytes, write it out as a new SSTable, which is cheap since it is already sorted. Reads check the memtable, then the newest SSTable, then older ones. Background merging keeps the number of files down. A crash would lose the memtable, so every write is also appended to an unsorted log on disk that is only used to rebuild the memtable and is discarded once the memtable is flushed. This is the log-structured merge-tree (LSM-tree), used in LevelDB, RocksDB, Cassandra, HBase, and Lucene's term dictionary. Missing keys are slow to confirm, so Bloom filters are used to say 'definitely not here'.",
+   "example": "For example, a notification service taking tens of thousands of writes per second can flush sorted batches instead of updating scattered pages.",
+   "diagram": "write -> WAL (append) + memtable (RAM, sorted)\n              | full\n              v\n   SSTable L0 (newest) ... older SSTables\nread  -> memtable -> newest -> older (Bloom filter skips)",
+   "pitfall": "Forgetting the write-ahead log: a memtable alone loses recent writes on a crash.",
+   "remember": "LSM-tree: memtable plus WAL, flushed to sorted segments, merged in background."
+  },
+  {
+   "concept": "B-trees",
+   "section": "B-trees",
+   "page": 99,
+   "explain": "B-trees, from 1970, are still the default index of almost all relational databases. They also keep keys sorted, but the design is different: the data is cut into fixed-size pages, traditionally 4 kB, that are read and overwritten one at a time, matching how disks are built. Pages refer to child pages by address, forming a tree. A lookup starts at the root, follows the reference for the right key range, and ends in a leaf page holding the value or a pointer to it. Pages hold hundreds of references, so the tree stays shallow: height is O(log n), and a few page reads find any key. Updating a key rewrites its leaf page. If a page is full, it splits into two and the parent is updated, which keeps the tree balanced.",
+   "example": "For example, finding user 251 goes root, then the 200-300 child, then a leaf, only three or four page reads even for huge tables.",
+   "diagram": "root:  [ <100 | 100-200 | 200-300 | 300+ ]\n                          |\n  child: [200-250 | 250-270 | 270-300]\n                      |\n  leaf : ... 251:value ...",
+   "pitfall": "Treating a B-tree like a log: it overwrites pages in place rather than appending.",
+   "remember": "B-tree: fixed-size pages, update in place, split when full, always balanced."
+  },
+  {
+   "concept": "Making B-trees crash-safe, and B-tree vs LSM-tree",
+   "section": "B-trees",
+   "page": 102,
+   "explain": "Overwriting pages is risky: a page split touches three pages, and a crash midway can leave an orphan page and a corrupt index. So B-trees keep a write-ahead log (redo log), an append-only file where every change is written first, then replayed after a crash. Thus data is written at least twice, and LSM-trees also rewrite data during merges: this extra disk writing per logical write is write amplification, which matters on SSDs that wear out. Concurrent access to in-place pages needs latches, while LSM merging happens in the background. As a rule of thumb, LSM-trees give higher write throughput and compact better, while B-trees are thought to read faster, have each key in exactly one place (handy for range locks in transactions), and have more predictable high-percentile latency, since compaction can stall requests. Benchmark with your own workload.",
+   "example": "For example, a ledger needing strict transaction locks leans B-tree; a telemetry sink with heavy writes leans LSM.",
+   "pitfall": "Declaring one engine always faster: results depend on workload and tuning.",
+   "remember": "LSM favours write throughput; B-trees favour predictability and one copy per key."
+  },
+  {
+   "concept": "Secondary, clustered, covering, multi-column and fuzzy indexes",
+   "section": "Other indexing structures",
+   "page": 104,
+   "explain": "A primary key index finds one record by its unique ID. Secondary indexes, created with CREATE INDEX, let you search other columns and are vital for joins. Keys are not unique there, so the index stores a list of row IDs per key or appends the row ID to make keys unique. The index value can be the row itself (a clustered index) or a pointer into a heap file, where rows sit in no special order and several indexes share one copy. A covering index keeps a few extra columns inside the index so some queries never touch the table. A concatenated index joins columns into one key, like a phone book sorted by last name then first name: it helps for the leading column but not for the second alone. Geospatial data needs multi-dimensional indexes such as R-trees, and typo-tolerant search needs fuzzy structures such as Lucene's edit-distance automata.",
+   "example": "For example, an index on (state, enrolment_date) answers 'state X, last month' quickly but not 'all enrolments on one date'.",
+   "pitfall": "Expecting a (a, b) index to help queries that filter only on b.",
+   "remember": "Clustered and covering indexes speed reads but duplicate data and cost on writes."
+  },
+  {
+   "concept": "In-memory databases",
+   "section": "Keeping everything in memory",
+   "page": 107,
+   "explain": "Disk structures exist because disks are awkward, yet cheap and durable. As RAM gets cheaper, many datasets fit in memory, so in-memory databases keep everything there. Some, like Memcached, accept losing data on restart. Others stay durable by writing an append-only log, taking periodic snapshots, or replicating to other machines. They still count as in-memory because reads are served from RAM. Surprisingly, their speed does not come mainly from avoiding disk reads, since the operating system caches blocks anyway. It comes from skipping the work of encoding data structures into a disk-friendly format. They also make rich structures such as priority queues and sets easy to offer. Anti-caching can spill cold records to disk, though indexes must still fit in RAM.",
+   "example": "For example, a leaderboard held as a sorted set in memory with a log on disk for recovery.",
+   "pitfall": "Believing in-memory means no durability: many write logs or replicate.",
+   "remember": "In-memory speed comes from skipping disk encoding overhead, not from avoiding disk reads."
+  },
+  {
+   "concept": "OLTP vs OLAP and the data warehouse",
+   "section": "Transaction Processing or Analytics?",
+   "page": 109,
+   "explain": "Two very different access patterns exist. Online transaction processing (OLTP) serves users: each query fetches or updates a few records by key, with low latency, on the latest state of the data. Online analytic processing (OLAP) serves analysts: a query scans a huge number of records and computes sums, counts or averages over history. Running heavy analytics on the production database can slow down the transactions that the business depends on, so companies built a separate data warehouse: a read-only copy of data from many OLTP systems, filled through extract-transform-load (ETL) from dumps or change streams and reshaped for analysis. The warehouse can then use storage tuned for scans instead of the index structures of the first half of the chapter.",
+   "example": "For example, a state-wise enrolment dashboard should read from a reporting copy, not from the database that learners are signing in to.",
+   "diagram": "OLTP dbs --extract--> transform --load--> warehouse\n (users, key lookups)          (analysts, big scans)",
+   "pitfall": "Assuming SQL on both sides means the engines inside are alike.",
+   "remember": "OLTP touches few rows by key; OLAP scans many rows, so keep them apart."
+  },
+  {
+   "concept": "Star and snowflake schemas",
+   "section": "Stars and snowflakes: schemas for analytics",
+   "page": 112,
+   "explain": "Most warehouses follow a formulaic layout called a star schema. In the middle is a fact table where each row is one event, such as a single product purchased, a click, or a page view. Facts are kept as individual events for maximum flexibility, so this table becomes enormous, often hundreds of columns wide and petabytes in size. Some columns are plain attributes such as price; others are foreign keys into dimension tables, which describe the who, what, where, when, how and why: product, store, customer, promotion and even date, so that holidays can be encoded. A snowflake schema further splits dimensions into sub-dimensions, for example brand and category tables. It is more normalised, but analysts usually prefer the simpler star.",
+   "example": "For example, a fact_enrolment table with learner, course, partner, state and date dimensions.",
+   "diagram": "          dim_date\n              |\ndim_course - fact_enrolment - dim_state\n              |\n          dim_learner",
+   "pitfall": "Normalising dimensions too far: snowflakes are neater but harder for analysts.",
+   "remember": "Fact table = events; dimension tables = who, what, where, when."
+  },
+  {
+   "concept": "Column-oriented storage and compression",
+   "section": "Column-oriented storage",
+   "page": 115,
+   "explain": "Analytic queries touch only four or five columns of a table that may have hundreds, yet a row store must load whole rows. Column storage keeps all values of one column together, perhaps in its own file, so a query reads only the columns it needs. Row i is rebuilt by taking the i-th value from every column file, so all columns must keep the same row order. Columns also compress very well because values repeat. Bitmap encoding turns a column with few distinct values into one bit-array per value, and sparse bitmaps shrink further with run-length encoding. A query like product IN (30, 68, 69) becomes a bitwise OR of three bitmaps, and AND combines conditions across columns. Compressed chunks fit in the CPU cache, enabling vectorised processing, tight loops using SIMD instructions.",
+   "example": "For example, a sum of one column in a 100-column table reads about 1 percent of the bytes a row store would.",
+   "diagram": "row store : [id,state,hrs][id,state,hrs] ...\ncol store : ids:[..]  states:[..]  hrs:[..]\nSUM(hrs)  : row store reads all; col store reads hrs only",
+   "pitfall": "Sorting each column separately: that destroys the row alignment.",
+   "remember": "Read only the columns you need; compress them; keep row order identical across columns."
+  },
+  {
+   "concept": "Sort order, writes and aggregates in column stores",
+   "section": "Sort order in column storage",
+   "page": 118,
+   "explain": "Rows can be sorted as whole rows, chosen by the administrator based on common queries, for example by date first and product second. The first sort key gives fast range scans and the longest runs of equal values, so run-length encoding can squeeze it to kilobytes; later keys compress less. Some systems store several copies sorted differently, using the replicas anyway kept for safety. Writes are harder: you cannot insert into the middle of compressed, sorted columns without rewriting them. The fix is the LSM approach: writes go to a sorted in-memory store and are merged into column files in bulk, and queries combine both. Finally, materialized views store the results of an aggregate query on disk, and a data cube is a grid of pre-computed aggregates by dimensions. They make some queries instant but lose flexibility and make writes costlier.",
+   "example": "For example, a cube of enrolments by (date, state) answers state totals at once but not hours-per-learner questions.",
+   "pitfall": "Keeping only cubes: queries on non-dimension fields become impossible, so keep raw data.",
+   "remember": "Sort whole rows; write via LSM; use cubes only as a speed-up over raw data."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "B-tree vs LSM-tree",
+   "page": 103,
+   "options": [
+    {
+     "name": "B-tree",
+     "good": "Predictable latency, one copy of each key, easy range locks for transactions, mature.",
+     "bad": "Overwrites pages in place; needs a WAL and latches; random writes.",
+     "use_when": "Transactional relational workloads, read-heavy or mixed traffic."
+    },
+    {
+     "name": "LSM-tree",
+     "good": "High write throughput via sequential writes, better compression, simple background merging.",
+     "bad": "Compaction can stall requests and spike high percentiles; slow misses without Bloom filters; several copies of a key.",
+     "use_when": "Write-heavy ingestion such as events, logs and counters."
+    }
+   ]
+  },
+  {
+   "topic": "Hash index vs SSTable segment",
+   "page": 95,
+   "options": [
+    {
+     "name": "Hash index on log",
+     "good": "Very fast point reads and writes; simplest design.",
+     "bad": "All keys must fit in RAM; no range queries.",
+     "use_when": "Few keys, very many updates per key."
+    },
+    {
+     "name": "SSTable with sparse index",
+     "good": "Range queries; small in-memory index; merging works on files larger than memory.",
+     "bad": "Needs a memtable and WAL to get sorted order.",
+     "use_when": "Large key sets and range scans."
+    }
+   ]
+  },
+  {
+   "topic": "OLTP row store vs OLAP column store",
+   "page": 110,
+   "options": [
+    {
+     "name": "OLTP row-oriented",
+     "good": "Fast key lookups and small updates; latest state.",
+     "bad": "Scans read whole rows, wasting I/O for analytics.",
+     "use_when": "User-facing apps serving many small requests."
+    },
+    {
+     "name": "OLAP column-oriented",
+     "good": "Reads only needed columns; strong compression; fast scans and aggregates.",
+     "bad": "Single-row writes are awkward and need batching.",
+     "use_when": "Analysts scanning millions of rows for aggregates."
+    }
+   ]
+  },
+  {
+   "topic": "Materialized view or cube vs raw data",
+   "page": 120,
+   "options": [
+    {
+     "name": "Pre-aggregated cube",
+     "good": "Common totals answered instantly.",
+     "bad": "Rigid, only the chosen dimensions; extra cost on every write.",
+     "use_when": "A few known, repeated aggregate queries."
+    },
+    {
+     "name": "Raw fact table",
+     "good": "Any question can be asked.",
+     "bad": "Each query scans a lot of data.",
+     "use_when": "Exploratory analysis; keep it alongside any cube."
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Index",
+   "meaning": "Extra structure derived from the data that speeds reads at the cost of slower writes.",
+   "page": 91
+  },
+  {
+   "term": "Log",
+   "meaning": "Append-only sequence of records; not necessarily human-readable text.",
+   "page": 91
+  },
+  {
+   "term": "Hash index",
+   "meaning": "In-memory map from each key to the byte offset of its latest value.",
+   "page": 92
+  },
+  {
+   "term": "Compaction",
+   "meaning": "Discarding overwritten or deleted entries, keeping the newest value per key.",
+   "page": 93
+  },
+  {
+   "term": "Tombstone",
+   "meaning": "Special record appended to mark a key as deleted until merges drop it.",
+   "page": 94
+  },
+  {
+   "term": "SSTable",
+   "meaning": "Segment file with key-value pairs sorted by key, each key appearing once.",
+   "page": 96
+  },
+  {
+   "term": "Memtable",
+   "meaning": "In-memory sorted tree that buffers recent writes before flushing to an SSTable.",
+   "page": 98
+  },
+  {
+   "term": "LSM-tree",
+   "meaning": "Storage engine of memtable plus merged SSTables, turning random writes into sequential ones.",
+   "page": 99
+  },
+  {
+   "term": "Bloom filter",
+   "meaning": "Compact structure that can say a key is definitely absent, saving disk reads.",
+   "page": 99
+  },
+  {
+   "term": "B-tree",
+   "meaning": "Tree of fixed-size pages, updated in place, with logarithmic height.",
+   "page": 100
+  },
+  {
+   "term": "Write-ahead log",
+   "meaning": "Append-only file where changes are recorded before pages are modified, for crash recovery.",
+   "page": 102
+  },
+  {
+   "term": "Write amplification",
+   "meaning": "One logical write causing several physical disk writes.",
+   "page": 102
+  },
+  {
+   "term": "Secondary index",
+   "meaning": "Index on a non-primary column; keys may repeat.",
+   "page": 104
+  },
+  {
+   "term": "Clustered index",
+   "meaning": "Index storing the whole row inside the index itself.",
+   "page": 105
+  },
+  {
+   "term": "Covering index",
+   "meaning": "Index including extra columns so some queries are answered from the index alone.",
+   "page": 105
+  },
+  {
+   "term": "Concatenated index",
+   "meaning": "Index combining several columns in order into one key.",
+   "page": 106
+  },
+  {
+   "term": "OLTP",
+   "meaning": "Online transaction processing: many small key-based reads and writes by users.",
+   "page": 109
+  },
+  {
+   "term": "OLAP",
+   "meaning": "Online analytic processing: large scans and aggregates by analysts.",
+   "page": 109
+  },
+  {
+   "term": "Data warehouse",
+   "meaning": "Separate read-only database of data from many OLTP systems, for analytics.",
+   "page": 110
+  },
+  {
+   "term": "ETL",
+   "meaning": "Extract-transform-load: copying, reshaping and cleaning data into a warehouse.",
+   "page": 111
+  },
+  {
+   "term": "Fact table",
+   "meaning": "Warehouse table with one row per event, holding attributes and dimension keys.",
+   "page": 112
+  },
+  {
+   "term": "Dimension table",
+   "meaning": "Table describing who, what, where or when of facts.",
+   "page": 113
+  },
+  {
+   "term": "Column store",
+   "meaning": "Storage that keeps each column's values together instead of whole rows.",
+   "page": 115
+  },
+  {
+   "term": "Materialized view",
+   "meaning": "Query result stored on disk as a copy, which must be refreshed when data changes.",
+   "page": 120
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "Why is a plain append-only log fast to write but slow to read?",
+   "back": "Appending is the simplest sequential write, but a read must scan the whole file for the latest occurrence of the key, which is O(n).",
+   "page": 91,
+   "tag": "basics"
+  },
+  {
+   "type": "basic",
+   "front": "What is an index, and what trade-off does it bring?",
+   "back": "An extra structure derived from the data that locates records quickly. It speeds up reads but must be updated on every write, slowing writes.",
+   "page": 91,
+   "tag": "basics"
+  },
+  {
+   "type": "basic",
+   "front": "How does a Bitcask-style hash index find a value?",
+   "back": "An in-memory hash map gives the byte offset of the key's latest record; the engine seeks there and reads one record.",
+   "page": 92,
+   "tag": "hash"
+  },
+  {
+   "type": "basic",
+   "front": "What constraint does a hash-indexed log place on the data?",
+   "back": "All keys must fit in RAM. Values may be larger than memory because they are read from disk on demand.",
+   "page": 92,
+   "tag": "hash"
+  },
+  {
+   "type": "basic",
+   "front": "Which workload suits a hash-indexed log well?",
+   "back": "Few distinct keys but very many updates per key, such as a play counter per video.",
+   "page": 93,
+   "tag": "hash"
+  },
+  {
+   "type": "cloze",
+   "text": "Compaction keeps only the {{c1::most recent}} value for each key in a segment.",
+   "page": 93,
+   "tag": "hash"
+  },
+  {
+   "type": "basic",
+   "front": "How can compaction run without blocking reads and writes?",
+   "back": "Segments are immutable, so a background thread writes a merged new file while old ones serve traffic; then reads switch over and old files are deleted.",
+   "page": 93,
+   "tag": "hash"
+  },
+  {
+   "type": "basic",
+   "front": "How does a log-structured store delete a key?",
+   "back": "It appends a tombstone record. Merging sees the tombstone and discards earlier values of that key.",
+   "page": 94,
+   "tag": "hash"
+  },
+  {
+   "type": "basic",
+   "front": "Why does Bitcask store checksums and hash-map snapshots?",
+   "back": "Checksums detect and skip half-written records after a crash; snapshots avoid re-reading whole segments to rebuild the hash map on restart.",
+   "page": 94,
+   "tag": "hash"
+  },
+  {
+   "type": "basic",
+   "front": "Give two reasons append-only logs beat in-place updates.",
+   "back": "Sequential writes are much faster than random ones, and crash recovery and concurrency are simpler because files are never half-overwritten.",
+   "page": 95,
+   "tag": "hash"
+  },
+  {
+   "type": "basic",
+   "front": "Name two limits of hash indexes.",
+   "back": "Keys must fit in memory, and range queries are inefficient since each key must be looked up individually.",
+   "page": 95,
+   "tag": "hash"
+  },
+  {
+   "type": "cloze",
+   "text": "An SSTable is a segment whose key-value pairs are {{c1::sorted by key}}, with each key appearing once.",
+   "page": 96,
+   "tag": "sstable"
+  },
+  {
+   "type": "basic",
+   "front": "How are SSTable segments merged?",
+   "back": "Like mergesort: read files side by side, copy the smallest key, and when keys repeat keep the value from the newest segment. It works for files larger than memory.",
+   "page": 96,
+   "tag": "sstable"
+  },
+  {
+   "type": "basic",
+   "front": "Why can an SSTable use a sparse in-memory index?",
+   "back": "Sorted order means a key lies between two indexed keys, so you jump to the nearer one and scan a few kilobytes.",
+   "page": 96,
+   "tag": "sstable"
+  },
+  {
+   "type": "basic",
+   "front": "Why compress blocks in an SSTable?",
+   "back": "Reads scan a range anyway, and disk bandwidth is usually scarcer than CPU, so spending CPU to shrink data pays off.",
+   "page": 97,
+   "tag": "sstable"
+  },
+  {
+   "type": "basic",
+   "front": "What is a memtable and when is it flushed?",
+   "back": "An in-memory sorted tree (e.g. red-black) buffering recent writes; written out as an SSTable when it exceeds a threshold of a few megabytes.",
+   "page": 98,
+   "tag": "lsm"
+  },
+  {
+   "type": "basic",
+   "front": "How does an LSM-tree avoid losing the memtable in a crash?",
+   "back": "Every write is also appended to an unsorted log on disk. It is replayed to rebuild the memtable and discarded after each flush.",
+   "page": 98,
+   "tag": "lsm"
+  },
+  {
+   "type": "basic",
+   "front": "Why are lookups of non-existent keys slow in an LSM-tree, and what fixes it?",
+   "back": "The engine must check the memtable and every segment back to the oldest. Bloom filters say a key is definitely absent and skip those reads.",
+   "page": 99,
+   "tag": "lsm"
+  },
+  {
+   "type": "cloze",
+   "text": "A Bloom filter can say a key is {{c1::definitely absent}}, but cannot prove it is present.",
+   "page": 99,
+   "tag": "lsm"
+  },
+  {
+   "type": "basic",
+   "front": "Why does Lucene resemble an LSM-tree?",
+   "back": "Its term dictionary maps each term to a postings list of document IDs, kept in SSTable-like sorted files merged in the background.",
+   "page": 99,
+   "tag": "lsm"
+  },
+  {
+   "type": "basic",
+   "front": "What are B-tree pages and how big are they traditionally?",
+   "back": "Fixed-size blocks, traditionally 4 kB, read and written one at a time and referencing child pages by address.",
+   "page": 100,
+   "tag": "btree"
+  },
+  {
+   "type": "cloze",
+   "text": "A B-tree with n keys has height {{c1::O(log n)}} because pages split to stay balanced.",
+   "page": 101,
+   "tag": "btree"
+  },
+  {
+   "type": "basic",
+   "front": "What happens when a B-tree page is full on insert?",
+   "back": "It splits into two half-full pages and the parent is updated with new key-range boundaries.",
+   "page": 101,
+   "tag": "btree"
+  },
+  {
+   "type": "basic",
+   "front": "Why does a B-tree need a write-ahead log?",
+   "back": "A split overwrites several pages; a crash midway could leave an orphan page. The WAL records changes first so recovery restores consistency.",
+   "page": 102,
+   "tag": "btree"
+  },
+  {
+   "type": "cloze",
+   "text": "One logical write causing several disk writes is called {{c1::write amplification}}.",
+   "page": 102,
+   "tag": "btree",
+   "extra": "Concern on SSDs, which wear out."
+  },
+  {
+   "type": "basic",
+   "front": "B-tree vs LSM-tree: which is typically better at what?",
+   "back": "LSM-trees usually sustain higher write throughput; B-trees are thought to read faster and give steadier high-percentile latency. Benchmark your workload.",
+   "page": 104,
+   "tag": "btree"
+  },
+  {
+   "type": "basic",
+   "front": "Why do B-trees suit transactional locking?",
+   "back": "Each key exists in exactly one place, so range locks can be attached directly to the tree.",
+   "page": 104,
+   "tag": "btree"
+  },
+  {
+   "type": "basic",
+   "front": "Heap file index vs clustered index?",
+   "back": "Heap file: index points to rows stored unordered elsewhere, sharing one copy. Clustered: the row is stored inside the index, saving a hop.",
+   "page": 105,
+   "tag": "index"
+  },
+  {
+   "type": "basic",
+   "front": "What does a covering index do?",
+   "back": "It includes some extra columns in the index so certain queries are answered from the index alone, trading storage and write cost for read speed.",
+   "page": 105,
+   "tag": "index"
+  },
+  {
+   "type": "basic",
+   "front": "Why is a (lastname, firstname) index useless for finding a first name?",
+   "back": "The index is sorted by last name first, so matching first names are scattered throughout it.",
+   "page": 106,
+   "tag": "index"
+  },
+  {
+   "type": "basic",
+   "front": "Why can a normal B-tree not answer a latitude/longitude rectangle query well?",
+   "back": "It can narrow one dimension only. Spatial indexes such as R-trees, or space-filling curves, handle both dimensions together.",
+   "page": 106,
+   "tag": "index"
+  },
+  {
+   "type": "basic",
+   "front": "Why are in-memory databases fast, if not because they skip disk reads?",
+   "back": "The OS often caches disk blocks anyway; the gain is avoiding the overhead of encoding data structures into a disk-friendly format.",
+   "page": 108,
+   "tag": "memory"
+  },
+  {
+   "type": "basic",
+   "front": "OLTP vs OLAP read pattern?",
+   "back": "OLTP fetches a few records by key; OLAP aggregates over a very large number of records.",
+   "page": 110,
+   "tag": "olap"
+  },
+  {
+   "type": "basic",
+   "front": "Why build a data warehouse instead of running analytics on the OLTP database?",
+   "back": "Heavy scans can slow business-critical transactions; a separate read-only copy can also use storage and schema tuned for analysis.",
+   "page": 110,
+   "tag": "olap"
+  },
+  {
+   "type": "cloze",
+   "text": "Data reaches a warehouse through {{c1::ETL}}: extract, transform, load.",
+   "page": 111,
+   "tag": "olap"
+  },
+  {
+   "type": "basic",
+   "front": "What do fact and dimension tables hold?",
+   "back": "Facts: one row per event, with attributes and foreign keys. Dimensions: descriptive who, what, where, when information about those events.",
+   "page": 112,
+   "tag": "olap"
+  },
+  {
+   "type": "basic",
+   "front": "Star vs snowflake schema?",
+   "back": "Snowflake breaks dimensions into sub-dimensions and is more normalised; star keeps dimensions flat and is usually preferred for simplicity.",
+   "page": 113,
+   "tag": "olap"
+  },
+  {
+   "type": "basic",
+   "front": "Why do column stores speed up analytic queries?",
+   "back": "A query touches only a few of many columns, so only those column files are read, and repetitive column data compresses well.",
+   "page": 115,
+   "tag": "column"
+  },
+  {
+   "type": "basic",
+   "front": "How does a column store rebuild row 23?",
+   "back": "Take the 23rd value from each column file; this requires every column to hold rows in the same order.",
+   "page": 116,
+   "tag": "column"
+  },
+  {
+   "type": "cloze",
+   "text": "In bitmap encoding, a column with n distinct values becomes {{c1::n bitmaps}}, one per value.",
+   "page": 117,
+   "tag": "column"
+  },
+  {
+   "type": "basic",
+   "front": "How does a bitmap index answer WHERE product IN (30, 68)?",
+   "back": "Load the two value bitmaps and bitwise OR them; AND does the same for conditions across columns.",
+   "page": 118,
+   "tag": "column"
+  },
+  {
+   "type": "basic",
+   "front": "Why sort whole rows rather than each column independently in a column store?",
+   "back": "Independent sorting would break the position link between columns, so rows could no longer be reconstructed.",
+   "page": 118,
+   "tag": "column"
+  },
+  {
+   "type": "cloze",
+   "text": "The {{c1::first}} sort key of a column store compresses best, because it forms long runs of repeated values.",
+   "page": 119,
+   "tag": "column"
+  },
+  {
+   "type": "basic",
+   "front": "How do column stores handle writes if columns are compressed and sorted?",
+   "back": "Writes go to a sorted in-memory store, then merge into column files in bulk, as in an LSM-tree; queries combine both.",
+   "page": 120,
+   "tag": "column"
+  },
+  {
+   "type": "basic",
+   "front": "Materialized view vs virtual view?",
+   "back": "A virtual view is a query shortcut expanded at read time; a materialized view stores the result on disk and must be refreshed when data changes.",
+   "page": 120,
+   "tag": "olap"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "Explain how a memtable, a write-ahead log and SSTables work together to serve writes and reads in an LSM-tree.",
+   "hint": "Follow one write from arrival to disk, then one read.",
+   "answer": "A write is appended to an on-disk log for safety and inserted into a sorted in-memory memtable. When the memtable passes a size threshold, it is written as a new immutable SSTable and the log is discarded. A read checks the memtable first, then the newest SSTable, then older ones. In the background, segments are merged and compacted, dropping overwritten or deleted values. If the server crashes, the log is replayed to rebuild the memtable.",
+   "page": 98
+  },
+  {
+   "level": "recall",
+   "q": "List what a production-quality log-structured engine needs beyond the basic append and hash index.",
+   "hint": "Think of format, deletes, restart, crashes, threads.",
+   "answer": "A compact binary format with lengths instead of CSV; tombstones for deletes; snapshots of the in-memory index so restarts are quick; checksums to detect partially written records after a crash; and a single writer thread, since segments are append-only and immutable and so can be read concurrently. Background compaction keeps disk use and the number of segments to check under control.",
+   "page": 94
+  },
+  {
+   "level": "apply",
+   "q": "A (state, district, enrol_date) concatenated index exists. Which of these filters can use it efficiently: state only; state and district; district only; enrol_date only? Explain.",
+   "hint": "Picture the phone-book ordering.",
+   "answer": "State only works, and state plus district works, since the index is sorted by state, then district, then date, so matching entries are adjacent. District only and date only cannot use the index well, because matching entries are scattered across every state. You would need a separate index starting with those columns, accepting the extra write cost for each index.",
+   "page": 106
+  },
+  {
+   "level": "apply",
+   "q": "Page views per course are counted by a counter updated on every view: 200 crore updates a month over 50,000 course IDs. Would you choose a hash-indexed log or a B-tree, and why?",
+   "hint": "Count keys, count writes per key.",
+   "answer": "A hash-indexed log suits this: the key set is small, so all keys fit in memory, and each key is updated very often, so appending is cheap and compaction shrinks the log dramatically. An LSM-tree would also work. A B-tree would rewrite pages in place for each update, adding random writes and WAL traffic. Verify with a benchmark, since the answer depends on tuning and workload.",
+   "page": 93
+  },
+  {
+   "level": "apply",
+   "q": "Your dashboard query 'sum of hours learned per state this month' runs slowly on a row store with 300 columns and 2 billion rows. Explain why, and name three changes inside the storage layer that would help.",
+   "hint": "Which columns are really read?",
+   "answer": "The query needs about three columns, but a row store reads whole 300-column rows. Switching to column storage reads only needed columns. Compression, for example run-length or bitmap encoding of the repetitive state column, cuts bytes read. Sorting rows by date first lets the engine scan only this month's range. A materialized aggregate by state and month could pre-compute totals as a further speed-up.",
+   "page": 115
+  },
+  {
+   "level": "apply",
+   "q": "A cache-only in-memory store loses all data on restart, while another in-memory store with an append log does not. How do these differ in guarantees, and when would each be acceptable?",
+   "hint": "Durability options in the chapter.",
+   "answer": "The cache-only store accepts data loss on restart, acceptable when the data can be rebuilt from a source of truth, like cached catalogue pages. The logged store writes changes to disk, or snapshots or replicas, and reloads after restart, while serving reads from memory. Asynchronous disk writing still risks losing the latest few writes. Choose durable variants for sessions or counters you cannot rebuild.",
+   "page": 107
+  },
+  {
+   "level": "design",
+   "q": "Design the storage for a certificate-issuing service where each certificate must be issued once and later fetched by ID, with 50,000 new certificates an hour and occasional range reports by date. Which engines and indexes would you use, and what would you benchmark?",
+   "hint": "Primary key lookups, uniqueness, range scans, write rate.",
+   "answer": "A relational B-tree store is a sound default: the primary key gives one place per key, so a unique constraint enforces issue-once, and range scans by date use a secondary index on issue date. 50,000 an hour is modest write load. Add a covering index if a report reads only a few columns. Benchmark insert rate with indexes, latency percentiles for fetch by ID, and the size of the index relative to memory. Move reports to a warehouse copy if they become heavy.",
+   "page": 104
+  },
+  {
+   "level": "design",
+   "q": "Design the reporting path for a national learning portal that needs state-wise and gender-wise enrolment dashboards without slowing sign-in and course browsing. Outline the pipeline, schema and storage choices.",
+   "hint": "Separate OLTP and OLAP; star schema; column store; ETL.",
+   "answer": "Keep service databases as OLTP. Stream or periodically dump changes through ETL into a warehouse. Model a fact_enrolment table (one row per event) with dimensions for learner, course, partner, state and date. Use a column store sorted by date first, so month queries scan a narrow range and compress well. Add materialized aggregates for the dashboard's common state and gender totals, but keep raw facts for new questions. Reconcile counts against sources, and bulk-load rather than inserting row by row.",
+   "page": 110
+  },
+  {
+   "level": "design",
+   "q": "Design an index strategy for a catalogue of 50 lakh courses searched by title keywords, category, partner and a map-based 'near me' filter. Which index types fit each need, and what costs do you accept?",
+   "hint": "Full-text, secondary, multi-dimensional.",
+   "answer": "Use an inverted full-text index (Lucene-style, sorted term dictionary plus postings lists) for keywords, with fuzzy matching for typos. Secondary B-tree indexes handle category and partner, possibly a concatenated (category, partner) index. A spatial index such as an R-tree supports the rectangle query on location. Each index speeds reads but slows every catalogue write and uses storage, so index only the filters users really use, and keep search index updates asynchronous if the catalogue changes in bulk.",
+   "page": 106
+  },
+  {
+   "level": "design",
+   "q": "A write-heavy event ingestion service shows good average latency but bad p99 during peak. You run an LSM-tree. What might be happening, and how would you investigate and mitigate it?",
+   "hint": "Compaction and disk bandwidth.",
+   "answer": "Background compaction competes with foreground reads and writes for disk bandwidth, so some requests queue behind it, hurting high percentiles even though averages look fine. Investigate by correlating latency spikes with compaction activity and disk utilisation. Mitigate by tuning compaction speed and limits, giving the disk more headroom, spreading load over more nodes, or testing a B-tree engine. Also check if reads for missing keys are slow, where Bloom filters would help.",
+   "page": 104
+  }
+ ],
+ "quiz": [
+  {
+   "q": "In a Bitcask-style store, what does the in-memory hash map contain?",
+   "options": [
+    "Every value, for fast reads",
+    "Each key mapped to the byte offset of its latest record on disk",
+    "A sorted copy of all keys",
+    "Checksums of each segment"
+   ],
+   "answer": 1,
+   "why": "Only keys and offsets live in memory, so keys must fit in RAM but values need not.",
+   "page": 92
+  },
+  {
+   "q": "Why can compaction run while the database keeps serving traffic?",
+   "options": [
+    "Writes are paused during compaction",
+    "Compaction edits files in place with locks",
+    "Readers use only the memtable meanwhile",
+    "Segments are immutable, so a merged file is written fresh and swapped in"
+   ],
+   "answer": 3,
+   "why": "Closed segments never change, so old files keep serving until the merged file replaces them.",
+   "page": 93
+  },
+  {
+   "q": "What does sorting segments by key (SSTables) make possible that hash-indexed logs cannot do well?",
+   "options": [
+    "Appending records faster",
+    "Avoiding all compaction",
+    "Range queries and a sparse in-memory index",
+    "Storing duplicate keys freely"
+   ],
+   "answer": 2,
+   "why": "Sorted order keeps nearby keys together, so ranges are scans and one index entry per few kilobytes suffices.",
+   "page": 96
+  },
+  {
+   "q": "What is the purpose of the unsorted log kept beside an LSM memtable?",
+   "options": [
+    "To serve range queries",
+    "To rebuild the memtable after a crash",
+    "To speed up Bloom filters",
+    "To compress SSTable blocks"
+   ],
+   "answer": 1,
+   "why": "The memtable is in RAM; the log guarantees recent writes survive a crash and is discarded after a flush.",
+   "page": 98
+  },
+  {
+   "q": "A lookup for a key that does not exist is slow in a plain LSM-tree because:",
+   "options": [
+    "Tombstones must be deleted first",
+    "The memtable must be locked",
+    "B-tree pages must be split",
+    "Every segment back to the oldest may need checking"
+   ],
+   "answer": 3,
+   "why": "Absence can only be confirmed after checking all segments; Bloom filters shortcut this.",
+   "page": 99
+  },
+  {
+   "q": "Why does a B-tree typically keep a write-ahead log?",
+   "options": [
+    "To enable range queries",
+    "To compress pages",
+    "Page splits touch several pages, and a crash midway could corrupt the tree",
+    "To avoid needing latches"
+   ],
+   "answer": 2,
+   "why": "The WAL records each change before pages are overwritten so recovery can restore a consistent tree.",
+   "page": 102
+  },
+  {
+   "q": "Which statement about B-trees versus LSM-trees fits the chapter best?",
+   "options": [
+    "B-trees always write faster",
+    "LSM-trees typically absorb writes better; B-trees tend to give more predictable latency",
+    "LSM-trees always read faster",
+    "They are identical in practice"
+   ],
+   "answer": 1,
+   "why": "Rules of thumb only; the chapter urges benchmarking on your own workload.",
+   "page": 104
+  },
+  {
+   "q": "A concatenated index on (lastname, firstname) is least useful for:",
+   "options": [
+    "Finding everyone with a given last name",
+    "Finding a specific last name and first name",
+    "Listing people sorted by last name",
+    "Finding everyone with a given first name"
+   ],
+   "answer": 3,
+   "why": "The first name alone is scattered across the whole sort order.",
+   "page": 106
+  },
+  {
+   "q": "What is the main reason in-memory databases can be faster than disk-based ones?",
+   "options": [
+    "They never write anything to disk",
+    "Memory is always durable",
+    "They have no indexes",
+    "They avoid the overhead of encoding data structures for disk"
+   ],
+   "answer": 3,
+   "why": "The OS cache already avoids many disk reads; the gain is skipping the on-disk encoding work.",
+   "page": 108
+  },
+  {
+   "q": "Why is a data warehouse kept separate from OLTP databases?",
+   "options": [
+    "Analytic scans can harm transaction latency and need different storage layouts",
+    "SQL cannot run on OLTP systems",
+    "Warehouses must be smaller",
+    "OLTP systems cannot be backed up"
+   ],
+   "answer": 0,
+   "why": "Large scans compete with business-critical transactions, and warehouses can use scan-optimised storage.",
+   "page": 110
+  },
+  {
+   "q": "In a star schema, what does each row of the fact table usually represent?",
+   "options": [
+    "A descriptive attribute such as brand",
+    "A summary for a month",
+    "An event such as one purchase or click",
+    "A table's index entry"
+   ],
+   "answer": 2,
+   "why": "Facts are individual events, with foreign keys pointing to dimension tables.",
+   "page": 112
+  },
+  {
+   "q": "Why must a column store sort whole rows rather than each column on its own?",
+   "options": [
+    "Compression requires random order",
+    "Sorting is impossible on columns",
+    "Bitmaps need unsorted data",
+    "Rows are rebuilt by position, so columns must stay aligned"
+   ],
+   "answer": 3,
+   "why": "The k-th value in each column file belongs to the same row; independent sorting would break that.",
+   "page": 118
+  }
+ ],
+ "quick_revision": [
+  "Append-only log: fast writes, O(n) reads; an index is extra structure that speeds reads but slows writes.",
+  "Hash index: in-memory key to byte-offset map; keys must fit in RAM; no efficient range queries.",
+  "Logs are split into immutable segments; compaction and merging keep the newest value per key.",
+  "Deletes append a tombstone; merging then discards earlier values of that key.",
+  "Append-only wins because sequential writes are fast and crash recovery and concurrency are simpler.",
+  "SSTable: segment sorted by key; merges like mergesort; a sparse index (one key per few kB) suffices.",
+  "LSM-tree: memtable in RAM plus a WAL, flushed to SSTables, merged in the background.",
+  "Bloom filters rescue LSM lookups of missing keys; Lucene uses SSTable-like term dictionaries.",
+  "B-tree: fixed-size pages (about 4 kB), overwritten in place, split when full, height O(log n).",
+  "B-trees need a write-ahead log for crashes and latches for concurrency.",
+  "Write amplification: one logical write triggers several physical writes, in both B-trees and LSM-trees.",
+  "Rule of thumb: LSM faster for writes, B-tree more predictable reads; benchmark your workload.",
+  "Secondary indexes have non-unique keys; clustered stores rows in the index, covering index stores some columns.",
+  "Concatenated index helps only on its leading columns; spatial queries need R-trees or similar.",
+  "In-memory databases gain speed by avoiding disk-format overhead; durability via log, snapshot or replicas.",
+  "OLTP: few rows by key; OLAP: aggregates over many rows; a warehouse separates them via ETL.",
+  "Star schema: fact table of events plus dimension tables; snowflake normalises dimensions further.",
+  "Column stores read only needed columns, compress with bitmaps and run-length encoding, and use vectorised CPU work.",
+  "Sort whole rows in a column store; first sort key compresses best; writes use an LSM-style buffer.",
+  "Materialized views and data cubes pre-compute aggregates but lose flexibility; keep raw data."
+ ],
+ "handson": [
+  {
+   "title": "Build a Bitcask-style log with a hash index and compaction",
+   "concept": "Hash indexes",
+   "page": 92,
+   "goal": "See that reads are one seek via an in-memory offset map and that compaction shrinks a log full of overwritten keys.",
+   "lang": "python",
+   "code": "import os, tempfile\n\nclass MiniBitcask:\n    def __init__(self, path):\n        self.path, self.index = path, {}      # key -> byte offset\n        open(path, \"ab\").close()\n\n    def put(self, key, value):\n        with open(self.path, \"ab\") as f:\n            offset = f.tell()\n            f.write(f\"{key},{value}\\n\".encode())\n        self.index[key] = offset              # point at the newest copy\n\n    def get(self, key):\n        if key not in self.index:\n            return None\n        with open(self.path, \"rb\") as f:\n            f.seek(self.index[key])           # one seek, no scan\n            line = f.readline().decode().rstrip(\"\\n\")\n        return line.split(\",\", 1)[1]\n\n    def compact(self):\n        new_path = self.path + \".new\"\n        new_index = {}\n        with open(new_path, \"wb\") as out:\n            for key in self.index:            # only the latest value of each key\n                new_index[key] = out.tell()\n                out.write(f\"{key},{self.get(key)}\\n\".encode())\n        os.replace(new_path, self.path)\n        self.index = new_index\n\ndb = MiniBitcask(os.path.join(tempfile.mkdtemp(), \"log.db\"))\nfor i in range(1000):\n    db.put(\"video_\" + str(i % 5), i)          # 5 keys updated 200 times each\nprint(\"latest video_3:\", db.get(\"video_3\"))\nprint(\"size before:\", os.path.getsize(db.path), \"bytes\")\ndb.compact()\nprint(\"size after: \", os.path.getsize(db.path), \"bytes\")\nprint(\"latest video_3:\", db.get(\"video_3\"))\nprint(\"missing key:\", db.get(\"nope\"))",
+   "run": "python handson.py",
+   "expect": "Prints latest video_3 as 998, a size before of about 11,890 bytes, a size after of about 60 bytes (5 keys), the same latest value, and None for a missing key.",
+   "try_next": "Add a delete that appends a tombstone and teach compact to drop tombstoned keys; check the size again."
+  },
+  {
+   "title": "Merge sorted segments and use a sparse index",
+   "concept": "SSTables",
+   "page": 96,
+   "goal": "Understand mergesort-style segment merging where the newest value wins, tombstones vanish, and a sparse index limits scanning.",
+   "lang": "python",
+   "code": "import bisect\n\ndef merge(older, newer):\n    \"\"\"Merge two sorted segments (lists of (key, value)); newer wins on ties.\"\"\"\n    out, i, j = [], 0, 0\n    while i < len(older) and j < len(newer):\n        if older[i][0] < newer[j][0]:\n            out.append(older[i]); i += 1\n        elif older[i][0] > newer[j][0]:\n            out.append(newer[j]); j += 1\n        else:                                  # same key: drop the old value\n            out.append(newer[j]); i += 1; j += 1\n    return out + older[i:] + newer[j:]\n\nseg1 = [(\"handbag\", 1), (\"handful\", 2), (\"handicap\", 3), (\"handoff\", 4)]\nseg2 = [(\"handful\", 20), (\"handiwork\", 5), (\"handoff\", None)]   # None = tombstone\nmerged = [kv for kv in merge(seg1, seg2) if kv[1] is not None]\nprint(\"merged:\", merged)\n\n# Sparse index: remember only every 3rd key, then scan a short block.\nkeys = [f\"key{n:04d}\" for n in range(0, 3000, 2)]\nsparse = keys[::3]\ndef lookup(target):\n    pos = bisect.bisect_right(sparse, target) - 1\n    if pos < 0:\n        return False, 0\n    start, scanned = pos * 3, 0\n    for k in keys[start:start + 3]:\n        scanned += 1\n        if k == target:\n            return True, scanned\n    return False, scanned\n\nprint(\"index entries:\", len(sparse), \"of\", len(keys), \"keys\")\nprint(\"find key1234:\", lookup(\"key1234\"))\nprint(\"find key1235:\", lookup(\"key1235\"))",
+   "run": "python handson.py",
+   "expect": "Merged output has handful updated to 20 and handoff removed by its tombstone; sparse index holds 500 of 1500 keys and each lookup scans at most 3 entries (found True for key1234, False for key1235).",
+   "try_next": "Change the sparse step from 3 to 30 and watch the scan length grow while the index shrinks."
+  },
+  {
+   "title": "Watch an index change the query plan",
+   "concept": "Secondary and covering indexes",
+   "page": 105,
+   "goal": "Use SQLite's EXPLAIN QUERY PLAN to see a full scan become an index search, then a covering index, and see a leading-column limitation.",
+   "lang": "python",
+   "code": "import sqlite3\n\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"CREATE TABLE enrol (id INTEGER PRIMARY KEY, learner TEXT, \"\n           \"state TEXT, course TEXT, hours INTEGER)\")\nrows = [(i, f\"L{i}\", \"BR\" if i % 7 == 0 else \"KA\", f\"C{i % 50}\", i % 40)\n        for i in range(20000)]\ndb.executemany(\"INSERT INTO enrol VALUES (?,?,?,?,?)\", rows)\n\ndef plan(sql):\n    return [r[3] for r in db.execute(\"EXPLAIN QUERY PLAN \" + sql)]\n\nq = \"SELECT COUNT(*) FROM enrol WHERE state = 'BR'\"\nprint(\"no index:      \", plan(q))\ndb.execute(\"CREATE INDEX idx_state ON enrol(state)\")\nprint(\"with index:    \", plan(q))\n\nq2 = \"SELECT SUM(hours) FROM enrol WHERE state = 'BR'\"\nprint(\"hours needed:  \", plan(q2))\ndb.execute(\"CREATE INDEX idx_cover ON enrol(state, hours)\")\nprint(\"covering index:\", plan(q2))\n\n# concatenated index is useless for the second column alone\nq3 = \"SELECT COUNT(*) FROM enrol WHERE hours = 7\"\nprint(\"2nd column only:\", plan(q3))\nprint(\"answer:\", db.execute(q).fetchone()[0])",
+   "run": "python handson.py",
+   "expect": "First plan says SCAN enrol; after the index it says SEARCH using the index; the covering index for the sum query is reported as COVERING INDEX; the hours-only query still scans (the whole index); the count prints 2858.",
+   "try_next": "Time the queries with and without each index and also time 20,000 inserts with three indexes to see the write cost."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Global tech",
+   "system": "Bitcask-style store in a key-value database",
+   "concept": "Hash indexes",
+   "page": 92,
+   "how": "Riak's default engine keeps all keys in an in-memory hash map pointing into append-only data files, with background merging of old files.",
+   "lesson": "Great for few keys with many updates; capacity is bounded by RAM for keys."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "LevelDB, RocksDB, Cassandra and HBase",
+   "concept": "LSM-trees",
+   "page": 99,
+   "how": "These engines buffer writes in a memtable, flush sorted SSTables and merge them in the background, an approach descended from the Bigtable design.",
+   "lesson": "LSM engines trade compaction work for very high sequential write throughput."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Relational databases using B-trees",
+   "concept": "B-trees",
+   "page": 100,
+   "how": "Almost all relational databases use B-tree indexes with pages overwritten in place and a write-ahead log for crash safety.",
+   "lesson": "The default index is a B-tree; know its page and WAL costs."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "National learning portal reporting pipeline",
+   "concept": "OLTP vs OLAP and ETL",
+   "page": 110,
+   "how": "(illustrative) A portal with service databases for sign-in and enrolment streams changes into a separate warehouse so state-wise dashboards never slow learners on launch day.",
+   "lesson": "Keep dashboards off the transactional databases that serve citizens."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Partner progress events as a column-store fact table",
+   "concept": "Star schema and column storage",
+   "page": 112,
+   "how": "(illustrative) One row per progress event with learner, course, partner, state and date dimensions; stored by column and sorted by date so monthly scans read a thin slice. Tens of crores of rows are assumed.",
+   "lesson": "Event facts plus dimensions plus columns makes aggregate dashboards cheap."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Paper phone book",
+   "concept": "Concatenated indexes",
+   "page": 106,
+   "how": "A phone book sorted by last name then first name finds a family fast but is useless to find everyone called Ravi.",
+   "lesson": "Column order in a multi-column index decides which queries it helps."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Library catalogue cards",
+   "concept": "Secondary indexes",
+   "page": 104,
+   "how": "Books sit on shelves (the heap) while separate card drawers by author, title and subject point to shelf locations; each extra drawer must be updated when a book arrives.",
+   "lesson": "Every extra index speeds some searches and adds work at write time."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Heavy analytics on a production database",
+   "concept": "Data warehousing",
+   "page": 110,
+   "how": "As the chapter explains, administrators guard OLTP databases because an analyst's large scan can degrade concurrent transactions; the usual failure is a quarter-end report slowing the live application (illustrative).",
+   "lesson": "Analytics on the live database can harm customers; copy data out first."
+  }
+ ],
+ "connections": [
+  "Ch 2 Data Models: this chapter looks at how the databases behind relational, document and graph models store and index data.",
+  "Ch 4 Encoding: on-disk and over-the-wire formats matter for the log files and column formats seen here.",
+  "Ch 5 Replication: replicas can keep differently sorted copies; logs underpin replication streams.",
+  "Ch 7 Transactions: B-tree range locks and write-ahead logs support isolation and durability.",
+  "Ch 10 Batch Processing: the warehouse and ETL ideas return in large-scale analytics pipelines."
+ ],
+ "interview": [
+  {
+   "q": "Would you use a B-tree or an LSM-tree based store for a write-heavy event ingestion service? Justify.",
+   "points": [
+    "LSM turns random writes into sequential ones for high throughput",
+    "Mention memtable, WAL, SSTables, compaction",
+    "Compaction can hurt tail latency",
+    "B-tree gives one copy per key and predictable reads",
+    "Benchmark with the real workload"
+   ]
+  },
+  {
+   "q": "Design a reporting system for a platform whose operational database serves millions of users.",
+   "points": [
+    "Separate OLTP from OLAP, feed a warehouse via ETL or change stream",
+    "Star schema with fact and dimension tables",
+    "Column store with compression, sorted by date",
+    "Materialized aggregates, keep raw data",
+    "Reconcile counts against source systems"
+   ]
+  },
+  {
+   "q": "How does an index work and what does it cost?",
+   "points": [
+    "Derived structure that avoids full scans",
+    "Hash, SSTable and B-tree variants",
+    "Every index slows writes and uses space",
+    "Choose by query patterns; concatenated column order matters",
+    "Covering and clustered indexes trade space for fewer lookups"
+   ]
+  },
+  {
+   "q": "Why are column stores faster for analytics?",
+   "points": [
+    "Queries touch few columns; read only those",
+    "Repetitive columns compress well, bitmaps and run-length encoding",
+    "Sorted first key gives range scans and long runs",
+    "Vectorised processing over cache-sized chunks",
+    "Writes batched via LSM-like buffer"
+   ]
+  }
+ ]
+}
