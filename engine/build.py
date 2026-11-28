@@ -9,7 +9,7 @@ Writes BOOKDIR/site/:
   quick-revision.html  print-friendly A4 sheet (white, little ink): big idea + quick revision + terms per chapter
   anki.apkg            Anki deck (needs `pip install genanki`), else anki-basic.tsv and anki-cloze.tsv
 """
-import argparse, hashlib, html, json, pathlib, re, sys
+import argparse, base64, hashlib, html, json, pathlib, re, sys
 
 def cid(ch, card):
     t = card.get('front') or card.get('text') or ''
@@ -94,6 +94,8 @@ table{{border-collapse:collapse;width:100%;font-size:8.6pt}} td{{border-top:.5pt
 section{{break-inside:auto}}</style></head><body><h1>{e(name)}: quick revision</h1>{body}</body></html>'''
 
 APP = (pathlib.Path(__file__).resolve().parent / 'app_template.html').read_text(encoding='utf-8')
+FONT = base64.b64encode((pathlib.Path(__file__).resolve().parent / 'fonts' / 'Inter-latin.woff2').read_bytes()).decode()
+APP = APP.replace('__FONT__', FONT)
 
 ICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1f5fbf"/>'
         '<path d="M16 18h13a6 6 0 0 1 6 6v24a5 5 0 0 0-5-5H16z" fill="#fff"/><path d="M48 18H35a6 6 0 0 0-6 6v24a5 5 0 0 1 5-5h14z" fill="#cfe0ff"/></svg>')

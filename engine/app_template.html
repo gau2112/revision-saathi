@@ -2,43 +2,46 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">__ROBOTS__<title>__TITLE__</title>
 <meta name="theme-color" content="#1f5fbf"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg" type="image/svg+xml">
 <style>
+@font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;src:url(data:font/woff2;base64,__FONT__) format("woff2")}
 :root{--bg:#f7f6f2;--card:#fff;--ink:#1d1d1b;--ink2:#45443f;--mut:#6b6b68;--line:#e4e2dc;--acc:#1f5fbf;--acc2:#174a96;--acc-t:#e8f0fc;--ok:#16825d;--ok-t:#e3f5ee;--bad:#b23a2e;--bad-t:#fbeae8;--warn:#b7791f;--warn-t:#fdf3e1;--code:#f3f5f9;--kw:#8b2fc9;--str:#16825d;--com:#8a8a85;--num:#b35c00}
 @media (prefers-color-scheme:dark){:root{--bg:#141413;--card:#1e1e1d;--ink:#ecebe7;--ink2:#cfcec9;--mut:#a3a29d;--line:#33332f;--acc:#7fb0ff;--acc2:#a9c9ff;--acc-t:#1d2a40;--ok:#4cc79a;--ok-t:#16302a;--bad:#ff8a7d;--bad-t:#3a1f1c;--warn:#e5b45c;--warn-t:#3a2e17;--code:#191b20;--kw:#d19bff;--str:#7fd6a8;--com:#8d8d88;--num:#ffb86b}}
-*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Segoe UI",system-ui,-apple-system,Arial,sans-serif}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.7 Inter,"Segoe UI",system-ui,-apple-system,Arial,sans-serif;font-feature-settings:"cv11","ss03";letter-spacing:-.006em;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+p{margin:0 0 12px}ul{margin:0 0 12px;padding-left:22px}li{margin:0 0 6px}b,strong{font-weight:600}
 a{color:var(--acc)}header{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(6px);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:12px;align-items:center}
-header .t{color:var(--ink);text-decoration:none;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}header .sp{flex:1}
+header .t{color:var(--ink);text-decoration:none;font-weight:650;font-size:16px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}header .sp{flex:1}
 .pill{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:600;padding:5px 12px;border-radius:20px;background:var(--acc-t);color:var(--acc);text-decoration:none;white-space:nowrap}
 .icon{color:var(--mut);text-decoration:none;font-size:18px;line-height:1}
-main{max-width:780px;margin:0 auto;padding:16px 16px 64px}h1{font-size:25px;line-height:1.25;margin:4px 0 6px}h2{font-size:19px;line-height:1.3;margin:22px 0 8px}h3{font-size:16px;margin:14px 0 6px}
-.mut{color:var(--mut);font-size:14px}.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:0 0 12px;overflow-wrap:break-word;min-width:0}
+main{max-width:740px;margin:0 auto;padding:20px 16px 72px}h1{font-size:30px;line-height:1.2;font-weight:700;letter-spacing:-.022em;margin:4px 0 8px}h2{font-size:21px;line-height:1.3;font-weight:650;letter-spacing:-.014em;margin:26px 0 10px}h3{font-size:17px;line-height:1.35;font-weight:650;margin:16px 0 6px}
+.lbl{font-size:12px;font-weight:650;letter-spacing:.07em;text-transform:uppercase;color:var(--mut);margin:14px 0 4px}.lbl:first-child{margin-top:0}.lead{font-size:18px;line-height:1.6;color:var(--ink)}.meta{font-size:13px;color:var(--mut);letter-spacing:0}
+.mut{color:var(--mut);font-size:14px;line-height:1.5;letter-spacing:0}.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:0 0 12px;overflow-wrap:break-word;min-width:0}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.grow{flex:1}
 .bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden}.bar i{display:block;height:100%;background:var(--acc);border-radius:3px}
-button,.btn{font:inherit;font-size:15px;padding:9px 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;text-decoration:none;display:inline-block}
+button,.btn{font:inherit;font-size:15px;font-weight:550;letter-spacing:0;line-height:1.4;padding:9px 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;text-decoration:none;display:inline-block}
 button.p,.btn.p{background:var(--acc);color:#fff;border-color:var(--acc)}button:disabled{opacity:.4}button:focus-visible,a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 /* today */
 .today{background:linear-gradient(135deg,var(--acc-t),var(--card));border-color:color-mix(in srgb,var(--acc) 25%,var(--line))}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}
-.stat b{display:block;font-size:22px;line-height:1.2}.stat span{font-size:12px;color:var(--mut)}
+.stat b{display:block;font-size:24px;line-height:1.2;font-weight:650;font-variant-numeric:tabular-nums}.stat span{font-size:12px;color:var(--mut)}
 .ch{display:block;color:inherit;text-decoration:none}.ch:hover{border-color:var(--acc)}.ch.off{opacity:.45;pointer-events:none}.ch .bar{margin-top:8px}
 .ch .n{display:inline-block;min-width:28px;font-weight:700;color:var(--acc)}
 /* chapter nav */
 .crumb{font-size:14px;color:var(--mut);text-decoration:none}.groups{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;background:var(--line);padding:4px;border-radius:12px;margin:12px 0 8px}
-.groups a{text-align:center;padding:8px 4px;border-radius:9px;color:var(--ink2);text-decoration:none;font-weight:600;font-size:15px}.groups a.on{background:var(--card);color:var(--acc);box-shadow:0 1px 3px rgba(0,0,0,.08)}
-.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px}.tabs a{padding:5px 12px;border:1px solid var(--line);border-radius:20px;color:var(--ink2);text-decoration:none;font-size:14px;background:var(--card)}
+.groups a{text-align:center;padding:8px 4px;border-radius:9px;color:var(--ink2);text-decoration:none;font-weight:600;font-size:15px;letter-spacing:0}.groups a.on{background:var(--card);color:var(--acc);box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px}.tabs a{font-weight:500;letter-spacing:0;padding:5px 12px;border:1px solid var(--line);border-radius:20px;color:var(--ink2);text-decoration:none;font-size:14px;background:var(--card)}
 .tabs a.on{background:var(--acc);border-color:var(--acc);color:#fff}
 /* walkthrough */
 .dots{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 12px}.dots a{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;text-decoration:none;border:1px solid var(--line);color:var(--mut);background:var(--card)}
 .dots a.seen{background:var(--acc-t);color:var(--acc);border-color:transparent}.dots a.cur{background:var(--acc);color:#fff;border-color:var(--acc)}
-.pit{border-left:3px solid var(--warn);background:var(--warn-t);padding:8px 12px;border-radius:0 8px 8px 0}.rem{border-left:3px solid var(--ok);background:var(--ok-t);padding:8px 12px;border-radius:0 8px 8px 0;font-weight:600}
+.pit{border-left:3px solid var(--warn);background:var(--warn-t);padding:10px 14px;border-radius:0 8px 8px 0;margin:14px 0}.pit .lbl{color:var(--warn);margin:0 0 2px}.rem{border-left:3px solid var(--ok);background:var(--ok-t);padding:10px 14px;border-radius:0 8px 8px 0;font-weight:550;margin:0 0 14px}
 .navrow{display:flex;gap:10px;align-items:center;margin-top:4px}.kbd{font-size:12px;color:var(--mut)}
-pre{background:var(--code);padding:12px;border-radius:10px;overflow-x:auto;max-width:100%;font:13px/1.45 Consolas,"SFMono-Regular",Menlo,monospace;margin:8px 0}
+pre{background:var(--code);padding:14px;border-radius:10px;overflow-x:auto;max-width:100%;font:13.5px/1.55 ui-monospace,"Cascadia Code",Consolas,"SFMono-Regular",Menlo,monospace;letter-spacing:0;margin:10px 0}
 pre.dg{background:var(--acc-t)}.k{color:var(--kw);font-weight:600}.s{color:var(--str)}.c{color:var(--com);font-style:italic}.nm{color:var(--num)}
-code{font:13px Consolas,Menlo,monospace;background:var(--code);padding:1px 5px;border-radius:4px}
-.tag{display:inline-block;font-size:12px;padding:1px 9px;border-radius:10px;background:var(--acc-t);color:var(--acc);margin-right:6px;font-weight:600}
+code{font:13px ui-monospace,"Cascadia Code",Consolas,Menlo,monospace;letter-spacing:0;background:var(--code);padding:1px 5px;border-radius:4px}
+.tag{display:inline-block;font-size:11.5px;letter-spacing:.02em;padding:1px 9px;border-radius:10px;background:var(--acc-t);color:var(--acc);margin-right:6px;font-weight:600}
 details{margin:8px 0}summary{cursor:pointer;color:var(--acc);font-weight:600}
 /* cards */
-.flash{min-height:230px;display:flex;flex-direction:column;justify-content:center;text-align:center;font-size:19px;line-height:1.5}
-.flash .back{margin-top:16px;padding-top:16px;border-top:1px dashed var(--line);font-size:17px;color:var(--ink2)}.cz{color:var(--acc);font-weight:700}
+.flash{min-height:230px;display:flex;flex-direction:column;justify-content:center;text-align:center;font-size:20px;line-height:1.5;font-weight:500;letter-spacing:-.012em}
+.flash .back{margin-top:16px;padding-top:16px;border-top:1px dashed var(--line);font-size:17px;font-weight:400;color:var(--ink2);letter-spacing:-.006em}.cz{color:var(--acc);font-weight:700}
 .grade{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px}.grade button{padding:10px 4px;font-size:14px}.grade small{display:block;font-size:11px;color:var(--mut)}
 .grade .p small{color:#e8efff}
 .opt{display:block;width:100%;text-align:left;margin:6px 0;line-height:1.45}.opt.r{background:var(--ok-t);border-color:var(--ok)}.opt.w{background:var(--bad-t);border-color:var(--bad)}
@@ -46,7 +49,7 @@ table{border-collapse:collapse;width:100%;font-size:14px}td,th{border-top:1px so
 textarea,input[type=search],input[type=number]{width:100%;font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
 input[type=number]{width:90px}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:9px 16px;border-radius:20px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:9}.toast.on{opacity:1}
-@media (max-width:520px){h1{font-size:22px}.box{padding:14px}.flash{font-size:18px;min-height:200px}.kbd{display:none}}
+@media (max-width:520px){body{font-size:16.5px}h1{font-size:25px}.lead{font-size:17px}.box{padding:14px}.flash{font-size:18px;min-height:200px}.kbd{display:none}}
 @media print{header,.groups,.tabs,.navrow,button{display:none}body{background:#fff}.box{border:0;padding:0}}
 </style></head><body>
 <header><a class="t" href="#/">__TITLE__</a><span class="sp"></span><a class="pill" href="#/review" id="due"></a><a class="icon" href="#/settings" title="Settings and backup" aria-label="Settings and backup">⚙</a></header>
@@ -113,9 +116,9 @@ const VIEWS={
  walk(p,id,arg,nav){const n=p.walkthrough.length,i=Math.max(0,Math.min(+(arg??0),n));let h='';
   if(i<n){S.w[id]=Math.max(S.w[id]||0,i+1);studied();save()}
   h+=`<div class="bar"><i style="width:${Math.round(Math.min(i+1,n)/n*100)}%"></i></div><div class="dots">${p.walkthrough.map((s,k)=>`<a class="${k===i?'cur':k<(S.w[id]||0)?'seen':''}" href="#/ch/${id}/walk/${k}" title="${esc(s.concept)}">${k+1}</a>`).join('')}<a class="${i===n?'cur':''}" href="#/ch/${id}/walk/${n}" title="Recall">✓</a></div>`;
-  if(i===0)h+=`<div class="box"><p style="margin-top:0"><b>Recall first (1 min).</b> <span class="mut">What do you already know or expect here? 2–3 rough lines. Writing first makes the reading stick.</span></p>${recBox(id,'pre','e.g. replication = copies of data on several machines…')}</div>
-   <div class="box"><p style="margin-top:0"><b>Big idea.</b> ${esc(p.big_idea)}</p>${p.why_it_matters?`<p><b>Why it matters.</b> ${esc(p.why_it_matters)}</p>`:''}<p style="margin-bottom:0"><b>In simple words.</b> ${esc(p.eli5)}</p></div>`;
-  if(i<n){const s=p.walkthrough[i];h+=`<div class="box"><div class="mut">Step ${i+1} of ${n}${s.section?' · '+esc(s.section):''} · ${PG} ${s.page}</div><h2 style="margin-top:6px">${esc(s.concept)}</h2>${s.remember?`<p class="rem">${esc(s.remember)}</p>`:''}<p>${esc(s.explain)}</p>${s.example?`<p><b>Example.</b> ${esc(s.example)}</p>`:''}${s.diagram?`<pre class="dg">${esc(s.diagram)}</pre>`:''}${s.pitfall?`<p class="pit"><b>Trap:</b> ${esc(s.pitfall)}</p>`:''}</div>
+  if(i===0)h+=`<div class="box"><div class="lbl">Recall first · 1 min</div><p class="mut">What do you already know or expect here? 2–3 rough lines. Writing first makes the reading stick.</p>${recBox(id,'pre','e.g. replication = copies of data on several machines…')}</div>
+   <div class="box"><div class="lbl">Big idea</div><p class="lead">${esc(p.big_idea)}</p>${p.why_it_matters?`<div class="lbl">Why it matters</div><p>${esc(p.why_it_matters)}</p>`:''}<div class="lbl">In simple words</div><p style="margin-bottom:0">${esc(p.eli5)}</p></div>`;
+  if(i<n){const s=p.walkthrough[i];h+=`<div class="box"><div class="meta">Step ${i+1} of ${n}${s.section?' · '+esc(s.section):''} · ${PG} ${s.page}</div><h2 style="margin-top:6px">${esc(s.concept)}</h2>${s.remember?`<p class="rem">${esc(s.remember)}</p>`:''}<p>${esc(s.explain)}</p>${s.example?`<div class="lbl">Example</div><p>${esc(s.example)}</p>`:''}${s.diagram?`<pre class="dg">${esc(s.diagram)}</pre>`:''}${s.pitfall?`<div class="pit"><div class="lbl">Common trap</div>${esc(s.pitfall)}</div>`:''}</div>
    <div class="navrow">${i>0?`<a class="btn" href="#/ch/${id}/walk/${i-1}">← Back</a>`:''}<a class="btn p" href="#/ch/${id}/walk/${i+1}">${i+1<n?'Next →':'Finish →'}</a><span class="kbd">keys ← →</span></div>`}
   else h+=`<div class="box"><h2 style="margin-top:0">Close the book: recall</h2><p class="mut">From memory, the 3–5 most important ideas of this chapter. Then compare.</p>${recBox(id,'post','1. … 2. … 3. …')}<details><summary>Compare with the quick revision</summary><ul>${p.quick_revision.slice(0,8).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>${(S.r[id]||{}).pre?`<p class="mut"><b>What you wrote before reading:</b> ${esc(S.r[id].pre)}</p>`:''}</details></div>
    <div class="box"><h2 style="margin-top:0">Walkthrough done ✓</h2><p>Lock it in: <a href="#/ch/${id}/cards">cards</a> → <a href="#/ch/${id}/quiz">quiz</a>${p.handson&&p.handson.length?` → <a href="#/ch/${id}/hands">hands-on</a>`:''}.</p>${(p.connections||[]).length?'<p class="mut">Connections: '+p.connections.map(esc).join(' · ')+'</p>':''}
@@ -123,12 +126,12 @@ const VIEWS={
   return h},
  cards(p,id,arg){return cardsView(queue(id,+(arg||0)),id)},
  quiz(p,id){setTimeout(()=>quiz(id,0,0),0);return `<div id="qz"></div>`},
- hands(p,id){return (p.handson||[]).map((x,i)=>`<div class="box"><h2 style="margin-top:0">${esc(x.title)}</h2><div class="mut">${esc(x.concept||'')} · ${PG} ${x.page}</div><p>${esc(x.goal||'')}</p><p><b>What you will see.</b> ${esc(x.expect||'')}</p>${x.try_next?`<p class="rem">Try next: ${esc(x.try_next)}</p>`:''}
+ hands(p,id){return (p.handson||[]).map((x,i)=>`<div class="box"><div class="meta">${esc(x.concept||'')} · ${PG} ${x.page}</div><h2 style="margin-top:6px">${esc(x.title)}</h2><p>${esc(x.goal||'')}</p><div class="lbl">What you will see</div><p>${esc(x.expect||'')}</p>${x.try_next?`<div class="lbl">Try next</div><p>${esc(x.try_next)}</p>`:''}
   <details><summary>Show code (${(x.code||'').split('\n').length} lines)</summary><pre id="code${i}">${hl(x.code||'')}</pre></details>
   <div class="row"><button onclick="copyCode(${i})">Copy code</button><span class="mut">Save as <code>handson.py</code>, run <code>${esc(x.run||'python handson.py')}</code></span></div></div>`).join('')||'<p class="mut">None for this chapter.</p>'},
- real(p){return (p.real_world||[]).map(x=>`<div class="box"><span class="tag">${esc(x.dimension||'Example')}</span><b>${esc(x.system)}</b><div class="mut">${esc(x.concept||'')}${x.page?' · '+PG+' '+x.page:''}</div><p>${esc(x.how)}</p>${x.lesson?`<p class="rem">${esc(x.lesson)}</p>`:''}</div>`).join('')},
+ real(p){return (p.real_world||[]).map(x=>`<div class="box"><span class="tag">${esc(x.dimension||'Example')}</span><h3 style="margin:8px 0 2px">${esc(x.system)}</h3><div class="meta">${esc(x.concept||'')}${x.page?' · '+PG+' '+x.page:''}</div><p style="margin-top:8px">${esc(x.how)}</p>${x.lesson?`<p class="rem">${esc(x.lesson)}</p>`:''}</div>`).join('')},
  trade(p){return (p.tradeoffs||[]).map(t=>`<div class="box"><h2 style="margin-top:0">${esc(t.topic)} <span class="mut">${PG} ${t.page}</span></h2>${t.options.map(o=>`<h3>${esc(o.name)}</h3><p style="margin:4px 0"><span class="tag" style="background:var(--ok-t);color:var(--ok)">good</span>${esc(o.good)}</p><p style="margin:4px 0"><span class="tag" style="background:var(--bad-t);color:var(--bad)">bad</span>${esc(o.bad)}</p><p class="mut" style="margin:4px 0 10px"><b>Use when:</b> ${esc(o.use_when)}</p>`).join('')}</div>`).join('')},
- clauses(p){return p.clauses.map(x=>`<div class="box"><span class="tag">${esc(x.ref)}</span><span class="mut">${PG} ${x.page}</span><p><b>Says.</b> ${esc(x.says)}</p><p><b>Means.</b> ${esc(x.means)}</p>${x.watch_out?`<p class="pit"><b>Watch out:</b> ${esc(x.watch_out)}</p>`:''}</div>`).join('')},
+ clauses(p){return p.clauses.map(x=>`<div class="box"><span class="tag">${esc(x.ref)}</span><span class="mut">${PG} ${x.page}</span><div class="lbl">Says</div><p>${esc(x.says)}</p><div class="lbl">Means</div><p>${esc(x.means)}</p>${x.watch_out?`<div class="pit"><div class="lbl">Watch out</div>${esc(x.watch_out)}</div>`:''}</div>`).join('')},
  risks(p){return `<div class="box"><table><tr><th>Risk</th><th>Impact</th><th>Mitigation</th></tr>${p.risks.map(x=>`<tr><td>${esc(x.risk)} <span class="mut">${PG} ${x.page}</span></td><td>${esc(x.impact)}</td><td>${esc(x.mitigation)}</td></tr>`).join('')}</table></div>`},
  amb(p){return p.ambiguities.map(x=>`<div class="box"><p><b>${esc(x.issue)}</b> <span class="mut">${PG} ${x.page}</span></p><p class="rem">Ask: ${esc(x.question)}</p></div>`).join('')},
  check(p,id){return `<div class="box">${p.checklist.map((x,k)=>`<label style="display:block;margin:8px 0"><input type="checkbox" ${(S.x[id+'-'+k])?'checked':''} onchange="S.x['${id}-${k}']=this.checked;save()"> ${esc(x)}</label>`).join('')}</div>`},
@@ -136,7 +139,7 @@ const VIEWS={
  numbers(p){return `<div class="box"><table>${p.numbers.map(x=>`<tr><td><b>${esc(x.figure)}</b></td><td>${esc(x.meaning)} <span class="mut">${PG} ${x.page}</span></td></tr>`).join('')}</table></div>`},
  critique(p){return `<div class="box"><ul>${p.critique.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`},
  ex(p){return p.exercises.map((e,i)=>`<div class="box"><span class="tag">${esc(e.level)}</span><span class="mut">${PG} ${e.page}</span><p><b>${i+1}.</b> ${esc(e.q)}</p>${e.hint?`<details><summary>Hint</summary><p>${esc(e.hint)}</p></details>`:''}<details><summary>Model answer</summary><p>${esc(e.answer)}</p></details></div>`).join('')},
- iv(p,id){return `<p class="mut">Answer first (typing or out loud), then open the key points and tick what you covered. For a live grilling ask Claude: <b>“interview me on ${id}”</b>.</p>`+p.interview.map((q,k)=>{const st=(S.i[id]||{})[k]||{},n=(q.points||[]).length;return `<div class="box" id="iv${k}"><p style="margin-top:0"><b>${esc(q.q)}</b></p><textarea rows="4" placeholder="Your answer…" oninput="ivSave('${id}',${k},'ans',this.value)">${esc(st.ans||'')}</textarea><details><summary>Key points (${n})</summary>${(q.points||[]).map((x,j)=>`<label style="display:block;margin:6px 0"><input type="checkbox" ${(st.ticks||[])[j]?'checked':''} onchange="ivScore('${id}',${k},${n})"> ${esc(x)}</label>`).join('')}</details><div class="mut" id="ivs${k}">${st.score?'Covered '+st.score.replace('/',' of ')+' key points':''}</div></div>`}).join('')},
+ iv(p,id){return `<p class="mut">Answer first (typing or out loud), then open the key points and tick what you covered. For a live grilling ask Claude: <b>“interview me on ${id}”</b>.</p>`+p.interview.map((q,k)=>{const st=(S.i[id]||{})[k]||{},n=(q.points||[]).length;return `<div class="box" id="iv${k}"><p class="lead" style="font-weight:600;margin-top:0">${esc(q.q)}</p><textarea rows="4" placeholder="Your answer…" oninput="ivSave('${id}',${k},'ans',this.value)">${esc(st.ans||'')}</textarea><details><summary>Key points (${n})</summary>${(q.points||[]).map((x,j)=>`<label style="display:block;margin:6px 0"><input type="checkbox" ${(st.ticks||[])[j]?'checked':''} onchange="ivScore('${id}',${k},${n})"> ${esc(x)}</label>`).join('')}</details><div class="mut" id="ivs${k}">${st.score?'Covered '+st.score.replace('/',' of ')+' key points':''}</div></div>`}).join('')},
  quick(p){return `<div class="box"><p style="margin-top:0"><i>${esc(p.big_idea)}</i></p><ul>${p.quick_revision.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`},
  terms(p){return `<div class="box"><table>${p.terms.map(t=>`<tr><td><b>${esc(t.term)}</b></td><td>${esc(t.meaning)} <span class="mut">${PG} ${t.page}</span></td></tr>`).join('')}</table></div>`}
 };
@@ -157,7 +160,7 @@ function gr(n){const c=Q.shift();grade(c,n);if(n===0)Q.splice(Math.min(3,Q.lengt
 /* ---------- quiz ---------- */
 function quiz(id,i,score){const p=P(id),el=document.getElementById('qz');if(!el)return;
  if(i>=p.quiz.length){const pc=score/p.quiz.length;S.q[id]=Math.max(S.q[id]||0,pc);studied();save();el.innerHTML=`<div class="box" style="text-align:center"><h2 style="margin-top:0">Score ${score}/${p.quiz.length}</h2><p class="mut">Best: ${Math.round(S.q[id]*100)}%</p><button class="p" onclick="quiz('${id}',0,0)">Try again</button></div>`;return}
- const q=p.quiz[i];el.innerHTML=`<div class="bar" style="margin-bottom:8px"><i style="width:${Math.round(i/p.quiz.length*100)}%"></i></div><div class="mut">Question ${i+1} of ${p.quiz.length} · ${PG} ${q.page}</div><div class="box"><p style="margin-top:0"><b>${esc(q.q)}</b></p>${q.options.map((o,k)=>`<button class="opt" data-k="${k}">${esc(o)}</button>`).join('')}<div id="why"></div></div>`;
+ const q=p.quiz[i];el.innerHTML=`<div class="bar" style="margin-bottom:8px"><i style="width:${Math.round(i/p.quiz.length*100)}%"></i></div><div class="mut">Question ${i+1} of ${p.quiz.length} · ${PG} ${q.page}</div><div class="box"><p class="lead" style="font-weight:600;margin-top:0">${esc(q.q)}</p>${q.options.map((o,k)=>`<button class="opt" data-k="${k}">${esc(o)}</button>`).join('')}<div id="why"></div></div>`;
  el.querySelectorAll('.opt').forEach(b=>b.onclick=()=>{const k=+b.dataset.k,ok=k===q.answer;el.querySelectorAll('.opt').forEach(x=>{x.disabled=true;if(+x.dataset.k===q.answer)x.classList.add('r')});if(!ok)b.classList.add('w');
   document.getElementById('why').innerHTML=`<p>${ok?'✓ Right.':'✗ Not quite.'} ${esc(q.why)}</p><button class="p">Next</button>`;document.querySelector('#why button').onclick=()=>quiz(id,i+1,score+(ok?1:0))})}
 /* ---------- search ---------- */
