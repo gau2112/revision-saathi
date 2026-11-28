@@ -49,7 +49,11 @@ table{border-collapse:collapse;width:100%;font-size:14px}td,th{border-top:1px so
 textarea,input[type=search],input[type=number]{width:100%;font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
 input[type=number]{width:90px}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:9px 16px;border-radius:20px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:9}.toast.on{opacity:1}
-aside{display:none}
+aside{display:none}.sidebtn{display:none;border:0;background:transparent;font-size:20px;line-height:1;padding:4px 8px;border-radius:8px;color:var(--ink2);cursor:pointer}.sidebtn:hover{background:var(--card)}
+details.side-part>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px}details.side-part>summary::-webkit-details-marker{display:none}
+details.side-part>summary::before{content:"▸";font-size:11px;color:var(--mut);transition:transform .15s;display:inline-block;width:10px}details.side-part[open]>summary::before{transform:rotate(90deg)}
+details.side-part>summary.side-h{margin-left:4px}
+.side-tog{border:0;background:transparent;color:var(--mut);cursor:pointer;font-size:12px;padding:0 4px;margin-left:4px}
 .side-h{font-size:12px;font-weight:650;letter-spacing:.07em;text-transform:uppercase;color:var(--mut);margin:18px 12px 6px}
 .side-a{display:flex;gap:8px;align-items:baseline;padding:6px 12px;border-radius:8px;color:var(--ink2);text-decoration:none;font-size:14.5px;line-height:1.35;letter-spacing:-.004em}
 .side-a:hover{background:var(--card)}.side-a.on{background:var(--acc-t);color:var(--acc);font-weight:600}
@@ -59,18 +63,25 @@ aside{display:none}
 .side-steps a.on{color:var(--acc);font-weight:600;border-left:2px solid var(--acc);margin-left:-2px}.side-steps a:hover{color:var(--ink)}
 .side-foot{display:flex;gap:8px;flex-wrap:wrap;padding:14px 12px}
 @media (min-width:1024px){
- .shell{display:grid;grid-template-columns:280px minmax(0,1fr);gap:36px;max-width:1240px;margin:0 auto;padding:0 28px}
+ .sidebtn{display:inline-block}
+ body{font-size:clamp(17px,calc(.5vw + 10.5px),20px)}
+ h1{font-size:clamp(30px,calc(1.3vw + 12px),40px)}h2{font-size:clamp(21px,calc(.7vw + 11px),25px)}h3{font-size:clamp(17px,calc(.45vw + 11px),20px)}
+ .lead{font-size:1.07em}.mut,.side-a{font-size:clamp(14px,calc(.3vw + 10px),16px)}.meta{font-size:clamp(13px,calc(.25vw + 9.5px),15px)}
+ .tabs a,.groups a,button,.btn{font-size:clamp(15px,calc(.3vw + 11px),17px)}
+ pre{font-size:clamp(13.5px,calc(.3vw + 9.5px),15.5px)}
+ .shell{display:grid;grid-template-columns:clamp(260px,20vw,320px) minmax(0,1fr);gap:clamp(28px,3vw,48px);max-width:min(1480px,96vw);margin:0 auto;padding:0 28px}
+ body.noside .shell{grid-template-columns:minmax(0,1fr)}body.noside aside{display:none}body.noside main{margin:0 auto;max-width:min(940px,100%)}
  aside{display:block;position:sticky;top:57px;align-self:start;max-height:calc(100vh - 57px);overflow:auto;padding:10px 0 24px;border-right:1px solid var(--line);margin-right:-18px;padding-right:18px}
- main{max-width:820px;width:100%;margin:0;padding:28px 0 80px}
+ main{max-width:min(900px,100%);width:100%;margin:0;padding:28px 0 80px}
  .chgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.chgrid .box{margin:0}
- .flash{min-height:300px;font-size:22px}.flash .back{font-size:18px}
+ .flash{min-height:300px;font-size:clamp(21px,calc(.6vw + 13px),26px)}.flash .back{font-size:clamp(17px,calc(.4vw + 12px),21px)}
  header{padding:10px 28px}
  .crumb{display:none}
 }
 @media (max-width:520px){body{font-size:16.5px}h1{font-size:25px}.lead{font-size:17px}.box{padding:14px}.flash{font-size:18px;min-height:200px}.kbd{display:none}}
 @media print{header,.groups,.tabs,.navrow,button{display:none}body{background:#fff}.box{border:0;padding:0}}
 </style></head><body>
-<header><a class="t" href="#/">__TITLE__</a><span class="sp"></span><a class="pill" href="#/review" id="due"></a><a class="icon" href="#/settings" title="Settings and backup" aria-label="Settings and backup">⚙</a></header>
+<header><button class="sidebtn" onclick="toggleSide()" title="Show or hide contents" aria-label="Show or hide contents">☰</button><a class="t" href="#/">__TITLE__</a><span class="sp"></span><a class="pill" href="#/review" id="due"></a><a class="icon" href="#/settings" title="Settings and backup" aria-label="Settings and backup">⚙</a></header>
 <div class="shell"><aside id="side" aria-label="Chapters"></aside><main id="m"></main></div><div class="toast" id="toast"></div>
 <script>
 const BOOK=__DATA__;const KEY='rs:'+BOOK.slug;
@@ -119,12 +130,22 @@ function home(){const c=counts(),st=streak(),idl=ids();const overall=idl.length?
  h+=`<a class="ch box ${p?'':'off'}" href="#/ch/${ch.id}/walk"><b>${num?`<span class="n">${num[1]}</span>`:''}${esc(num?ch.title.slice(num[0].length):ch.title)}</b><div class="mut">${PG} ${ch.pages[0]}–${ch.pages[1]} · ${p?`${p.minutes||'~25'} min · ${p.cards.length} cards${pc?` · ${pc}% done`:''}`:'not built yet'}</div>${p?`<div class="bar"><i style="width:${pc}%"></i></div>`:''}</a>`}
  if(open)h+='</div>';return h}
 /* ---------- sidebar (laptop) ---------- */
-function side(id,tab,arg){const el=document.getElementById('side');if(!el)return;const c=counts();
+S.set.parts=S.set.parts||{};
+function applySide(){document.body.classList.toggle('noside',S.set.side==='closed')}
+function toggleSide(){S.set.side=S.set.side==='closed'?'open':'closed';save();applySide()}
+function partToggle(el,key){S.set.parts[key]=el.open?'open':'closed';save()}
+function side(id,tab,arg){const el=document.getElementById('side');if(!el)return;const c=counts();applySide();
  let h=`<div class="side-h">Today</div><a class="side-a" href="#/review"><span class="no">↻</span>Review cards<span class="pc">${c.due+c.newToday}</span></a><a class="side-a" href="#/search"><span class="no">⌕</span>Search</a>`;
- let part=null;BOOK.chapters.forEach((ch,k)=>{if(ch.part!==part){part=ch.part;h+=`<div class="side-h">${esc(part||'Chapters')}</div>`}const p=P(ch.id),num=ch.title.match(/^Chapter (\d+)\.\s*/),ttl=num?ch.title.slice(num[0].length):ch.title;
-  h+=`<a class="side-a ${ch.id===id?'on':''}" href="#/ch/${ch.id}/walk" ${p?'':'style="opacity:.45;pointer-events:none"'}><span class="no">${num?num[1]:k+1}</span><span>${esc(ttl)}</span>${p&&chStats(ch.id)?`<span class="pc">${chStats(ch.id)}%</span>`:''}</a>`;
-  if(ch.id===id&&p){const cur=tab==='walk'?+(arg??0):-1;h+=`<div class="side-steps">${p.walkthrough.map((s,j)=>`<a class="${j===cur?'on':''}" href="#/ch/${id}/walk/${j}">${esc(s.concept)}</a>`).join('')}<a class="${cur===p.walkthrough.length?'on':''}" href="#/ch/${id}/walk/${p.walkthrough.length}">✓ Recall</a></div>`}});
- h+=`<div class="side-foot"><a class="btn" href="#/settings">⚙ Backup & settings</a></div>`;el.innerHTML=h;
+ const parts=[];BOOK.chapters.forEach((ch,k)=>{const key=ch.part||'Chapters';let g=parts.find(x=>x.key===key);if(!g){g={key,items:[]};parts.push(g)}g.items.push([ch,k])});
+ for(const g of parts){const hasCur=g.items.some(([ch])=>ch.id===id);const st=S.set.parts[g.key];const open=st?st==='open':(id?hasCur:true);
+  h+=`<details class="side-part" ${open?'open':''} ontoggle="partToggle(this,${JSON.stringify(g.key).replace(/"/g,'&quot;')})"><summary class="side-h">${esc(g.key)}</summary>`;
+  for(const [ch,k] of g.items){const p=P(ch.id),num=ch.title.match(/^Chapter (\d+)\.\s*/),ttl=num?ch.title.slice(num[0].length):ch.title,cur=ch.id===id;
+   h+=`<a class="side-a ${cur?'on':''}" href="#/ch/${ch.id}/walk" ${p?'':'style="opacity:.45;pointer-events:none"'}><span class="no">${num?num[1]:k+1}</span><span>${esc(ttl)}</span>${p&&chStats(ch.id)?`<span class="pc">${chStats(ch.id)}%</span>`:''}</a>`;
+   if(cur&&p){const at=tab==='walk'?+(arg??0):-1,show=S.set.steps!=='closed';
+    h+=`<div style="margin:0 0 2px 32px"><button class="side-tog" onclick="S.set.steps=S.set.steps==='closed'?'open':'closed';save();side('${id}','${tab}',${arg==null?'null':arg})">${show?'▾ hide steps':'▸ show steps'}</button></div>`;
+    if(show)h+=`<div class="side-steps">${p.walkthrough.map((s,j)=>`<a class="${j===at?'on':''}" href="#/ch/${id}/walk/${j}">${esc(s.concept)}</a>`).join('')}<a class="${at===p.walkthrough.length?'on':''}" href="#/ch/${id}/walk/${p.walkthrough.length}">✓ Recall</a></div>`}}
+  h+=`</details>`}
+ h+=`<div class="side-foot"><a class="btn" href="#/settings">⚙ Backup & settings</a><button class="btn" onclick="toggleSide()" title="Hide contents">⟨ Hide</button></div>`;el.innerHTML=h;
  const on=el.querySelector('.side-steps a.on')||el.querySelector('.side-a.on');if(on&&on.scrollIntoView)on.scrollIntoView({block:'nearest'})}
 /* ---------- chapter ---------- */
 const TAB={walk:['Walkthrough'],hands:['Hands-on','handson'],real:['Real world','real_world'],trade:['Trade-offs','tradeoffs'],clauses:['Clauses','clauses'],claims:['Claims','claims'],numbers:['Numbers','numbers'],risks:['Risks','risks'],amb:['Open questions','ambiguities'],critique:['Critique','critique'],
@@ -145,7 +166,7 @@ const VIEWS={
   if(i===0)h+=`<div class="box"><div class="lbl">Recall first · 1 min</div><p class="mut">What do you already know or expect here? 2–3 rough lines. Writing first makes the reading stick.</p>${recBox(id,'pre','e.g. replication = copies of data on several machines…')}</div>
    <div class="box"><div class="lbl">Big idea</div><p class="lead">${esc(p.big_idea)}</p>${p.why_it_matters?`<div class="lbl">Why it matters</div><p>${esc(p.why_it_matters)}</p>`:''}<div class="lbl">In simple words</div><p style="margin-bottom:0">${esc(p.eli5)}</p></div>`;
   if(i<n){const s=p.walkthrough[i];h+=`<div class="box"><div class="meta">Step ${i+1} of ${n}${s.section?' · '+esc(s.section):''} · ${PG} ${s.page}</div><h2 style="margin-top:6px">${esc(s.concept)}</h2>${s.remember?`<p class="rem">${esc(s.remember)}</p>`:''}<p>${esc(s.explain)}</p>${s.example?`<div class="lbl">Example</div><p>${esc(s.example)}</p>`:''}${s.diagram?`<pre class="dg">${esc(s.diagram)}</pre>`:''}${s.pitfall?`<div class="pit"><div class="lbl">Common trap</div>${esc(s.pitfall)}</div>`:''}</div>
-   <div class="navrow">${i>0?`<a class="btn" href="#/ch/${id}/walk/${i-1}">← Back</a>`:''}<a class="btn p" href="#/ch/${id}/walk/${i+1}">${i+1<n?'Next →':'Finish →'}</a><span class="kbd">keys ← →</span></div>`}
+   <div class="navrow">${i>0?`<a class="btn" href="#/ch/${id}/walk/${i-1}">← Back</a>`:''}<a class="btn p" href="#/ch/${id}/walk/${i+1}">${i+1<n?'Next →':'Finish →'}</a><span class="kbd">keys ← → · [ hides contents</span></div>`}
   else h+=`<div class="box"><h2 style="margin-top:0">Close the book: recall</h2><p class="mut">From memory, the 3–5 most important ideas of this chapter. Then compare.</p>${recBox(id,'post','1. … 2. … 3. …')}<details><summary>Compare with the quick revision</summary><ul>${p.quick_revision.slice(0,8).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>${(S.r[id]||{}).pre?`<p class="mut"><b>What you wrote before reading:</b> ${esc(S.r[id].pre)}</p>`:''}</details></div>
    <div class="box"><h2 style="margin-top:0">Walkthrough done ✓</h2><p>Lock it in: <a href="#/ch/${id}/cards">cards</a> → <a href="#/ch/${id}/quiz">quiz</a>${p.handson&&p.handson.length?` → <a href="#/ch/${id}/hands">hands-on</a>`:''}.</p>${(p.connections||[]).length?'<p class="mut">Connections: '+p.connections.map(esc).join(' · ')+'</p>':''}
    <div class="row"><a class="btn" href="#/ch/${id}/walk/${n-1}">← Back</a>${nav.nx?`<a class="btn p" href="#/ch/${nav.nx}/walk">Next chapter →</a>`:''}</div></div>`;
@@ -216,6 +237,7 @@ function route(){const a=location.hash.replace(/^#\/?/,'').split('/');const m=do
  side(a[0]==='ch'?a[1]:null,a[0]==='ch'?(TAB[a[2]]?a[2]:'walk'):null,a[3]);setDue();window.scrollTo(0,0)}
 addEventListener('hashchange',route);
 addEventListener('keydown',e=>{if(/^(TEXTAREA|INPUT|SELECT)$/.test(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;
+ if(e.key==='['||e.key==='\\'){toggleSide();return}
  if(document.getElementById('fc')&&Q.length){if(!OPEN&&(e.key===' '||e.key==='Enter')){e.preventDefault();OPEN=true;showCard()}else if(OPEN&&'1234'.includes(e.key)){gr(+e.key-1)}return}
  const a=location.hash.replace(/^#\/?/,'').split('/');if(a[0]==='ch'&&(a[2]||'walk')==='walk'){const i=+(a[3]||0),n=P(a[1]).walkthrough.length;if(e.key==='ArrowRight'&&i<n)location.hash=`#/ch/${a[1]}/walk/${i+1}`;if(e.key==='ArrowLeft'&&i>0)location.hash=`#/ch/${a[1]}/walk/${i-1}`}});
 route();
