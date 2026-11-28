@@ -1,0 +1,990 @@
+{
+ "id": "ch10",
+ "title": "Batch Processing",
+ "pages": [
+  399,
+  446
+ ],
+ "minutes": 45,
+ "big_idea": "Batch processing turns a bounded, immutable input into derived output by composing simple, restartable stages. MapReduce scales the Unix pipeline across a cluster by partitioning by key (map, shuffle, reduce), and dataflow engines keep the model while avoiding needless disk writes.",
+ "why_it_matters": "Nightly reports, search indexes, recommendation tables and reconciliation jobs run on these ideas, and interviews expect you to choose join strategies, handle skew, and explain fault tolerance and safe output publishing.",
+ "eli5": "Think of a big post office at night. Nobody is waiting at the counter; sacks of letters arrive, workers sort them into bins by PIN code, and each bin goes to one team that counts or bundles its letters. Because the original sacks are never changed, if a team slips up you just re-sort and redo that bin. One city's bin may be huge, so you split it among several teams and then add up their totals.",
+ "walkthrough": [
+  {
+   "concept": "Services, batch and stream",
+   "section": "Chapter intro",
+   "page": 399,
+   "explain": "Systems come in three flavours. A service answers a request while a human waits, so response time and availability matter most. A batch system takes a large, fixed pile of input, runs a job, and writes output; nobody waits, jobs run minutes to days, often on a schedule, and the key metric is throughput. A stream processor sits between the two: it works on events shortly after they happen, giving lower latency than batch. The chapter studies batch because it is the oldest form of computing (punch-card tabulators did it) and because its ideas, especially immutable input and derived output, carry over to everything built later. MapReduce is fading, but it shows clearly why batch works.",
+   "example": "A nightly job that reads all of yesterday's web logs and writes a report is batch; the web server answering each click is a service.",
+   "pitfall": "Assuming batch means slow code; it only means the input is bounded and nobody waits on the answer.",
+   "remember": "Batch: bounded input, derived output, judged by throughput, not by response time."
+  },
+  {
+   "concept": "Unix pipeline for log analysis",
+   "section": "Batch Processing with Unix Tools",
+   "page": 401,
+   "explain": "The book's first example finds the top five URLs in a web-server log with a chain of small commands: pull out the URL field, sort so equal URLs are adjacent, count adjacent runs, sort by count, keep the first five. A hand-written program could instead keep a hash table of counters. Which wins depends on the working set, meaning the number of distinct URLs, not the number of log lines. If the table fits in memory, the hash table is fine. If it does not, sorting wins, because sort spills sorted chunks to disk and merges them with sequential I/O, the same idea as LSM-trees and SSTables. So the plain pipeline scales to data much bigger than RAM, limited mainly by disk read speed.",
+   "example": "For example, counting requests per college network from a month of portal logs: a few thousand distinct values fit in memory, but counting per user session may not.",
+   "diagram": "log -> extract url -> sort -> uniq -c -> sort -rn -> head\n  (each box reads stdin, writes stdout)",
+   "pitfall": "Judging memory need by log size; it depends on how many distinct keys there are.",
+   "remember": "Sorting scales past memory; hash tables are faster only while distinct keys fit in RAM."
+  },
+  {
+   "concept": "The Unix philosophy",
+   "section": "Batch Processing with Unix Tools",
+   "page": 404,
+   "explain": "Unix tools compose because of a few design habits. Each program does one thing well (sort does not also dedupe). Every program reads and writes the same simple interface: a sequence of bytes, usually lines of text, so any output can feed any input. Programs use stdin and stdout and do not hard-code file paths, so the shell does the wiring; logic is separated from wiring, a kind of loose coupling. Inputs are treated as immutable, so you can rerun experiments freely, stop a pipeline anywhere to inspect it, or save a stage's output to restart from there. The limits: awkward with multiple inputs or outputs, text parsing is clumsy, and everything runs on one machine.",
+   "example": "A fresh example: add a small tool that maps IP addresses to states and plug it between two existing stages, without touching the others.",
+   "pitfall": "Thinking the uniform interface is elegant; plain text means every tool re-parses fields by position.",
+   "remember": "Small tools, one uniform interface, wiring kept outside the logic, immutable inputs."
+  },
+  {
+   "concept": "MapReduce and the distributed filesystem",
+   "section": "MapReduce and Distributed Filesystems",
+   "page": 407,
+   "explain": "MapReduce is like Unix tools spread over thousands of machines: blunt and brute-force but effective. A job reads inputs, does not modify them, and produces output written once. Instead of stdin and stdout, it reads and writes files on a distributed filesystem such as HDFS. HDFS follows the shared-nothing idea: ordinary machines with their own disks run a daemon, a central NameNode tracks which blocks live where, and blocks are replicated (or erasure coded) across machines to survive failures. This uses cheap commodity hardware, unlike NAS or SAN appliances with special hardware. Object stores such as S3 work similarly, though they usually separate storage from compute so you lose running the code next to the data.",
+   "example": "For example, a year of enrolment logs sits as many large blocks spread over a cluster, each copied to three machines.",
+   "pitfall": "Treating HDFS like a database; it is just files, with no indexes and no in-place updates.",
+   "remember": "HDFS is the pipe: shared-nothing, replicated, write-once files that jobs read and write."
+  },
+  {
+   "concept": "Map, shuffle, reduce",
+   "section": "MapReduce job execution",
+   "page": 409,
+   "explain": "A job has two callbacks. The mapper runs once per input record and emits zero or more key-value pairs; it prepares data for sorting. The framework then groups pairs by key, and the reducer is called once per key with an iterator over all its values. The sort between them is implicit and is the heart of the model. In execution, each input block gets a map task, ideally on a machine already holding that block. Each mapper splits its output by a hash of the key, one sorted file per reducer. Reducers fetch their files from every mapper and merge them, and this is called the shuffle (no randomness involved). Reducer output is written to HDFS.",
+   "example": "For example, to count enrolments per state, the mapper emits (state, 1) per record and the reducer sums the ones for each state.",
+   "diagram": "input blocks -> [map] -> partition by hash(key), sort\n   -> shuffle (fetch) -> merge -> [reduce] -> HDFS\n   m1 \\            / r1\n   m2 --> shuffle --> r2\n   m3 /            \\ r3",
+   "pitfall": "Believing the shuffle is random; it is a deterministic hash partition plus sorted merge.",
+   "remember": "Mapper extracts key, shuffle routes by hash and sorts, reducer handles one key at a time."
+  },
+  {
+   "concept": "Workflows of chained jobs",
+   "section": "MapReduce workflows",
+   "page": 412,
+   "explain": "One job is limited: it can count views per URL, but ranking the top URLs needs another sort, so a second job. Jobs are chained by directory name: job one writes to a directory, job two reads it. The framework sees two unrelated jobs, so an external scheduler (Oozie, Airflow and similar) must start the second only after the first finishes, since output counts only when a job completes successfully. Real recommendation systems chain fifty to a hundred jobs, and many teams read each other's outputs, so tooling matters. Higher-level tools such as Pig and Hive wire the stages for you. Chained jobs resemble commands that write temporary files, not Unix pipes.",
+   "example": "For example, job one counts events per course, job two ranks courses by count; the scheduler runs two only after one succeeds.",
+   "pitfall": "Assuming the framework understands the chain; it only sees separate jobs and directories.",
+   "remember": "Chaining is by directory name; a scheduler enforces order, and each stage is materialized."
+  },
+  {
+   "concept": "Reduce-side joins and grouping",
+   "section": "Reduce-side joins and grouping",
+   "page": 413,
+   "explain": "A join links records through a foreign key. In a database you would use an index lookup per record, but batch jobs scan everything anyway, so lookups over the network per record would be slow, could overwhelm the database, and would make the job non-deterministic. Instead, copy the user table into the filesystem and run a sort-merge join. One set of mappers emits (user_id, event); another emits (user_id, profile). After partition and sort, each reducer sees one user's profile first (a secondary sort) and then that user's events, holds the profile in a variable, and emits joined rows. Grouping (GROUP BY, sessionization) works the same way: choose the grouping key and let the shuffle collect related records.",
+   "example": "For example, join clickstream events with a learner table to see which courses are popular in which age groups.",
+   "diagram": "events (user, url) --map--> key=user  \\\nusers  (user, dob) --map--> key=user   > reducer(user):\n                                        dob first, then events\n   104 -> dob:1989, url:/x, url:/z  => (/x,1989) (/z,1989)",
+   "pitfall": "Querying the live user database from every task; that is slow, risky for production and not repeatable.",
+   "remember": "Mappers address records by key; the shuffle delivers all records of a key to one reducer."
+  },
+  {
+   "concept": "Skew and hot keys",
+   "section": "Reduce-side joins and grouping",
+   "page": 417,
+   "explain": "Bringing all records of a key to one place breaks when one key is enormous, such as a celebrity account, or in a government setting, one very large state or one viral course. That reducer gets far more work, and since the next job waits for every task, the slowest reducer sets the pace. Remedies: in a skew join, records of the hot key from the big side go to random reducers, while the other side's matching record is copied to all reducers, spreading load at the cost of replicating that small side. For grouping, do it in two stages: random partial aggregation first, then combine the partial results by key in a second job. Pig calls it skew join, Crunch sharded join.",
+   "example": "For example, a state with half of all enrolments would be split across many reducers, each producing a partial count merged afterwards.",
+   "pitfall": "Adding more reducers; the hot key still hashes to just one of them.",
+   "remember": "Hot keys make one straggler reducer; spread them randomly, then merge partial results."
+  },
+  {
+   "concept": "Map-side joins",
+   "section": "Map-side joins",
+   "page": 418,
+   "explain": "Reduce-side joins make no assumptions about input but pay for sorting, copying and merging. A map-side join drops reducers and sorting, and each mapper just reads a block and writes output, but it needs assumptions. In a broadcast hash join the small input fits in memory: every mapper loads it into a hash table and scans its block of the large input (or the small side sits in a read-only index on local disk). In a partitioned hash join both inputs are partitioned with the same key, hash function and partition count, so mapper N loads only partition N of the small side. In a map-side merge join both inputs are also sorted by the key, so a mapper merges them without needing memory. Output layout follows the large input.",
+   "example": "For example, a few thousand partner records joined with a billion progress events: broadcast the partner table to every mapper.",
+   "pitfall": "Using broadcast join when the small table does not really fit in memory, or when partitioning differs.",
+   "remember": "Map-side joins skip the shuffle but only work when size, partitioning or sorting assumptions hold."
+  },
+  {
+   "concept": "Outputs of batch jobs and their philosophy",
+   "section": "The output of batch workflows",
+   "page": 420,
+   "explain": "Batch output is usually not a report but a built artifact: search indexes (each reducer builds the index for its document partition), recommendation tables, classifiers. Writing from tasks straight to a production database one record at a time is a bad idea: network round-trips throttle throughput, many parallel tasks can flood the database, and half-finished or retried tasks leave visible side effects. Better is to build a fresh read-only set of files in the output directory and bulk load it, switching atomically from old files to new and back if something is wrong. The same Unix habits pay off: immutable inputs and replaceable outputs mean bug fixes are re-runs, so mistakes are reversible (human fault tolerance), and failed tasks can be retried safely.",
+   "example": "For example, build the next day's course-recommendation lookup as files, load beside the old ones, then flip a pointer.",
+   "pitfall": "Writing to the live database from the job; failures and retries become visible to users.",
+   "remember": "Build new immutable output, swap it in, keep the old one for instant rollback."
+  },
+  {
+   "concept": "MapReduce vs MPP databases",
+   "section": "Comparing MapReduce to distributed databases",
+   "page": 424,
+   "explain": "MPP databases already had parallel joins and grouping long before MapReduce. The differences are in philosophy. Storage: files hold any bytes, so data can be dumped raw (a data lake, the sushi principle that raw data is better) and modeled later, shifting interpretation to the consumer (schema-on-read), while MPP needs careful modeling up front. Processing: SQL is great for analysts, but machine learning, indexing and image analysis need arbitrary code, and many engines can share one cluster and the same files. Faults: MPP queries run seconds to minutes and are simply restarted on a node failure, keeping data in memory; MapReduce retries single tasks and writes to disk, which suits long jobs. Its heavy fault tolerance was partly due to preemption by higher-priority tasks in a shared cluster.",
+   "example": "For example, dump partner files as they arrive, then run ETL later to load a cleaned warehouse.",
+   "pitfall": "Believing MapReduce handles frequent hardware failure; at one large firm, preemption was a bigger cause of task kills.",
+   "remember": "Hadoop trades up-front modeling and speed for flexibility and task-level fault tolerance."
+  },
+  {
+   "concept": "Dataflow engines and materialization",
+   "section": "Materialization of intermediate state",
+   "page": 429,
+   "explain": "Writing every job's output to HDFS (materialization) suits datasets you publish for other teams, but is wasteful for intermediate state used only by the next job. MapReduce also must wait for all tasks of the previous job, including stragglers, and mappers often just reread what a reducer wrote. Dataflow engines (Spark, Tez, Flink) treat the entire workflow as one job made of flexible operators. They sort only where needed, skip redundant mappers, start operators as soon as input is ready, keep intermediate data in memory or on local disk, and let the scheduler place consumers near producers. Fault tolerance changes: lost intermediate data is recomputed from lineage (Spark RDDs) or from checkpoints (Flink), so operators should be deterministic. If intermediate data is small or the computation costly, materializing may be cheaper.",
+   "example": "For example, a ten-stage recommendation pipeline in Spark avoids nine rounds of replicated writes to HDFS.",
+   "pitfall": "Thinking recomputation is always fine; nondeterminism (random numbers, clocks, hash order) makes recovered data differ and forces reruns downstream.",
+   "remember": "Dataflow engines pipeline like Unix pipes; recovery is by recompute, so keep operators deterministic."
+  },
+  {
+   "concept": "Graphs, Pregel and high-level APIs",
+   "section": "Beyond MapReduce",
+   "page": 433,
+   "explain": "Iterative graph algorithms such as PageRank repeat until they converge. Plain MapReduce would rerun an entire pass over the whole graph each round even if little changed. The Pregel (bulk synchronous parallel) model fixes this: each vertex keeps state in memory, receives the messages sent to it in the previous round, processes them and sends new messages along edges; idle parts do nothing. The framework checkpoints state each round and delivers messages exactly once. But hash-partitioning vertices causes heavy network traffic, so if the graph fits on one machine, a single-machine algorithm often beats a cluster. Meanwhile, high-level APIs (Hive, Spark DataFrames) let you declare joins, filters and aggregations. Optimizers then choose join algorithms, read only needed columns, and approach MPP-database speed while still allowing arbitrary code.",
+   "example": "For example, computing how far each learner is from a skill in a prerequisite graph by repeated message passing.",
+   "pitfall": "Confusing the dataflow engine's DAG of operators with graph processing, where the data itself is a graph.",
+   "remember": "Pregel is vertex-centric message passing with checkpoints; declarative APIs let optimizers pick join strategies."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Reduce-side vs map-side joins",
+   "page": 418,
+   "options": [
+    {
+     "name": "Reduce-side sort-merge join",
+     "good": "Works on any input; mappers prepare keys and the shuffle does the rest.",
+     "bad": "Sort, copy and merge are expensive; data may hit disk several times.",
+     "use_when": "Both inputs are large and nothing is known about their layout."
+    },
+    {
+     "name": "Map-side join (broadcast, partitioned, merge)",
+     "good": "No shuffle or reducers; much faster.",
+     "bad": "Needs size, partitioning or sorting assumptions about the inputs.",
+     "use_when": "One side fits in memory, or both are partitioned (and sorted) by the join key."
+    }
+   ]
+  },
+  {
+   "topic": "Hash table vs sorting for aggregation",
+   "page": 403,
+   "options": [
+    {
+     "name": "In-memory hash table",
+     "good": "Single pass, simple, fast.",
+     "bad": "Memory is bounded by distinct keys; fails when they outgrow RAM.",
+     "use_when": "Distinct keys and counters fit comfortably in memory."
+    },
+    {
+     "name": "Sort then count adjacent",
+     "good": "Spills to disk and merges sequentially, so it handles data beyond memory.",
+     "bad": "Extra sorting work and passes over the data.",
+     "use_when": "The working set is larger than memory."
+    }
+   ]
+  },
+  {
+   "topic": "MapReduce vs dataflow engines",
+   "page": 430,
+   "options": [
+    {
+     "name": "MapReduce",
+     "good": "Durable intermediate files make task retry trivial; robust on shared, preemptible clusters.",
+     "bad": "Waits on stragglers, redundant mappers, heavy writes to HDFS.",
+     "use_when": "Huge jobs on unreliable or preempted resources."
+    },
+    {
+     "name": "Dataflow engines (Spark, Tez, Flink)",
+     "good": "Pipelining, in-memory intermediates, sorting only when needed; usually much faster.",
+     "bad": "Lost state must be recomputed, so operators must be deterministic.",
+     "use_when": "Multi-stage workflows on stable clusters."
+    }
+   ]
+  },
+  {
+   "topic": "MPP database vs Hadoop-style batch",
+   "page": 424,
+   "options": [
+    {
+     "name": "MPP database",
+     "good": "Tuned storage and query planning, SQL for analysts, fast queries.",
+     "bad": "Upfront modeling, mostly SQL only, restarts queries on failure.",
+     "use_when": "Interactive analytic SQL on well-modeled data."
+    },
+    {
+     "name": "Files plus batch engines",
+     "good": "Any format, any code, multiple processing models on one cluster.",
+     "bad": "Interpretation burden on consumers; more laborious to program.",
+     "use_when": "Raw data, machine learning, indexing, or custom processing."
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Batch job",
+   "meaning": "Reads a bounded input, produces output without modifying the input; judged by throughput.",
+   "page": 400
+  },
+  {
+   "term": "Working set",
+   "meaning": "Memory a job needs random access to; depends on distinct keys, not total records.",
+   "page": 403
+  },
+  {
+   "term": "HDFS",
+   "meaning": "Shared-nothing distributed filesystem: blocks replicated across commodity machines, tracked by a NameNode.",
+   "page": 408
+  },
+  {
+   "term": "Mapper",
+   "meaning": "Callback run per input record that emits zero or more key-value pairs.",
+   "page": 409
+  },
+  {
+   "term": "Reducer",
+   "meaning": "Callback run once per key with an iterator over all values for that key.",
+   "page": 409
+  },
+  {
+   "term": "Shuffle",
+   "meaning": "Partitioning mapper output by key hash, sorting, and copying it to reducers.",
+   "page": 411
+  },
+  {
+   "term": "Sort-merge join",
+   "meaning": "Reduce-side join where sorted mapper output brings matching keys from both inputs together.",
+   "page": 415
+  },
+  {
+   "term": "Secondary sort",
+   "meaning": "Ordering values within a key, e.g. profile record before time-ordered events.",
+   "page": 416
+  },
+  {
+   "term": "Sessionization",
+   "meaning": "Grouping a user's scattered events by session or user key to reconstruct their actions.",
+   "page": 417
+  },
+  {
+   "term": "Skew / linchpin object",
+   "meaning": "One key with disproportionate data, making a single reducer the straggler.",
+   "page": 417
+  },
+  {
+   "term": "Broadcast hash join",
+   "meaning": "Map-side join where each mapper loads the whole small input into a hash table.",
+   "page": 419
+  },
+  {
+   "term": "Partitioned hash join",
+   "meaning": "Map-side join where both inputs share partitioning, so each mapper loads one partition only.",
+   "page": 419
+  },
+  {
+   "term": "Materialization",
+   "meaning": "Eagerly writing intermediate results to durable storage, as MapReduce does between jobs.",
+   "page": 430
+  },
+  {
+   "term": "Dataflow engine",
+   "meaning": "Runs a whole workflow as one job of flexible operators (Spark, Tez, Flink).",
+   "page": 430
+  },
+  {
+   "term": "Lineage (RDD)",
+   "meaning": "Record of how data was derived, letting lost partitions be recomputed.",
+   "page": 432
+  },
+  {
+   "term": "Pregel / BSP",
+   "meaning": "Iterative graph model: vertices keep state and exchange messages in synchronized rounds.",
+   "page": 434
+  },
+  {
+   "term": "Human fault tolerance",
+   "meaning": "Recovering from buggy code by rerunning on immutable input and replacing output.",
+   "page": 423
+  },
+  {
+   "term": "Schema-on-read",
+   "meaning": "Store raw data now; the consumer interprets structure when reading.",
+   "page": 425
+  },
+  {
+   "term": "Preemption",
+   "meaning": "Killing a low-priority task to free resources for a higher-priority one.",
+   "page": 428
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "Services vs batch vs stream: main performance measure of each?",
+   "back": "Service: response time (and availability). Batch: throughput. Stream: latency, since events are processed shortly after they happen.",
+   "page": 399,
+   "tag": "basics"
+  },
+  {
+   "type": "cloze",
+   "text": "A batch job's input is {{c1::bounded}}, so the job knows when it has finished.",
+   "page": 439,
+   "tag": "basics"
+  },
+  {
+   "type": "basic",
+   "front": "In the Unix log pipeline, why is the first sort needed before uniq -c?",
+   "back": "uniq only compares adjacent lines. Sorting makes all copies of a URL adjacent so one pass can count each run.",
+   "page": 402,
+   "tag": "unix"
+  },
+  {
+   "type": "basic",
+   "front": "Hash-table counting vs sorting: when does each win?",
+   "back": "Hash table wins while distinct keys fit in memory. Sorting wins beyond memory because it spills sorted chunks to disk and merges sequentially.",
+   "page": 403,
+   "tag": "unix"
+  },
+  {
+   "type": "cloze",
+   "text": "A job's working set depends on the number of {{c1::distinct keys}}, not the number of input records.",
+   "page": 403,
+   "tag": "unix"
+  },
+  {
+   "type": "basic",
+   "front": "What makes Unix tools composable?",
+   "back": "One uniform interface (byte streams, usually text lines), programs using stdin/stdout rather than fixed paths, and each tool doing one job.",
+   "page": 405,
+   "tag": "unix"
+  },
+  {
+   "type": "cloze",
+   "text": "Keeping I/O wiring outside a program's logic is a form of {{c1::loose coupling}}, and lets the shell connect any tools.",
+   "page": 406,
+   "tag": "unix"
+  },
+  {
+   "type": "basic",
+   "front": "Why can you experiment freely with Unix pipelines?",
+   "back": "Inputs are immutable, you can inspect output at any stage, and you can save a stage's output to restart later stages without rerunning everything.",
+   "page": 407,
+   "tag": "unix"
+  },
+  {
+   "type": "basic",
+   "front": "What is the biggest limit of Unix tools?",
+   "back": "They run on a single machine, which is where distributed systems such as Hadoop come in.",
+   "page": 407,
+   "tag": "unix"
+  },
+  {
+   "type": "basic",
+   "front": "HDFS in one sentence?",
+   "back": "A shared-nothing distributed filesystem on commodity machines, with a NameNode tracking blocks and replication or erasure coding for fault tolerance.",
+   "page": 408,
+   "tag": "hdfs"
+  },
+  {
+   "type": "basic",
+   "front": "Shared-nothing HDFS vs NAS/SAN?",
+   "back": "HDFS uses ordinary machines and local disks over a normal network; NAS/SAN rely on centralized storage appliances with special hardware.",
+   "page": 408,
+   "tag": "hdfs"
+  },
+  {
+   "type": "cloze",
+   "text": "MapReduce tries to run each map task on a machine holding a replica of its input block, called putting {{c1::computation near the data}}.",
+   "page": 411,
+   "tag": "mapreduce"
+  },
+  {
+   "type": "basic",
+   "front": "What do mapper and reducer each do?",
+   "back": "The mapper extracts key-value pairs from each record. The reducer is called once per key with all values for that key and emits output.",
+   "page": 409,
+   "tag": "mapreduce"
+  },
+  {
+   "type": "basic",
+   "front": "Why is the sort step central to MapReduce?",
+   "back": "Mapper output is always sorted by key, so equal keys become adjacent, letting reducers combine values without holding much state in memory.",
+   "page": 409,
+   "tag": "mapreduce"
+  },
+  {
+   "type": "cloze",
+   "text": "The process of partitioning mapper output by reducer, sorting and copying it to reducers is called the {{c1::shuffle}}.",
+   "page": 411,
+   "tag": "mapreduce",
+   "extra": "Not random, despite the name."
+  },
+  {
+   "type": "basic",
+   "front": "How does the framework ensure a key always reaches the same reducer?",
+   "back": "It hashes the key to choose a reduce task. Each mapper writes one sorted file per reducer, and reducers fetch and merge their files.",
+   "page": 411,
+   "tag": "mapreduce"
+  },
+  {
+   "type": "basic",
+   "front": "How are MapReduce jobs chained into workflows?",
+   "back": "By directory name: one job's output directory is the next job's input, with an external scheduler starting it only after the first succeeds.",
+   "page": 412,
+   "tag": "workflow"
+  },
+  {
+   "type": "basic",
+   "front": "Why can MapReduce not rank top URLs in one job?",
+   "back": "Counting needs one sort/group by URL; ranking by count needs a second sort by a different key, so a second job.",
+   "page": 412,
+   "tag": "workflow"
+  },
+  {
+   "type": "cloze",
+   "text": "In a reduce-side join, a {{c1::secondary sort}} makes the reducer see the user record before that user's events.",
+   "page": 416,
+   "tag": "joins"
+  },
+  {
+   "type": "basic",
+   "front": "Why not query the user database per event inside a batch job?",
+   "back": "Network round trips throttle throughput, parallel tasks can overwhelm the database, and results vary if the database changes, making the job non-deterministic.",
+   "page": 414,
+   "tag": "joins"
+  },
+  {
+   "type": "basic",
+   "front": "How is GROUP BY like a join in MapReduce?",
+   "back": "Both emit the grouping or join key from mappers, so partitioning and sorting bring all records of one key into a single reducer call.",
+   "page": 417,
+   "tag": "joins"
+  },
+  {
+   "type": "basic",
+   "front": "What is a skew join?",
+   "back": "For a hot key, send big-side records to random reducers and replicate the other input's matching records to all reducers, sharing the load.",
+   "page": 417,
+   "tag": "skew"
+  },
+  {
+   "type": "cloze",
+   "text": "A MapReduce stage ends only when all tasks finish, so a single {{c1::straggler}} reducer on a hot key delays the next job.",
+   "page": 417,
+   "tag": "skew"
+  },
+  {
+   "type": "basic",
+   "front": "Broadcast hash join: what is the requirement and what is broadcast?",
+   "back": "The small input must fit in memory. Each mapper of the large input loads the entire small input into a hash table.",
+   "page": 419,
+   "tag": "joins"
+  },
+  {
+   "type": "cloze",
+   "text": "A partitioned hash join needs both inputs to share the same key, the same {{c1::hash function}} and the same number of partitions.",
+   "page": 419,
+   "tag": "joins"
+  },
+  {
+   "type": "basic",
+   "front": "Map-side merge join vs partitioned hash join?",
+   "back": "Merge join also requires both inputs sorted by the key, so mappers merge them incrementally and need no memory for a hash table.",
+   "page": 420,
+   "tag": "joins"
+  },
+  {
+   "type": "basic",
+   "front": "Reduce-side vs map-side join: key trade-off?",
+   "back": "Reduce-side makes no assumptions but pays for sort and shuffle; map-side is faster but assumes size, partitioning or sorting of inputs.",
+   "page": 418,
+   "tag": "joins"
+  },
+  {
+   "type": "basic",
+   "front": "Why not write batch output record by record to a production database?",
+   "back": "Network cost per record, many tasks overwhelming the database, and visible side effects from retries and partial failures.",
+   "page": 422,
+   "tag": "output"
+  },
+  {
+   "type": "cloze",
+   "text": "The better pattern is to build a fresh read-only database as {{c1::immutable files}} in the job output and bulk load it, switching atomically.",
+   "page": 423,
+   "tag": "output"
+  },
+  {
+   "type": "basic",
+   "front": "What is human fault tolerance?",
+   "back": "If buggy code produces bad output, roll back the code and rerun on the immutable input; unlike a mutated database, nothing is permanently damaged.",
+   "page": 423,
+   "tag": "output"
+  },
+  {
+   "type": "basic",
+   "front": "Why is automatic task retry safe in MapReduce?",
+   "back": "Inputs are immutable and outputs of failed tasks are discarded, so rerunning a task produces the same result without side effects.",
+   "page": 424,
+   "tag": "output"
+  },
+  {
+   "type": "basic",
+   "front": "Schema-on-read and the sushi principle?",
+   "back": "Dump raw data first and interpret later; raw data is better because it can be transformed in several ways for different consumers.",
+   "page": 425,
+   "tag": "hadoop"
+  },
+  {
+   "type": "cloze",
+   "text": "MapReduce's frequent task kills came mostly from {{c1::preemption}} by higher-priority tasks, not from unreliable hardware.",
+   "page": 428,
+   "tag": "hadoop"
+  },
+  {
+   "type": "basic",
+   "front": "MPP databases vs MapReduce on node failure?",
+   "back": "MPP typically aborts and reruns the whole short query, keeping data in memory. MapReduce retries only the failed task and writes more to disk, suiting long jobs.",
+   "page": 427,
+   "tag": "hadoop"
+  },
+  {
+   "type": "basic",
+   "front": "Name two downsides of materializing all intermediate state.",
+   "back": "Next job must wait for all prior tasks (stragglers), and mappers often just reread what reducers wrote; plus replicated HDFS writes are costly.",
+   "page": 430,
+   "tag": "dataflow"
+  },
+  {
+   "type": "cloze",
+   "text": "Dataflow engines such as {{c1::Spark, Tez and Flink}} treat a whole workflow as one job of operators.",
+   "page": 430,
+   "tag": "dataflow"
+  },
+  {
+   "type": "basic",
+   "front": "How do dataflow engines recover lost intermediate data?",
+   "back": "By recomputing it from lineage (Spark RDDs) or restoring operator checkpoints (Flink), which requires deterministic operators.",
+   "page": 432,
+   "tag": "dataflow"
+  },
+  {
+   "type": "basic",
+   "front": "Why must recomputed operators be deterministic?",
+   "back": "Otherwise recomputed data differs from what downstream operators already received, forcing them to be killed and rerun too.",
+   "page": 432,
+   "tag": "dataflow"
+  },
+  {
+   "type": "basic",
+   "front": "Why is plain MapReduce poor for iterative graph algorithms?",
+   "back": "It reads the entire dataset and writes a whole new one every pass, even if little changed, and an external scheduler drives each iteration.",
+   "page": 434,
+   "tag": "graph"
+  },
+  {
+   "type": "cloze",
+   "text": "In the Pregel model each {{c1::vertex}} keeps state in memory and sends messages along edges in synchronized rounds.",
+   "page": 434,
+   "tag": "graph"
+  },
+  {
+   "type": "basic",
+   "front": "When to avoid a distributed graph system?",
+   "back": "When the graph fits in one machine's memory (or disk), a single-machine algorithm often wins since distribution adds heavy message traffic.",
+   "page": 436,
+   "tag": "graph"
+  },
+  {
+   "type": "basic",
+   "front": "What does a declarative join give a batch framework?",
+   "back": "The optimizer can pick the join algorithm, reorder joins and read only needed columns, instead of the developer hand-coding the choice.",
+   "page": 437,
+   "tag": "api"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "Walk through what happens between a mapper emitting (key, value) and a reducer receiving it.",
+   "hint": "Hash, sorted files, fetch, merge.",
+   "answer": "The mapper partitions its output by hash of the key, one partition per reducer, and writes each as a sorted file on local disk. When the mapper finishes, reducers fetch their partition from every mapper (the shuffle) and merge the sorted files, keeping order. All pairs with one key are adjacent in the merged stream, and the reducer is called once per key with an iterator over those values. Output is written to the distributed filesystem.",
+   "page": 411
+  },
+  {
+   "level": "recall",
+   "q": "List four advantages of treating inputs as immutable and replacing output wholesale.",
+   "hint": "Rollback, retries, experiments, reuse.",
+   "answer": "First, bugs are recoverable: fix the code and rerun, or switch back to older output. Second, faster feature development since mistakes are not irreversible. Third, failed tasks can be retried automatically because rerunning has no side effects and failed output is discarded. Fourth, the same input can feed multiple jobs, including monitoring jobs that compare new output with the previous run. Also, logic is separated from wiring (directories), which encourages reuse.",
+   "page": 423
+  },
+  {
+   "level": "recall",
+   "q": "Compare broadcast hash, partitioned hash and map-side merge joins by their assumptions.",
+   "hint": "Size, partitioning, sorting.",
+   "answer": "Broadcast hash join assumes the small input fits in each mapper's memory; the large input can be arranged any way. Partitioned hash join assumes both inputs are partitioned by the same key, hash function and partition count, so each mapper loads only the matching partition. Map-side merge join adds that both inputs are also sorted by the key, so mappers merge incrementally without needing memory for a table.",
+   "page": 419
+  },
+  {
+   "level": "apply",
+   "q": "A job counts hits per URL. The log has a billion lines but only 50,000 distinct URLs. Hash table or sort pipeline? What if there are 2 billion distinct URLs?",
+   "hint": "Working set.",
+   "answer": "With 50,000 distinct URLs the working set is tiny, so an in-memory hash table is simpler and faster regardless of the billion lines. With 2 billion distinct URLs the table will not fit in memory, so use the sort-based approach: sorted chunks spill to disk and merge sequentially, then count adjacent runs. In a cluster, this becomes MapReduce with the URL as key and a reducer counting values.",
+   "page": 403
+  },
+  {
+   "level": "apply",
+   "q": "One state accounts for 40% of enrolments, and your per-state count job has one reducer far behind the rest. Diagnose and fix.",
+   "hint": "Hot key and two stages.",
+   "answer": "This is skew: all records for that state hash to one reducer, which becomes the straggler, and downstream jobs wait for it. Fix with two-stage grouping. In stage one, send records for hot keys to random reducers so each computes a partial count. In stage two, a second job groups the partial counts by state and adds them. More reducers alone would not help, because the key still hashes to one place.",
+   "page": 417
+  },
+  {
+   "level": "apply",
+   "q": "A teammate's job writes each result to the production database from inside the reducer. List three things that can go wrong and the alternative.",
+   "hint": "Throughput, overload, side effects.",
+   "answer": "Per-record network calls make the job crawl. Hundreds of parallel tasks can flood the database and slow user queries. Retried or speculatively executed tasks and partially finished jobs leave visible, duplicated or half-written data, since the framework cannot hide external side effects. Alternative: write output as immutable files in the job output directory, then bulk load them into the serving store, switching atomically with the ability to flip back to the old version.",
+   "page": 422
+  },
+  {
+   "level": "design",
+   "q": "Design a nightly pipeline for a national learning portal: raw partner progress files (large) plus a learner table (moderate) must produce state-wise and gender-wise completion counts for a dashboard. Choose join and grouping strategies, outputs and failure handling.",
+   "hint": "Join type, skew, immutable output, scheduler.",
+   "answer": "Land raw partner files unchanged in a distributed filesystem (data-lake style) and clean them in an ETL stage. Join progress with learners: if the learner table fits in memory, use a broadcast hash join; otherwise a reduce-side sort-merge join on learner ID. Group by state and gender, using two-stage aggregation for dominant states. Write results to a new dated output directory, validate against the previous run, then switch the dashboard to it atomically. A scheduler runs stages in order, retries failed tasks, and keeps old output for instant rollback.",
+   "page": 415
+  },
+  {
+   "level": "design",
+   "q": "A search feature for course discovery needs a fresh index every night over 5 million course records. Design the batch build and how it reaches the search servers.",
+   "hint": "Document-partitioned index, immutable files, atomic switch.",
+   "answer": "Mappers partition documents (say by hash of course ID), each reducer builds the index for its partition and writes immutable index files to the filesystem. Because the set is small and changes slowly, rebuild fully each night, which is easy to reason about: documents in, index out. Search servers copy the new files while serving the old, then switch atomically; if quality checks fail, they switch back. Incremental segment merging is an alternative for lower latency, covered later with streams.",
+   "page": 421
+  },
+  {
+   "level": "design",
+   "q": "You must compute PageRank-style influence scores over a skill-prerequisite graph with 50 million nodes. Would you use plain MapReduce, Pregel or a single machine? Justify.",
+   "hint": "Iteration, memory size, message traffic.",
+   "answer": "Plain MapReduce is poor: each iteration rereads and rewrites the whole graph. If the graph (50 million vertices plus edges, perhaps a few GB) fits in one machine's memory or disk, a single-machine algorithm or GraphChi-style tool is likely fastest, avoiding network messages. Only if it truly exceeds one machine would I use a Pregel-style engine (Giraph or Spark GraphX), accepting checkpointing and cross-machine message overhead. Measure first.",
+   "page": 436
+  },
+  {
+   "level": "design",
+   "q": "Choose between a dataflow engine and plain MapReduce for a 60-stage recommendation workflow on a shared cluster where low-priority work is sometimes killed. What would you consider?",
+   "hint": "Materialization, recovery, determinism.",
+   "answer": "Dataflow engines avoid writing 59 intermediate datasets to replicated storage, pipeline stages, and sort only when needed, so they are usually much faster. Their recovery relies on recomputing lost partitions, which is costly if tasks are killed often and the lineage is long, and demands deterministic operators (fixed random seeds, no clock use). Consider materializing selected expensive stages. On a cluster with frequent preemption, a hybrid may be best: pipelined in memory within stages, durable checkpoints between stages.",
+   "page": 432
+  }
+ ],
+ "quiz": [
+  {
+   "q": "Which metric usually matters most for a batch job?",
+   "options": [
+    "Response time seen by users",
+    "Availability of the endpoint",
+    "Throughput over the input size",
+    "Cache hit rate"
+   ],
+   "answer": 2,
+   "why": "Nobody waits on a batch job; the question is how fast it crunches through a dataset of a given size.",
+   "page": 400
+  },
+  {
+   "q": "In the Unix top-URL pipeline, why does the first sort come before uniq -c?",
+   "options": [
+    "uniq -c only counts adjacent equal lines",
+    "uniq -c needs numeric input",
+    "sort removes duplicates",
+    "head requires sorted input"
+   ],
+   "answer": 0,
+   "why": "uniq compares neighbours, so equal URLs must be made adjacent first.",
+   "page": 402
+  },
+  {
+   "q": "When is an in-memory hash table a poor choice for counting?",
+   "options": [
+    "When there are many log lines but few distinct keys",
+    "When the log is on SSD",
+    "When input is text",
+    "When distinct keys exceed memory"
+   ],
+   "answer": 3,
+   "why": "Memory depends on distinct keys; if they outgrow RAM, sorting with disk spill scales better.",
+   "page": 403
+  },
+  {
+   "q": "What is the shuffle in MapReduce?",
+   "options": [
+    "Randomly redistributing records for load balance",
+    "Partitioning mapper output by key hash, sorting and copying to reducers",
+    "Compressing output files",
+    "Reordering reducer output"
+   ],
+   "answer": 1,
+   "why": "It is deterministic: hash partition, sorted files, fetched and merged by reducers.",
+   "page": 411
+  },
+  {
+   "q": "Why are chained MapReduce jobs like commands writing temp files, not like pipes?",
+   "options": [
+    "They run on one machine",
+    "They cannot read each other's output",
+    "Output of each job is fully written to the filesystem before the next starts",
+    "The framework schedules them together"
+   ],
+   "answer": 2,
+   "why": "Jobs are linked by directory name and the next starts only after the previous completes.",
+   "page": 412
+  },
+  {
+   "q": "In a reduce-side sort-merge join, what is the purpose of secondary sort?",
+   "options": [
+    "Have the reducer see the profile record before the events for each key",
+    "Balance reducers",
+    "Remove duplicate events",
+    "Avoid the shuffle"
+   ],
+   "answer": 0,
+   "why": "The reducer can hold the profile in a variable and then stream the events against it.",
+   "page": 416
+  },
+  {
+   "q": "A single reducer is far slower because one key is huge. What helps?",
+   "options": [
+    "Add more reducers only",
+    "Disable the sort",
+    "Use fewer mappers",
+    "Send hot-key records to random reducers and aggregate in two stages"
+   ],
+   "answer": 3,
+   "why": "Hashing keeps the hot key at one reducer; random spreading plus a combining stage shares the load.",
+   "page": 417
+  },
+  {
+   "q": "Which condition makes a broadcast hash join feasible?",
+   "options": [
+    "Both inputs sorted by key",
+    "Small input fits in each mapper's memory",
+    "Both inputs same size",
+    "A secondary index exists"
+   ],
+   "answer": 1,
+   "why": "Each mapper loads the entire small input into a hash table and scans its block of the large input.",
+   "page": 419
+  },
+  {
+   "q": "Why is writing batch results straight into a live database a bad idea?",
+   "options": [
+    "Databases cannot accept batch writes",
+    "It breaks the sort",
+    "Per-record round trips, overload and visible side effects from retries",
+    "It loses immutability of HDFS"
+   ],
+   "answer": 2,
+   "why": "Retries and partial jobs leave externally visible effects, and parallel tasks can flood the database.",
+   "page": 422
+  },
+  {
+   "q": "What mostly explains MapReduce's tolerance for frequent task kills?",
+   "options": [
+    "Very unreliable disks",
+    "Memory shortage on all mappers",
+    "Network packet loss",
+    "Preemption by higher-priority work in shared clusters"
+   ],
+   "answer": 3,
+   "why": "Priority-based preemption in a mixed datacenter killed tasks far more often than hardware faults.",
+   "page": 428
+  },
+  {
+   "q": "What must dataflow engines require of operators to recover by recomputation?",
+   "options": [
+    "Deterministic output for the same input",
+    "Large memory",
+    "Sorted input",
+    "Output to HDFS"
+   ],
+   "answer": 0,
+   "why": "Otherwise recomputed data may differ from what downstream operators already consumed.",
+   "page": 432
+  },
+  {
+   "q": "Why is plain MapReduce inefficient for iterative graph algorithms?",
+   "options": [
+    "It cannot read graphs",
+    "Each iteration rereads and rewrites the entire dataset",
+    "It lacks sorting",
+    "It forbids loops in code"
+   ],
+   "answer": 1,
+   "why": "It does not know only a small part of the graph changed between iterations.",
+   "page": 434
+  }
+ ],
+ "quick_revision": [
+  "Batch jobs read bounded input and write derived output; measure throughput, not response time.",
+  "Unix pipeline: extract, sort, count adjacent, sort by count, head; each tool does one thing.",
+  "Working set is set by distinct keys; sort-based counting scales beyond memory via disk spill.",
+  "Composability comes from uniform byte interface, stdin/stdout, and separating logic from wiring.",
+  "HDFS: shared-nothing, commodity machines, NameNode metadata, replicated or erasure-coded blocks.",
+  "Mapper emits key-value pairs; reducer gets all values of one key; sort between them is implicit.",
+  "Shuffle: hash-partition per reducer, sorted local files, fetched and merged; deterministic.",
+  "Jobs chain by directory name; a scheduler starts the next only after success.",
+  "Joins and GROUP BY both rely on bringing all records of a key to one reducer.",
+  "Sort-merge join with secondary sort: profile record first, then events, no network calls.",
+  "Hot keys create straggler reducers; use skew join or two-stage aggregation.",
+  "Map-side joins skip shuffle: broadcast hash, partitioned hash, merge; each needs input assumptions.",
+  "Never write to production databases from tasks; build immutable files and bulk load with atomic swap.",
+  "Immutable input and replaceable output give human fault tolerance and safe task retries.",
+  "Hadoop favors raw data (schema-on-read), arbitrary code and many processing models over MPP's modeling.",
+  "MapReduce tolerates task kills mainly because shared clusters preempt low-priority work.",
+  "Dataflow engines pipeline operators, keep intermediates in memory, recompute lost data; need determinism.",
+  "Pregel: vertices keep state, exchange messages in synchronized rounds, checkpoint each iteration.",
+  "Declarative APIs let optimizers choose join algorithms and read only needed columns.",
+  "If a graph fits on one machine, a single-machine algorithm usually beats a cluster."
+ ],
+ "handson": [
+  {
+   "title": "Build the Unix top-URLs pipeline from composable functions",
+   "concept": "Simple log analysis",
+   "page": 401,
+   "goal": "See that each stage reads one stream and yields another, like awk | sort | uniq -c | sort -rn | head, and that a hash table gives the same answer.",
+   "lang": "python",
+   "code": "import random\nfrom itertools import groupby\n\nrandom.seed(7)\nPAGES = [\"/\", \"/courses\", \"/courses/ai-101\", \"/login\", \"/dashboard\", \"/cert\"]\nWEIGHTS = [20, 40, 25, 8, 5, 2]\n\ndef gen_log(n):\n    for i in range(n):\n        url = random.choices(PAGES, WEIGHTS)[0]\n        yield f'10.0.0.{i % 250} - - [28/Nov/2026:10:00:00 +0000] \"GET {url} HTTP/1.1\" 200 512'\n\ndef extract_url(lines):            # like awk '{print $7}'\n    for line in lines:\n        yield line.split()[6]\n\ndef sort_lines(lines):             # like sort\n    return iter(sorted(lines))\n\ndef uniq_c(lines):                 # like uniq -c: adjacent equal lines only\n    for key, grp in groupby(lines):\n        yield (sum(1 for _ in grp), key)\n\ndef sort_rn(pairs):                # like sort -rn\n    return iter(sorted(pairs, reverse=True))\n\ndef head(items, n):\n    for i, x in enumerate(items):\n        if i >= n:\n            return\n        yield x\n\npipeline = head(sort_rn(uniq_c(sort_lines(extract_url(gen_log(10000))))), 3)\nfor count, url in pipeline:\n    print(count, url)\n\n# Same answer with an in-memory hash table (works while distinct URLs fit in RAM)\ncounts = {}\nfor url in extract_url(gen_log(10000)):\n    counts[url] = counts.get(url, 0) + 1\nprint(\"hash-table top:\", max(counts, key=counts.get))",
+   "run": "python handson.py",
+   "expect": "Three lines of count and URL, most visited first (/courses at the top), then a hash-table check naming the same top URL.",
+   "try_next": "Raise distinct URLs to many thousands and compare memory use; sorting keeps working while the dictionary grows."
+  },
+  {
+   "title": "A tiny MapReduce: per-state enrolment counts",
+   "concept": "MapReduce job execution",
+   "page": 409,
+   "goal": "Watch map, partition by key hash, shuffle with sorted merge, and reduce produce counts.",
+   "lang": "python",
+   "code": "from collections import defaultdict\nimport zlib\n\nrecords = [\n    \"u1,Bihar\", \"u2,Kerala\", \"u3,Bihar\", \"u4,Assam\", \"u5,Kerala\", \"u6,Bihar\",\n    \"u7,Assam\", \"u8,Bihar\", \"u9,Goa\", \"u10,Kerala\", \"u11,Bihar\", \"u12,Goa\",\n]\nblocks = [records[0:4], records[4:8], records[8:12]]   # 3 input blocks -> 3 map tasks\nNUM_REDUCERS = 2\n\ndef mapper(line):\n    uid, state = line.split(\",\")\n    yield (state, 1)\n\ndef reducer(key, values):\n    yield (key, sum(values))\n\ndef partition(key):                  # same hash -> same reducer, always\n    return zlib.crc32(key.encode()) % NUM_REDUCERS\n\n# map phase: each mapper writes one sorted file per reducer\nmap_outputs = []\nfor block in blocks:\n    files = defaultdict(list)\n    for line in block:\n        for k, v in mapper(line):\n            files[partition(k)].append((k, v))\n    map_outputs.append({r: sorted(f) for r, f in files.items()})\n\n# shuffle: reducer r fetches its file from every mapper, then merges by key\nfor r in range(NUM_REDUCERS):\n    fetched = sorted(kv for out in map_outputs for kv in out.get(r, []))\n    groups = defaultdict(list)\n    for k, v in fetched:\n        groups[k].append(v)\n    for k in sorted(groups):\n        for row in reducer(k, groups[k]):\n            print(f\"reducer {r}:\", row)",
+   "run": "python handson.py",
+   "expect": "Four state totals split across two reducers (Assam 2, Kerala 3, Bihar 5, Goa 2); each key appears in exactly one reducer.",
+   "try_next": "Change NUM_REDUCERS to 3 and see keys move between reducers, yet each key still lands in just one."
+  },
+  {
+   "title": "Sort-merge join vs broadcast hash join",
+   "concept": "Reduce-side and map-side joins",
+   "page": 415,
+   "goal": "Show that both strategies produce identical joined rows, one via sorted tagged records, the other via an in-memory table.",
+   "lang": "python",
+   "code": "import random\nfrom collections import defaultdict\n\nrandom.seed(1)\nusers = {uid: 1950 + uid % 50 for uid in range(1, 101)}          # user_id -> birth year\nevents = [(random.randint(1, 100), f\"/page{random.randint(1, 4)}\") for _ in range(2000)]\n\n# Reduce-side sort-merge join: mappers tag records, shuffle groups by user id,\n# reducer sees the user record first (secondary sort), then the events.\nmapped = [(uid, 0, yr) for uid, yr in users.items()]               # 0 = user record\nmapped += [(uid, 1, url) for uid, url in events]                   # 1 = activity event\nmapped.sort()                                                      # the shuffle's sort\nsm_result = []\ncurrent, birth = None, None\nfor uid, kind, val in mapped:\n    if kind == 0:\n        current, birth = uid, val\n    elif uid == current:\n        sm_result.append((val, birth))\n\n# Map-side broadcast hash join: small side loaded in memory, large side scanned.\ntable = dict(users)                                                # broadcast copy\nbh_result = [(url, table[uid]) for uid, url in events]\n\nprint(\"rows:\", len(sm_result), len(bh_result))\nprint(\"same rows:\", sorted(sm_result) == sorted(bh_result))\nby_page = defaultdict(list)\nfor url, yr in bh_result:\n    by_page[url].append(2026 - yr)\nfor url in sorted(by_page):\n    print(url, \"avg age\", round(sum(by_page[url]) / len(by_page[url]), 1))",
+   "run": "python handson.py",
+   "expect": "rows: 2000 2000, same rows: True, then average viewer age per page; both joins agree.",
+   "try_next": "Make the user table much bigger than events and consider why the broadcast copy would stop being practical."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "India public platform",
+   "system": "National identity enrolment analytics (illustrative)",
+   "concept": "Grouping and skew",
+   "page": 417,
+   "how": "Daily enrolment records from thousands of centres are grouped by state and district to feed progress reports. A few large states dominate counts, so naive grouping creates straggler reducers (illustrative).",
+   "lesson": "Aggregates by geography are skewed; plan two-stage grouping."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "Railway reservation nightly reports (illustrative)",
+   "concept": "Batch vs service",
+   "page": 399,
+   "how": "Live booking is an online service judged on response time, while overnight revenue and occupancy reports scan all bookings as batch jobs judged on completion time (illustrative).",
+   "lesson": "Separate the interactive path from heavy offline analytics."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Search engine index builds",
+   "concept": "Batch output as search index",
+   "page": 421,
+   "how": "The original use of MapReduce at a major search company was to build search indexes in a workflow of five to ten jobs. Reducers each build an index partition as immutable files.",
+   "lesson": "Build immutable artifacts in batch, then serve them read-only."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Spark and Flink data platforms",
+   "concept": "Dataflow engines",
+   "page": 430,
+   "how": "Modern data teams run multi-stage pipelines in Spark or Flink, pipelining operators and avoiding writing every intermediate result to HDFS, while the initial input and final output still live in distributed storage.",
+   "lesson": "Materialize inputs and outputs; pipeline everything in between."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "National learning portal dashboards",
+   "concept": "Joins, immutable outputs",
+   "page": 416,
+   "how": "A nightly job joins partner progress events with the learner table to produce state-wise and women's participation counts, written to a new dated folder and compared with the previous run before the public dashboard switches (illustrative, around a crore learners).",
+   "lesson": "Publish by swapping validated immutable output, with the previous run for rollback."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Reconciling partner counts",
+   "concept": "Reduce-side join",
+   "page": 415,
+   "how": "Partners supply files of completions; a sort-merge join on learner and course ID against the portal's records finds mismatches in bulk, instead of calling the database once per row (illustrative).",
+   "lesson": "Bulk joins by key beat per-record lookups for reconciliation."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Post office sorting",
+   "concept": "Shuffle by key",
+   "page": 416,
+   "how": "Mail is first sorted into bags by destination PIN prefix, bags are shipped, then merged and sorted again locally. The destination key works as an address, as in MapReduce (for example).",
+   "lesson": "A key acts as an address to route related items together."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Job writes directly into a production database",
+   "concept": "Output side effects",
+   "page": 422,
+   "how": "A batch job with hundreds of parallel tasks writing to a live database can overload it and slow user queries; retries then leave duplicates or half-written data (a failure pattern described in the chapter; the scenario is illustrative).",
+   "lesson": "Do not write to live stores from tasks; bulk load immutable files."
+  }
+ ],
+ "connections": [
+  "Ch 3 Storage and Retrieval: sorted segment files and merging explain why sorting scales past memory; column storage helps declarative batch engines.",
+  "Ch 2 Data Models: joins, star schemas and declarative query languages reappear as join algorithms and optimizers.",
+  "Ch 5 Replication: HDFS replication and erasure coding are the same fault-tolerance idea applied to files.",
+  "Ch 6 Partitioning: hash partitioning by key, skew and hot spots decide how mappers and reducers split work.",
+  "Ch 11 Stream Processing: unbounded input replaces bounded input, giving low-latency versions of the same joins and groupings."
+ ],
+ "interview": [
+  {
+   "q": "Design a nightly analytics pipeline for a large public portal with billions of events.",
+   "points": [
+    "Land raw events immutably in distributed storage",
+    "Join with dimension tables: broadcast if small, sort-merge otherwise",
+    "Handle hot keys with two-stage aggregation",
+    "Write dated immutable outputs, validate, swap atomically",
+    "Scheduler with retries and dependency order"
+   ]
+  },
+  {
+   "q": "Explain how MapReduce executes a word count across a cluster.",
+   "points": [
+    "Input blocks give map tasks, run near the data",
+    "Mapper emits (word,1), hash-partitioned per reducer",
+    "Sorted files fetched in the shuffle and merged",
+    "Reducer sums values per key; output to filesystem",
+    "Failed tasks retried safely because input immutable"
+   ]
+  },
+  {
+   "q": "Reduce-side vs map-side join: how do you choose?",
+   "points": [
+    "Reduce-side works on any input but pays sort and shuffle",
+    "Broadcast when one side fits in memory",
+    "Partitioned or merge join when both are co-partitioned or sorted",
+    "Data layout metadata matters",
+    "Declarative optimizers can choose"
+   ]
+  },
+  {
+   "q": "Why have Spark and Flink largely replaced MapReduce, and what is lost?",
+   "points": [
+    "No forced materialization between stages",
+    "Sort only where required, pipelined operators",
+    "In-memory intermediates, locality-aware scheduling",
+    "Recovery by recomputation needs determinism",
+    "MapReduce is more robust under frequent preemption"
+   ]
+  },
+  {
+   "q": "How should batch results be served to an online application?",
+   "points": [
+    "Do not write per record from tasks",
+    "Build immutable files and bulk load",
+    "Atomic switch, quick rollback",
+    "Search indexes and key-value stores as examples",
+    "Idempotent, repeatable regeneration"
+   ]
+  }
+ ]
+}
