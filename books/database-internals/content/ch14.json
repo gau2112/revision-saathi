@@ -1,0 +1,999 @@
+{
+ "id": "ch14",
+ "title": "Consensus (part 1): Broadcast, ZAB, Paxos and its variants, Raft begins",
+ "pages": [
+  435,
+  475
+ ],
+ "minutes": 70,
+ "big_idea": "Consensus lets crash-prone machines agree on one value or one ordered log. Every protocol here, from ZAB to Paxos and its variants to Raft, stays safe because any two quorums that matter share a node that carries past decisions forward; liveness depends on leaders, timeouts and backoff.",
+ "why_it_matters": "Every replicated database, lock service and coordination store (ZooKeeper, etcd, Spanner's Paxos groups) is built on these ideas. Senior design discussions test whether you know what quorum sizes buy, why leader reads can be stale, and what breaks when a leader dies mid-round.",
+ "eli5": "Picture a housing society committee choosing a paint colour by passing slips. A secretary numbers each round; members promise to ignore older rounds and tell the secretary any colour they already said yes to. If a secretary falls ill halfway, the next one must carry forward a colour a member already backed. As long as more than half the members answer, the society never ends up with two colours, though a quarrel between two secretaries can delay the decision.",
+ "walkthrough": [
+  {
+   "concept": "Consensus: agree, valid, terminate",
+   "section": "Consensus",
+   "page": 435,
+   "explain": "Consensus lets a group of processes settle on one value even though some of them may crash. FLP (Ch 8) says no algorithm can promise this in bounded time on a fully asynchronous network, because a slow process looks exactly like a dead one. Practical algorithms therefore split the job: the algorithm itself guarantees safety however slow the network is, and an outside failure detector supplies liveness. When the detector is wrong, the algorithm may wait or restart, but it never decides wrongly. Three properties define consensus. Agreement: every correct (not crashed) process decides the same value. Validity: the decided value was really proposed by someone, which rules out the cheat of always deciding a fixed default. Termination: every correct process eventually decides. With consensus you can order events and move replicas from one value to the next without clients ever seeing a contradiction.",
+   "example": "Five friends picking a restaurant: all must name the same place (agreement), it must be one somebody suggested (validity), and the chat must actually end (termination).",
+   "pitfall": "Thinking agreement is enough; without validity, 'always decide 0' agrees perfectly and is useless.",
+   "remember": "Consensus needs agreement, validity and termination; failure detection supplies the liveness."
+  },
+  {
+   "concept": "From best-effort to reliable broadcast",
+   "section": "Broadcast",
+   "page": 437,
+   "explain": "Broadcast spreads a message from one process to a group; it is the plumbing under replication and under consensus itself. Best-effort broadcast puts all responsibility on the sender: if the sender crashes halfway, some nodes have the message, others never will, and nobody notices. Reliable broadcast promises that all correct processes end up with the same set of messages even if the sender dies mid-send. The naive way combines a failure detector with flooding: every process that receives a message forwards it to every other process it knows. If the source crashes, the receivers carry on spreading it. The price is roughly N squared messages for N recipients, which is why designers look for cheaper schemes. Gossip from Ch 12 is a probabilistic relative of the same idea.",
+   "example": "A coordinator pushes a config change to four replicas and crashes after reaching two; with flooding, those two forward it to the other two, so all four converge.",
+   "diagram": "Best effort: S -> A, B   (S crashes)   C, D never hear\n\nReliable (flooding):\n  S -> A, B        (S crashes)\n  A -> B, C, D     every receiver re-sends\n  B -> A, C, D\n  Result: A, B, C, D all deliver   cost ~ N^2 msgs",
+   "pitfall": "Reliable broadcast fixes which messages arrive, not the order in which different nodes see them.",
+   "remember": "Reliable broadcast gives every correct node the same messages, even if the sender dies."
+  },
+  {
+   "concept": "Atomic broadcast and virtual synchrony",
+   "section": "Atomic Broadcast",
+   "page": 439,
+   "explain": "Reliable broadcast agrees on the set of messages; atomic broadcast, also called total order multicast, agrees on the sequence too. It has two properties: atomicity, where every non-failed process delivers a message or none does, and order, where all of them deliver messages in the same order. Order is what lets replicas apply identical writes and end in identical states. Virtual synchrony extends this to a group whose membership changes. Messages belong to a group view; a member may receive a message early, but it counts as delivered only once every member of that view has it, and a view change is a barrier no message crosses. Many total-order schemes simply let one sequencer process stamp the order: simple and fast, since no per-message agreement is needed, and scalable by partitioning, but liveness then hinges on detecting the sequencer's crash. Virtual synchrony is sound yet rarely used commercially.",
+   "example": "Two clients send 'x=1' and 'x=2' at the same moment; with only reliable broadcast replica A may end at 1 and replica B at 2, while atomic broadcast makes both end on the same value.",
+   "diagram": "Reliable:  A gets m1,m2   B gets m2,m1  (same set)\nAtomic:    A gets m1,m2   B gets m1,m2  (same set+order)\n\nVirtual synchrony\n view 1 {A,B,C}: m5 delivered only once A,B,C have it\n ---- view change: C leaves (barrier) ----\n view 2 {A,B}:   new messages tagged with view 2",
+   "pitfall": "Atomic here is not transactional rollback; it means all-or-none delivery plus one shared order.",
+   "remember": "Atomic broadcast is reliable delivery plus the same delivery order on every node."
+  },
+  {
+   "concept": "ZAB: discovery, sync, broadcast",
+   "section": "Zookeeper Atomic Broadcast (ZAB)",
+   "page": 442,
+   "explain": "ZooKeeper's atomic broadcast has a temporary leader and followers; time is cut into epochs with at most one leader each. Any election method may nominate a prospective leader, because safety comes from the later steps. Worked example: five servers, quorum 3. The epoch-1 leader L dies after entry 4 was acknowledged by L, F1 and F2 (committed); F3 holds entries 1-2 and F4 only entry 1. (1) Discovery: prospective leader F1 learns everyone's epoch, proposes epoch 2, and followers reply with their latest transaction and stop accepting epoch-1 proposals. If F1 cannot reach a quorum, another election runs. (2) Synchronization: F1 proposes itself as epoch-2 leader, collects acknowledgements, and brings F3 and F4 up to entry 4 before anything new is delivered. (3) Broadcast: client writes become proposals; a quorum of acknowledgements commits each, in order. If the leader stops hearing heartbeats from a quorum, it steps down and a new election begins.",
+   "example": "Recovery copies missing entries from just one up-to-date follower, and a steady-state write needs only two message rounds: propose with acknowledgements, then commit.",
+   "diagram": "Epoch 1 leader L dies.  F1,F2=[1..4] F3=[1,2] F4=[1]\n1 Discovery  F1 asks epochs; proposes epoch 2\n             followers send last tx; refuse epoch 1\n2 Sync       F1: 'I lead epoch 2' -> acks from quorum\n             send 3,4 to F3; send 2,3,4 to F4\n3 Broadcast  propose e2#1 -> quorum acks -> commit\n             (like 2PC where nobody can vote no)",
+   "pitfall": "The election is only a performance step; ZAB is safe because followers obey only the established epoch's leader.",
+   "remember": "ZAB elects, syncs followers to the newest history, then broadcasts in quorum-acknowledged order."
+  },
+  {
+   "concept": "Paxos roles and proposal numbers",
+   "section": "Paxos",
+   "page": 445,
+   "explain": "Atomic broadcast and consensus are equivalent problems in an asynchronous system with crash failures, so the same ideas keep returning. Paxos, published by Lamport and later retold in plainer words, has three roles. Proposers take a client's value and try to get it voted through. Acceptors vote; there are several for fault tolerance, but only a majority must answer for progress. Learners act as replicas that store the outcome. In practice one process usually plays all three roles. Every proposal carries a value and a unique, ever-increasing proposal number, often built as a pair of a counter (or timestamp) and a node ID, so that ties break by ID. The number gives all attempts a total order and lets an acceptor tell a newer attempt from a stale one.",
+   "example": "Node 2 on its fifth attempt might use (5, 2); node 3's (5, 3) outranks it, and (6, 1) outranks both.",
+   "pitfall": "If two proposers could ever use the same number, acceptors could not tell their attempts apart; the node ID prevents that.",
+   "remember": "Paxos has proposers, acceptors and learners; unique rising proposal numbers order every attempt."
+  },
+  {
+   "concept": "Prepare/Promise, then Accept!",
+   "section": "Paxos Algorithm",
+   "page": 447,
+   "explain": "Classic Paxos decides one value in two phases. Phase 1 (voting): the proposer sends Prepare(n) to a majority. An acceptor that has promised nothing higher promises to ignore lower numbers, and if it has already accepted a proposal it reports it as Promise(m, v). If it has promised a higher number, it says so. Phase 2 (replication): with a majority of promises, the proposer sends Accept!(n, v), where v must be the value of the highest-numbered accepted proposal in the replies, or its own value only when no reply carried one. An acceptor accepts unless it has since promised a number above n; when it rejects, it returns the highest number it has seen. Acceptors tell learners, and a learner knows the decision once a majority accepted. The forced choice of value in phase 2 is the heart of safety: once a value may have been chosen, every later proposer carries it forward.",
+   "example": "If A2 had earlier accepted (0, V0), its promise carries that pair, so P1 must send Accept!(1, V0) rather than its own V1.",
+   "diagram": "P1, n=1, value V1; acceptors A1 A2 A3\n1 P1 -> A1,A2,A3 : Prepare(1)\n2 A1,A2 -> P1    : Promise(1, none)   majority\n3 P1 -> A1,A2,A3 : Accept!(1, V1)\n4 A1,A2 accept   -> learners: V1 decided\nFailure at any step: A3 down -> still a majority\nP1 dies after 2 -> nothing accepted, next P is free\nP1 dies during 3 -> see failure scenarios step",
+   "pitfall": "A proposer cannot always push its own value; it must adopt the highest-numbered value any promiser reports.",
+   "remember": "Phase 1 wins promises and learns old values; phase 2 asks a majority to accept."
+  },
+  {
+   "concept": "Quorums: overlap guarantees safety",
+   "section": "Quorums in Paxos",
+   "page": 450,
+   "explain": "A quorum is the smallest number of votes that lets a step proceed, usually a majority. Any two majorities share at least one member, and that shared node acts as a witness: it carries knowledge of an earlier accepted value into a later round. Paxos stays safe under any number of failures: it may stop, but it never decides two values. Liveness is different: to survive f crashed processes you need 2f + 1 in total, leaving f + 1 to form a majority. Quorums describe only when you may stop waiting. You can send messages to every node, and some systems deliberately send redundant requests (speculative execution) so a slow node does not hold them up, but you proceed as soon as a quorum has answered. Waiting for every node would let one slow machine stall the whole system.",
+   "example": "Five acceptors survive two crashes, because any three alive still form a majority; with three crashed, Paxos stalls but stays correct.",
+   "diagram": "N=5  majority=3  tolerates f=2\n{A1,A2,A3} and {A3,A4,A5} share A3  <- the witness\n3 crashed -> only 2 alive -> blocked, never wrong\nsend to all 5, but continue after any 3 replies",
+   "pitfall": "More replicas do not make Paxos safer; they raise how many crashes it survives while still making progress.",
+   "remember": "Majorities always overlap, so safety holds under any failures; progress needs a live majority."
+  },
+  {
+   "concept": "Failures mid-round and dueling proposers",
+   "section": "Failure Scenarios",
+   "page": 451,
+   "explain": "Three scenarios with acceptors A1-A3 show why safety holds. (a) P1 finishes phase 1 with number 1 but crashes after Accept!(1, V1) reached only A1. P2 starts round 2 and hears from A1 and A2; A1 reports (1, V1), so P2 must commit V1, and P1's client may never hear the result. (b) Same crash, but A2 and A3 answer P2 first; neither holds a value, so P2 commits its own V2. V1 was never on a majority, so nothing is contradicted, and any later proposer that reaches A1 sees (1, V1) and (2, V2) and keeps V2, the higher. (c) A1 accepts V1 and then crashes too; P2 commits without A1, and A1's older value is later overruled. Dueling: P1 prepares 1, P2 prepares 2 so P1's Accept! fails, P1 prepares 3 so P2's fails, and so on. This livelock is broken by random backoff.",
+   "example": "In scenario (a) the client of P1 sees a timeout even though V1 was decided, so its retry must be safe to repeat.",
+   "diagram": "(a) P1 Prep(1) ok; Accept!(1,V1) -> A1 only; P1 dies\n    P2 Prep(2)->A1,A2; A1: (1,V1)  => Accept!(2,V1)\n(b) P2 Prep(2)->A2,A3; nothing seen => Accept!(2,V2)\n    P3 later: A1 (1,V1), A2 (2,V2)  => keeps V2\nDuel: P1 Prep1 | P2 Prep2 | P1 Acc1 REJECTED\n      P1 Prep3 | P2 Acc2 REJECTED | P2 Prep4 ...\nFix:  random backoff; one sleeps, the other wins",
+   "pitfall": "A value accepted by a single acceptor is not yet chosen; only acceptance by a majority makes it final.",
+   "remember": "A value on a majority is never lost; dueling proposers need random backoff."
+  },
+  {
+   "concept": "Multi-Paxos: stable leader, leases, log",
+   "section": "Multi-Paxos",
+   "page": 454,
+   "explain": "Running both phases for every value wastes a round trip. Multi-Paxos makes one proposer a distinguished leader: it runs phase 1 once and then goes straight to Accept! for each new value. Reads are subtle. In classic Paxos a read must itself be a Paxos round, because another proposer may have changed the state unseen. A Multi-Paxos leader replaced without its knowledge could serve stale data and break linearizability. Leases help: the leader keeps renewing them, and participants promise not to accept another leader while a lease lasts, so the leader can read locally. Leases are a performance trick resting on bounded clock drift, not a correctness guarantee. Single-decree Paxos behaves like a write-once register; Multi-Paxos is an append-only log of such slots, kept durably, applied to the state machine, then snapshotted and truncated together atomically.",
+   "example": "A leader holding a 10-second lease answers reads from memory; if its clock runs slow and it still trusts an expired lease, a new leader may already have accepted writes (illustrative numbers).",
+   "diagram": "Classic: [Prep|Accept] [Prep|Accept] [Prep|Accept]\nMulti:   [Prep once] Accept s1, Accept s2, Accept s3\nLog:     s1 x:=1 | s2 y:=5 | s3 x:=2 | ...\n         snapshot + truncate together, atomically",
+   "pitfall": "Reading from 'the leader' without a lease or quorum check can return stale data after a silent leader change.",
+   "remember": "Multi-Paxos skips phase 1 under a stable leader; leases speed reads but need bounded clocks."
+  },
+  {
+   "concept": "Fast Paxos: bigger quorums, fewer hops",
+   "section": "Fast Paxos",
+   "page": 456,
+   "explain": "Fast Paxos removes one round trip by letting proposers send values straight to acceptors instead of through the leader. The price is size: to tolerate f failures it needs 3f + 1 acceptors and quorums of 2f + 1, against 2f + 1 acceptors and quorums of f + 1 in classic Paxos. Rounds are classic or fast. In a fast round, a coordinator that is free to pick any value sends a special Any message instead, and acceptors then accept whatever a proposer sends them directly. Worked example, f = 1: four acceptors, fast quorum 3. Proposers X and Y send 'a' and 'b' at the same time; A1 and A2 get 'a', A3 and A4 get 'b'. Neither value reaches 3 votes, a collision, so the coordinator runs a new classic round and acceptors converge. Under heavy contention collisions are common, and the extra replicas and messages can make Fast Paxos slower than classic.",
+   "example": "With f = 2 you need 7 acceptors and must hear from 5, compared with 5 acceptors and 3 replies in classic Paxos.",
+   "diagram": "f=1:  classic N=3 quorum 2  |  fast N=4 quorum 3\nFast round (coordinator sent Any):\n  X:a -> A1,A2      Y:b -> A3,A4\n  votes a=2, b=2, need 3  -> COLLISION\n  coordinator starts classic round -> one value\nNo clash: X:a -> A1..A4, 3 replies -> decided",
+   "pitfall": "Fewer message steps do not guarantee lower latency; collisions and larger quorums can make it slower.",
+   "remember": "Fast Paxos saves a hop but needs 3f+1 acceptors and quorums of 2f+1."
+  },
+  {
+   "concept": "EPaxos: leaderless, dependency-ordered commits",
+   "section": "Egalitarian Paxos",
+   "page": 458,
+   "explain": "A single leader is both a failure point (nothing proceeds while a new one is elected) and a hotspot. Partitioning the key space is one remedy; Egalitarian Paxos is another. Generalized Paxos proposed that commands which do not interfere need no mutual ordering, and EPaxos was its first implementation. Any replica may lead its own command. In Pre-Accept it attaches dependencies, the interfering commands it knows of whether committed or not, plus a sequence number above theirs, and sends it to a fast quorum. Two commands interfere only if running them in opposite orders gives different results. If the replies agree on dependencies, the leader commits at once (fast path). Otherwise it merges the dependency lists, raises the sequence number and runs an Accept round before committing (slow path). The book gives a fast quorum of ceil(3f/4) and an Accept round of floor(f/2) + 1. (Extra context: the original EPaxos paper, with N = 2F + 1 replicas, uses a fast quorum of F + floor((F + 1) / 2) and a slow-path quorum of F + 1. For N = 5 (F = 2), that is 3 and 3. Quote the paper's numbers in an interview.) Replicas execute committed commands in dependency order.",
+   "example": "'x=1' and 'y=2' never interfere, so both can commit on the fast path in parallel; 'x=1' and 'x=x+1' do, so one must list the other as a dependency.",
+   "diagram": "P1: PreAccept(1,{}) -> P2,P3: logs empty -> COMMIT fast\nP5: PreAccept(2,{}) -> P4,P3\n    P4 replies {}       P3 replies {1}\n    deps differ -> Accept(2,{1}) -> acks -> COMMIT slow\nExecution on every replica: 1 before 2",
+   "pitfall": "No global leader does not mean no coordination: workloads full of conflicting commands push most of them onto the slow path.",
+   "remember": "EPaxos lets any replica lead; only interfering commands need ordering through dependencies."
+  },
+  {
+   "concept": "Flexible Paxos: Q1 + Q2 > N",
+   "section": "Flexible Paxos",
+   "page": 462,
+   "explain": "Classic Paxos uses majorities everywhere, but the real need is narrower: each phase-1 (election) quorum must overlap each phase-2 (accept) quorum. With N acceptors, Q1 + Q2 > N is enough, and phase-2 quorums need not overlap one another, mirroring R + W > N from Ch 11. Phase 2 runs on every write and phase 1 rarely, so shrink Q2 and set Q1 = N - Q2 + 1. Worked example: N = 5, Q1 = 4, Q2 = 2. Leader L1 was elected by A1-A4 and replicates one write to A1, A2 and the next to A3, A4; disjoint sets are fine. If L1 is silently replaced, the new leader's four-node election quorum must include a member of each pair, so it learns both writes. Failures: while L1 stays leader, replication survives three dead nodes; with two nodes dead, no new leader can be elected. Vertical Paxos and Lampson's out and decision quorums use related ideas.",
+   "example": "N = 5 with Q1 = 3 and Q2 = 2 is unsafe: election quorum {A1, A2, A3} and accept quorum {A4, A5} share nobody.",
+   "diagram": "N=5  Q1=4 (election)  Q2=2 (each write)  4+2 > 5\nL1 elected by {A1,A2,A3,A4}\n  w1 -> {A1,A2} ack     w2 -> {A3,A4} ack\nL2 needs 4 of 5: hits {A1,A2} and {A3,A4}\n  -> L2 learns w1 and w2\nQ1=3,Q2=2: {A1,A2,A3} vs {A4,A5}: no overlap, UNSAFE",
+   "pitfall": "It is a trade, not a free win: a smaller Q2 means more nodes must be alive whenever a new leader is needed.",
+   "remember": "Only election and accept quorums must intersect, so Q1 + Q2 > N is enough."
+  },
+  {
+   "concept": "Paxos as write-once registers",
+   "section": "Generalized Solution to Consensus",
+   "page": 464,
+   "explain": "A recent restatement of single-decree Paxos drops roles altogether. Each server holds numbered write-once registers that are unwritten, hold a value, or hold nil. Registers with the same index across servers form a register set with quorums, and each quorum is in one state: Any (could still decide anything), Maybe v (if it decides, only v), None (cannot decide) or Decided v. A client keeps a state table and obeys rules: output a value only after reading it from a quorum of one register set; write only values it was given or has read; never write anything letting two quorums of a set decide differently or overriding decisions in earlier sets. Phase 1 sends P1A(r): servers set unwritten registers below r to nil and return what is written; with a majority, the client takes the value from the highest-indexed written register, else its own. Phase 2 sends P2A(r, v); a majority reply means decided. Any failure restarts phase 1.",
+   "example": "Three servers with majority quorums: C0 reads empty registers from S0 and S1 and writes V to R0 on both, so {S0, S1} is Decided V, the other quorums are Maybe V, and C1 must also choose V.",
+   "pitfall": "Setting lower registers to nil is the analogue of rejecting lower ballots; it does not destroy decided data.",
+   "remember": "Paxos can be seen as quorums of write-once registers moving from Any to Decided."
+  },
+  {
+   "concept": "Raft: leader-first consensus (start)",
+   "section": "Raft",
+   "page": 468,
+   "explain": "Raft (2013) was designed to be easy to understand and came with a reference implementation, LogCabin. Each node keeps a log of commands; identical logs applied in order give identical state machines. The leader is central. A follower (everyone starts here) persists entries; a candidate asks for votes; the leader serves clients for one term. Terms are increasing numbers, and a node that sees a higher term adopts it. A follower that hears no heartbeat within its election timeout becomes a candidate and sends RequestVote with its term and last log entry. Each node votes once per term and refuses a candidate whose log is less current (lower last term, or shorter log at the same term). A majority wins. The leader sends AppendEntries with its term, the index and term of the preceding entry, and new entries; once a majority stores an entry it commits, together with all earlier entries. Randomized timeouts break split votes. Unit 15 continues.",
+   "example": "Leader P1 in term 3 appends x = 8; two of four followers persist it, so three of five nodes hold it, P1 marks it committed, and later messages tell followers.",
+   "diagram": "Follower --timeout--> Candidate --majority--> Leader\n    ^          higher term seen: step down       |\n    +--------------------------------------------+\nLeader P1 (term 3) appends x=8\n AppendEntries(t3, prev=idx4/t2, [x=8]) -> P2..P5\n P2,P3 ack -> 3 of 5 hold it -> committed",
+   "pitfall": "The leader never copies entries from followers; it only appends to its own log and overwrites followers' uncommitted tails.",
+   "remember": "Raft centres on a per-term leader that appends entries and commits them by majority."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Classic Paxos vs Multi-Paxos vs EPaxos",
+   "page": 458,
+   "options": [
+    {
+     "name": "Classic Paxos",
+     "good": "No standing leader to lose; any proposer may start a round.",
+     "bad": "Two phases per value; dueling proposers can livelock.",
+     "use_when": "Rare, one-off decisions such as electing a coordinator."
+    },
+    {
+     "name": "Multi-Paxos",
+     "good": "One phase per value under a stable leader; high throughput, fewer messages.",
+     "bad": "Leader is a hotspot and a pause point during re-election; reads need leases or quorum.",
+     "use_when": "Replicated logs with a steady write stream from one region."
+    },
+    {
+     "name": "EPaxos",
+     "good": "Any replica leads; non-interfering commands commit on the fast path in parallel.",
+     "bad": "Complex; conflicting commands need a slow path and dependency-ordered execution.",
+     "use_when": "Multi-region writes to mostly different keys."
+    }
+   ]
+  },
+  {
+   "topic": "Classic vs Fast Paxos",
+   "page": 456,
+   "options": [
+    {
+     "name": "Classic Paxos",
+     "good": "2f + 1 acceptors, quorums of f + 1; no collisions.",
+     "bad": "Values travel through the coordinator, an extra hop.",
+     "use_when": "Contended workloads or most production systems."
+    },
+    {
+     "name": "Fast Paxos",
+     "good": "Saves one round trip when proposers do not collide.",
+     "bad": "3f + 1 acceptors, quorums of 2f + 1; collisions cost recovery rounds; may be slower overall.",
+     "use_when": "Low contention, latency-critical decisions."
+    }
+   ]
+  },
+  {
+   "topic": "Majority quorums vs Flexible Paxos quorums",
+   "page": 462,
+   "options": [
+    {
+     "name": "Majority everywhere",
+     "good": "Elections and replication both survive any minority failing.",
+     "bad": "Every write waits for a majority.",
+     "use_when": "Leaders change often or failures are common."
+    },
+    {
+     "name": "Flexible (large Q1, small Q2)",
+     "good": "Writes wait for fewer replies; replication survives N - Q2 failures.",
+     "bad": "Electing a new leader needs Q1 live nodes, so fewer failures block elections.",
+     "use_when": "Stable leader, latency-sensitive writes, rare elections."
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Consensus",
+   "meaning": "Processes agree on one proposed value despite crashes: agreement, validity and termination.",
+   "page": 435
+  },
+  {
+   "term": "Correct process",
+   "meaning": "A process that has not crashed and keeps executing the algorithm's steps.",
+   "page": 435
+  },
+  {
+   "term": "Best-effort broadcast",
+   "meaning": "Sender alone delivers to all targets; if it crashes midway, the gap is silent.",
+   "page": 437
+  },
+  {
+   "term": "Reliable broadcast",
+   "meaning": "All correct processes deliver the same set of messages, even if the sender crashes.",
+   "page": 437
+  },
+  {
+   "term": "Atomic broadcast",
+   "meaning": "Reliable broadcast plus one delivery order everywhere; also called total order multicast.",
+   "page": 439
+  },
+  {
+   "term": "Virtual synchrony",
+   "meaning": "Ordered group messaging for changing membership; messages are delivered within a view, view changes act as barriers.",
+   "page": 440
+  },
+  {
+   "term": "Sequencer",
+   "meaning": "A single process that decides message order, avoiding per-message agreement but needing failure detection.",
+   "page": 440
+  },
+  {
+   "term": "Epoch (ZAB)",
+   "meaning": "Monotonically numbered period of time with at most one leader.",
+   "page": 442
+  },
+  {
+   "term": "Proposer / acceptor / learner",
+   "meaning": "Paxos roles: suggests values, votes on them, stores decided outcomes. Often one process plays all three.",
+   "page": 445
+  },
+  {
+   "term": "Proposal number (ballot)",
+   "meaning": "Unique, increasing number on each proposal, often counter plus node ID; orders attempts.",
+   "page": 445
+  },
+  {
+   "term": "Quorum",
+   "meaning": "Minimum number of votes needed for a step to proceed; usually a majority.",
+   "page": 450
+  },
+  {
+   "term": "Dueling proposers",
+   "meaning": "Proposers repeatedly pre-empt each other with higher numbers so none finishes; fixed with random backoff.",
+   "page": 453
+  },
+  {
+   "term": "Multi-Paxos",
+   "meaning": "Paxos with a stable distinguished leader that skips phase 1 for successive values.",
+   "page": 454
+  },
+  {
+   "term": "Lease",
+   "meaning": "Time-limited promise that no other leader will be accepted; allows local reads if clocks stay roughly in sync.",
+   "page": 454
+  },
+  {
+   "term": "Fast Paxos",
+   "meaning": "Variant letting proposers reach acceptors directly; 3f+1 acceptors, quorums of 2f+1.",
+   "page": 456
+  },
+  {
+   "term": "Collision",
+   "meaning": "In a Fast Paxos fast round, acceptors receive different values; coordinator must run a recovery round.",
+   "page": 457
+  },
+  {
+   "term": "EPaxos",
+   "meaning": "Leaderless Paxos variant; each command lists dependencies and only interfering commands are ordered.",
+   "page": 458
+  },
+  {
+   "term": "Interference",
+   "meaning": "Two commands interfere if executing them in different orders gives different results.",
+   "page": 460
+  },
+  {
+   "term": "Flexible Paxos",
+   "meaning": "Only election and accept quorums must intersect: Q1 + Q2 > N.",
+   "page": 462
+  },
+  {
+   "term": "Register set",
+   "meaning": "Write-once registers with the same index across servers; its quorums are Any, Maybe v, None or Decided v.",
+   "page": 464
+  },
+  {
+   "term": "Term (Raft)",
+   "meaning": "Monotonically numbered period with a unique leader; higher term wins conflicts.",
+   "page": 468
+  },
+  {
+   "term": "Election timeout",
+   "meaning": "Silence period after which a Raft follower assumes the leader failed and starts an election.",
+   "page": 470
+  },
+  {
+   "term": "Split vote",
+   "meaning": "No Raft candidate gets a majority; randomized timers make a repeat unlikely.",
+   "page": 474
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "What do the three consensus properties guarantee?",
+   "back": "Agreement: all correct processes decide the same value. Validity: that value was proposed by some process. Termination: every correct process eventually decides.",
+   "page": 436,
+   "tag": "properties"
+  },
+  {
+   "type": "cloze",
+   "text": "Consensus algorithms guarantee {{c1::safety}} on an asynchronous network and lean on an external {{c2::failure detector}} for liveness.",
+   "page": 435,
+   "tag": "properties",
+   "extra": "A wrong suspicion causes waiting or a restart, never a wrong decision."
+  },
+  {
+   "type": "basic",
+   "front": "Why does consensus need the validity property?",
+   "back": "Without it, deciding a fixed default value would satisfy agreement while ignoring every proposal, which is useless in practice.",
+   "page": 436,
+   "tag": "properties"
+  },
+  {
+   "type": "basic",
+   "front": "Best-effort vs reliable broadcast?",
+   "back": "Best-effort: only the sender delivers; if it crashes midway, some nodes silently miss the message. Reliable: all correct processes get the same messages even if the sender crashes.",
+   "page": 437,
+   "tag": "broadcast"
+  },
+  {
+   "type": "basic",
+   "front": "How does naive reliable broadcast survive a crashed sender?",
+   "back": "Every receiver forwards the message to all other processes (flooding), so the rest of the group finishes the job. Cost: about N squared messages.",
+   "page": 437,
+   "tag": "broadcast"
+  },
+  {
+   "type": "cloze",
+   "text": "Flooding-based reliable broadcast costs about {{c1::N squared}} messages for N recipients.",
+   "page": 438,
+   "tag": "broadcast"
+  },
+  {
+   "type": "basic",
+   "front": "Reliable vs atomic broadcast?",
+   "back": "Reliable: every non-failed process delivers the same set of messages. Atomic: the same set and also the same delivery order everywhere.",
+   "page": 439,
+   "tag": "broadcast"
+  },
+  {
+   "type": "cloze",
+   "text": "Atomic broadcast is also known as {{c1::total order multicast}}.",
+   "page": 439,
+   "tag": "broadcast"
+  },
+  {
+   "type": "basic",
+   "front": "Virtual synchrony: receipt vs delivery?",
+   "back": "Receipt: one member has the message. Delivery: only once every member of the current view has it; until then it waits in a queue.",
+   "page": 440,
+   "tag": "virtual-synchrony"
+  },
+  {
+   "type": "cloze",
+   "text": "Virtual synchrony orders messages for a {{c1::dynamic}} group; each view change works as a {{c2::barrier}} that messages cannot cross.",
+   "page": 440,
+   "tag": "virtual-synchrony"
+  },
+  {
+   "type": "basic",
+   "front": "Why order messages with a single sequencer, and what is the catch?",
+   "back": "No per-message agreement is needed, so it is simpler and faster and scales by partitioning; but liveness depends on noticing when the sequencer fails.",
+   "page": 440,
+   "tag": "atomic-broadcast"
+  },
+  {
+   "type": "basic",
+   "front": "What are ZAB's three phases?",
+   "back": "Discovery (learn epochs, propose a higher one), Synchronization (become leader, bring followers to one history), Broadcast (order writes, propose, collect quorum acks, commit).",
+   "page": 442,
+   "tag": "zab"
+  },
+  {
+   "type": "cloze",
+   "text": "ZAB splits time into {{c1::epochs}}, and each one has at most one leader.",
+   "page": 442,
+   "tag": "zab"
+  },
+  {
+   "type": "basic",
+   "front": "Why is ZAB safe even if the election picks a poor candidate?",
+   "back": "Safety comes from followers accepting proposals only from the established epoch's leader; the election just finds a likely-alive candidate as a performance step.",
+   "page": 443,
+   "tag": "zab"
+  },
+  {
+   "type": "basic",
+   "front": "Why is ZAB recovery cheap?",
+   "back": "Messages are totally ordered, so the leader picks the follower with the highest committed proposal and copies missing entries from that one node.",
+   "page": 444,
+   "tag": "zab"
+  },
+  {
+   "type": "basic",
+   "front": "Why do Paxos and atomic broadcast look so alike?",
+   "back": "With crash failures on an asynchronous network they are equivalent problems: agreeing on a message order means agreeing on values, and every node must learn the result.",
+   "page": 445,
+   "tag": "paxos"
+  },
+  {
+   "type": "basic",
+   "front": "What do Paxos proposers, acceptors and learners do?",
+   "back": "Proposers turn client values into proposals and gather votes; acceptors vote; learners store decided outcomes. One process often plays all three.",
+   "page": 445,
+   "tag": "paxos"
+  },
+  {
+   "type": "cloze",
+   "text": "Paxos proposal numbers are often a pair of {{c1::counter or timestamp}} and {{c2::node ID}}, with the ID breaking ties.",
+   "page": 446,
+   "tag": "paxos"
+  },
+  {
+   "type": "basic",
+   "front": "What does an acceptor do on Prepare(n)?",
+   "back": "If it has promised nothing higher, it promises to ignore lower numbers and returns any proposal (m, v) it already accepted; otherwise it reports the higher number.",
+   "page": 447,
+   "tag": "paxos"
+  },
+  {
+   "type": "basic",
+   "front": "Which value must a proposer put in Accept!(n, v)?",
+   "back": "The value of the highest-numbered accepted proposal reported in the promises; only if none was reported may it use its own value.",
+   "page": 448,
+   "tag": "paxos"
+  },
+  {
+   "type": "basic",
+   "front": "When may an acceptor reject Accept!(n, v)?",
+   "back": "When it has since promised a higher number m > n in phase 1; it replies with the highest number it has seen so the proposer can catch up.",
+   "page": 448,
+   "tag": "paxos"
+  },
+  {
+   "type": "cloze",
+   "text": "Any two {{c1::majorities}} share at least one acceptor, which carries earlier accepted values into later rounds.",
+   "page": 450,
+   "tag": "quorums"
+  },
+  {
+   "type": "basic",
+   "front": "How many processes does Paxos need to tolerate f crashes, and what does it lose beyond that?",
+   "back": "2f + 1, leaving f + 1 for a majority. With more failures it stops making progress but never decides two values.",
+   "page": 450,
+   "tag": "quorums"
+  },
+  {
+   "type": "cloze",
+   "text": "Quorums describe the {{c1::blocking}} property: you may send to all nodes but proceed once a quorum replies.",
+   "page": 450,
+   "tag": "quorums"
+  },
+  {
+   "type": "basic",
+   "front": "P1 crashed after only A1 accepted (1, V1). P2 runs round 2 with A2 and A3. What is decided, and why is that safe?",
+   "back": "P2's own value: neither A2 nor A3 reported anything, and V1 was never on a majority, so it was never chosen.",
+   "page": 452,
+   "tag": "paxos-failures"
+  },
+  {
+   "type": "basic",
+   "front": "What are dueling proposers, and what fixes them?",
+   "back": "Proposers keep pre-empting each other with higher prepare numbers, so no Accept! succeeds (livelock). Random backoff lets one finish while the other waits.",
+   "page": 453,
+   "tag": "paxos-failures"
+  },
+  {
+   "type": "cloze",
+   "text": "Multi-Paxos skips the {{c1::propose (Prepare)}} phase while a distinguished leader stays in place.",
+   "page": 454,
+   "tag": "multi-paxos"
+  },
+  {
+   "type": "basic",
+   "front": "Why can't a Multi-Paxos leader simply serve reads from its own state?",
+   "back": "Another leader may have been elected without its knowledge, so a local read could be stale and break linearizability. Leases or a quorum round prevent this.",
+   "page": 454,
+   "tag": "multi-paxos"
+  },
+  {
+   "type": "basic",
+   "front": "Why are leases not a correctness guarantee?",
+   "back": "They rely on bounded clock drift; if the leader believes its lease is valid while others think it expired, linearizability breaks. They are a read optimisation.",
+   "page": 454,
+   "tag": "multi-paxos"
+  },
+  {
+   "type": "basic",
+   "front": "Single-decree Paxos vs Multi-Paxos as data structures?",
+   "back": "Single-decree is a write-once register: one slot, fixed once written. Multi-Paxos is an append-only log of such slots, strictly ordered and never modified.",
+   "page": 455,
+   "tag": "multi-paxos"
+  },
+  {
+   "type": "cloze",
+   "text": "Fast Paxos tolerates f failures with {{c1::3f + 1}} acceptors and quorums of {{c2::2f + 1}}.",
+   "page": 456,
+   "tag": "fast-paxos"
+  },
+  {
+   "type": "basic",
+   "front": "What is a collision in Fast Paxos, and how is it resolved?",
+   "back": "Concurrent proposers in a fast round reach acceptors with different values and none gets a quorum; the coordinator starts a new classic round so acceptors converge.",
+   "page": 457,
+   "tag": "fast-paxos"
+  },
+  {
+   "type": "basic",
+   "front": "Why can Fast Paxos be slower than classic Paxos despite fewer steps?",
+   "back": "More replicas and messages per decision, and under high request rates collisions force extra recovery rounds.",
+   "page": 457,
+   "tag": "fast-paxos"
+  },
+  {
+   "type": "cloze",
+   "text": "EPaxos was the first implementation of {{c1::Generalized Paxos}}.",
+   "page": 458,
+   "tag": "epaxos"
+  },
+  {
+   "type": "basic",
+   "front": "When do two commands interfere in EPaxos?",
+   "back": "When running A then B gives a different result from B then A. Only interfering commands must be ordered against each other.",
+   "page": 460,
+   "tag": "epaxos"
+  },
+  {
+   "type": "basic",
+   "front": "EPaxos fast path vs slow path?",
+   "back": "Fast: the fast quorum returns matching dependencies, so commit at once. Slow: dependencies differ, so the leader merges them, raises the sequence number, runs an Accept round, then commits.",
+   "page": 459,
+   "tag": "epaxos"
+  },
+  {
+   "type": "cloze",
+   "text": "Flexible Paxos only needs {{c1::Q1 + Q2 > N}}; with N = 5 and Q1 = 4, each write needs Q2 = {{c2::2}} acks.",
+   "page": 463,
+   "tag": "flexible-paxos"
+  },
+  {
+   "type": "basic",
+   "front": "What does Flexible Paxos trade away?",
+   "back": "Availability of leader election (a bigger Q1 needs more live nodes) in exchange for faster replication (a smaller Q2 on every write).",
+   "page": 463,
+   "tag": "flexible-paxos"
+  },
+  {
+   "type": "basic",
+   "front": "Why may Flexible Paxos send writes to disjoint acceptor sets?",
+   "back": "Phase-2 quorums need not overlap each other, only every election quorum; any new leader's quorum still meets every write set.",
+   "page": 463,
+   "tag": "flexible-paxos"
+  },
+  {
+   "type": "cloze",
+   "text": "In the register view of Paxos, a quorum is in state Any, {{c1::Maybe v}}, None or {{c2::Decided v}}.",
+   "page": 464,
+   "tag": "generalized"
+  },
+  {
+   "type": "basic",
+   "front": "Raft: whose vote is denied during an election?",
+   "back": "A candidate's whose log is less current than the voter's: lower last-entry term, or same term but a shorter log.",
+   "page": 471,
+   "tag": "raft"
+  },
+  {
+   "type": "cloze",
+   "text": "In Raft, committing an entry also commits {{c1::every earlier entry}} in the log.",
+   "page": 472,
+   "tag": "raft"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "Explain why a consensus algorithm can promise safety on an asynchronous network but cannot promise it will finish. Where does liveness come from?",
+   "hint": "FLP, and the job of a failure detector.",
+   "answer": "FLP shows that with fully asynchronous messages no algorithm can decide in bounded time, because a crashed process and a very slow one look the same. So algorithms are designed to be safe whatever the timing: agreement and validity can never be violated. Progress (termination) is handed to an external failure detector. If it suspects the right processes, the algorithm finishes; if it is inaccurate, the algorithm waits for a failure to be detected or restarts a round after a false suspicion. Either way the outcome is delayed, not wrong.",
+   "page": 435
+  },
+  {
+   "level": "recall",
+   "q": "Three replicas A, B, C. A sender broadcasts m1 then crashes after reaching only A; at the same time another client broadcasts m2. Describe what each of best-effort, reliable and atomic broadcast guarantees here.",
+   "hint": "Set of messages vs order of messages.",
+   "answer": "Best-effort: B and C may never get m1, and nobody notices; replicas diverge. Reliable: A detects the crash and forwards m1, so A, B and C all deliver both m1 and m2, but A might see m1 then m2 while C sees m2 then m1. Atomic broadcast: all three deliver both messages (or, if m1 cannot be delivered to all, none do) and in one agreed order, so applying them gives identical states. That order is what replication needs.",
+   "page": 439
+  },
+  {
+   "level": "apply",
+   "q": "A five-server ZAB ensemble loses its epoch-3 leader. Last transactions reported: F1 (3,7), F2 (3,7), F3 (3,5), F4 (3,3). The election happens to nominate F4. Walk through recovery and say what changes for a message still arriving from the old leader.",
+   "hint": "Discovery, synchronization, then broadcast. Who supplies the history?",
+   "answer": "Discovery: F4 collects epochs from a quorum, proposes epoch 4, and followers answer with their latest transactions while refusing anything from epoch 3. Since the old leader's delayed proposal carries epoch 3, it is now ignored. F4 sees F1 and F2 hold the highest committed history (3,7), so recovery copies from one of them; F4 itself is behind, which is fine because the election is only a performance step. Synchronization: F4 proposes itself as epoch-4 leader, gets acknowledgements from a quorum, and makes sure every follower (including itself and F3) holds entries up to (3,7) before anything new. Broadcast: new writes are numbered in epoch 4 and committed after quorum acknowledgements.",
+   "page": 443
+  },
+  {
+   "level": "apply",
+   "q": "Five acceptors A1-A5. P1 (ballot 1) sends Accept!(1, X) which reaches A1 and A2, then P1 crashes. P2 (ballot 2, client value Y) sends Prepare(2). Trace two cases: P2 hears first from A2, A3, A4; and P2 hears first from A3, A4, A5. Then a later P3 (ballot 3) hears from A1, A2, A3. What is decided in each case?",
+   "hint": "Was X ever on a majority? Which reported value has the highest number?",
+   "answer": "X sits on 2 of 5 acceptors, not a majority, so it is not yet chosen. Case 1: A2 reports (1, X), so P2 must send Accept!(2, X); once three accept, X is decided. P3 then sees (2, X) at least and keeps X. Case 2: none of A3-A5 has a value, so P2 sends Accept!(2, Y) and Y is decided on A3-A5. P3 hears A1 (1, X), A2 (1, X), A3 (2, Y); it must pick the highest-numbered, ballot 2, so it re-proposes Y. Agreement holds in both cases; the only loser is P1's client, which never learns the outcome.",
+   "page": 451
+  },
+  {
+   "level": "apply",
+   "q": "Two proposers keep failing with ever-higher ballots (11, 22, 31, 42 ...). Explain why neither succeeds, why random backoff fixes it, and why a fixed backoff of equal length would not.",
+   "hint": "Each Prepare invalidates the other's pending Accept!.",
+   "answer": "Each proposer's Prepare makes the acceptors promise a higher number, so the rival's Accept! that was about to arrive is rejected; the rival retries with a still higher Prepare and does the same in return. Both stay correct but nobody decides: a livelock. With random backoff, one proposer usually sleeps longer than the other needs to finish both phases, so the other's Accept! lands before any new Prepare. Equal fixed delays keep them in lockstep and the duel continues. A stable leader (Multi-Paxos) removes the problem in steady state.",
+   "page": 453
+  },
+  {
+   "level": "apply",
+   "q": "A team runs seven acceptors and wants writes to wait for as few replies as possible. Using Flexible Paxos, list the safe (Q1, Q2) pairs with the smallest Q1 for each Q2, and for Q2 = 2 say how many failures replication and election can each survive.",
+   "hint": "Q1 = N - Q2 + 1.",
+   "answer": "Q1 + Q2 must exceed 7. Minimal pairs: (7,1), (6,2), (5,3), (4,4), (3,5), (2,6), (1,7). With Q2 = 2 and Q1 = 6: while the leader stays healthy, replication continues with up to 5 dead acceptors (N - Q2). But electing a new leader needs 6 live acceptors, so just 2 failures block any leader change. That is fine for a stable leader with rare elections, risky if leaders change often. A common compromise is (5,3) or (4,4).",
+   "page": 463
+  },
+  {
+   "level": "design",
+   "q": "A large government learning portal must issue each course certificate exactly once, even when partner callbacks and learner clicks retry. The issuing service runs on three nodes across two data centres. Design the replication and read path using this chapter.",
+   "hint": "Replicated log, leader, idempotency, what the client sees after a crash mid-round.",
+   "answer": "For example: put certificate issuance behind a Raft or Multi-Paxos log. Three nodes in two data centres is fragile, since one site holds two of the three and losing it halts writes; prefer five nodes over three sites (2-2-1). Each command carries an idempotency key (learner, course); the state machine ignores a key it has already applied, so duplicates are harmless. Writes go to the leader and commit on majority acknowledgement. A leader crash mid-round may leave the client with a timeout although the entry committed, as in the Paxos failure scenarios, so the client retries with the same key. Certificate lookups that must be current go through the leader with a lease or a quorum check; dashboards can read follower copies that may lag.",
+   "page": 454
+  },
+  {
+   "level": "design",
+   "q": "A national platform needs a configuration store (feature flags, rate limits) written from three regions, mostly to different keys. Compare Multi-Paxos with one leader, EPaxos, and Flexible Paxos for this, and recommend one.",
+   "hint": "Where does each write travel? What happens when writes conflict?",
+   "answer": "Multi-Paxos: every write crosses to the leader's region, adding a wide-area round trip for two regions, and the leader is a hotspot and a pause point during re-election; simple and proven. EPaxos: any region leads its own write; writes to different keys do not interfere, so most commit on the fast path with nearby replicas, and no single leader stalls the system; but it is complex, and conflicting writes take the slow path. Flexible Paxos keeps a leader but can shrink the replication quorum, for example to nodes in the leader's region, at the price of a larger quorum whenever a new leader is elected. For mostly non-conflicting multi-region writes EPaxos fits best; if operational simplicity matters more, partition keys by region and run Multi-Paxos per partition.",
+   "page": 458
+  },
+  {
+   "level": "design",
+   "q": "An exam-seat booking system sees bursts where thousands of candidates race for the same seats. A colleague proposes Fast Paxos to cut latency. Evaluate and propose an alternative.",
+   "hint": "Collisions grow with contention.",
+   "answer": "Fast Paxos saves one hop only when proposers do not collide. Here many proposers send different values for the same seat at once, so fast rounds collide, the coordinator must run recovery classic rounds, and latency rises above classic Paxos. It also needs 3f + 1 replicas (4 to survive one failure) and quorums of 2f + 1. Better: a stable Multi-Paxos or Raft leader per partition of seats (by centre or date) that serialises bookings locally, so each booking costs one accept round to a majority, plus random backoff for proposer retries. Contention is then resolved by ordering at the leader, not by repeated protocol rounds.",
+   "page": 457
+  }
+ ],
+ "quiz": [
+  {
+   "q": "An algorithm always decides the value 0, whatever processes propose. Which consensus property does it break?",
+   "options": [
+    "Agreement",
+    "Termination",
+    "Validity",
+    "Total order"
+   ],
+   "answer": 2,
+   "why": "Everyone agrees and finishes, but the decided value may not be one that was proposed, so validity fails.",
+   "page": 436
+  },
+  {
+   "q": "A coordinator using best-effort broadcast crashes after reaching 2 of 5 replicas. What happens?",
+   "options": [
+    "The 2 receivers forward it, so all 5 deliver",
+    "2 replicas have it, 3 never get it, and nothing notices",
+    "The 2 receivers roll the message back",
+    "All replicas block until the coordinator restarts"
+   ],
+   "answer": 1,
+   "why": "Best-effort makes only the sender responsible; forwarding by receivers is what reliable broadcast adds.",
+   "page": 437
+  },
+  {
+   "q": "What does atomic broadcast add on top of reliable broadcast?",
+   "options": [
+    "The same delivery order on every non-failed process",
+    "Delivery within a bounded time",
+    "Tolerance of lying (Byzantine) senders",
+    "Dropping messages from crashed senders"
+   ],
+   "answer": 0,
+   "why": "Reliable broadcast agrees on the set; atomic broadcast also agrees on the sequence.",
+   "page": 439
+  },
+  {
+   "q": "In ZAB, what actually guarantees safety?",
+   "options": [
+    "The election always picks the node with the most data",
+    "Heartbeats between leader and followers",
+    "Followers accept proposals only from the established epoch's leader",
+    "Clients forward writes to the leader"
+   ],
+   "answer": 2,
+   "why": "The book calls prospective-leader election a performance optimisation; the epoch rule is what prevents two leaders' proposals mixing.",
+   "page": 443
+  },
+  {
+   "q": "A1-A3. P1 sent Accept!(1, V1) to A1 only and crashed. P2 sends Prepare(2) to A1 and A2; A1 reports (1, V1). P2's client wants V2. What must P2 send?",
+   "options": [
+    "Accept!(2, V2), since V1 never reached a majority",
+    "Accept!(1, V1)",
+    "Accept!(2, V1)",
+    "Nothing; it must abort the round"
+   ],
+   "answer": 2,
+   "why": "A proposer must adopt the highest-numbered value reported in the promises, but uses its own ballot number 2.",
+   "page": 451
+  },
+  {
+   "q": "A Paxos cluster has 5 acceptors and 3 of them crash. What happens?",
+   "options": [
+    "It may decide conflicting values",
+    "It stops making progress but never decides conflicting values",
+    "It continues with the 2 survivors as a new majority",
+    "It switches to Fast Paxos rounds"
+   ],
+   "answer": 1,
+   "why": "Safety holds under any failures; liveness needs a majority (3 of 5) alive.",
+   "page": 450
+  },
+  {
+   "q": "Two proposers keep pre-empting each other so no value is accepted. What is the usual remedy?",
+   "options": [
+    "Add more acceptors",
+    "Grant the leader a lease",
+    "Skip the Prepare phase",
+    "Random backoff before retrying"
+   ],
+   "answer": 3,
+   "why": "Random waits let one proposer finish both phases while the other sleeps.",
+   "page": 453
+  },
+  {
+   "q": "Why are Multi-Paxos leader leases described as an optimisation rather than a correctness guarantee?",
+   "options": [
+    "They expire too quickly to matter",
+    "They only work with Fast Paxos",
+    "They block all writes during the lease",
+    "They assume clock drift between nodes stays bounded"
+   ],
+   "answer": 3,
+   "why": "If clocks drift too far, a leader may trust an expired lease and serve stale reads.",
+   "page": 454
+  },
+  {
+   "q": "To tolerate one failure (f = 1), what does Fast Paxos need?",
+   "options": [
+    "3 acceptors, quorum of 2",
+    "4 acceptors, quorum of 3",
+    "5 acceptors, quorum of 3",
+    "4 acceptors, quorum of 2"
+   ],
+   "answer": 1,
+   "why": "3f + 1 = 4 acceptors and quorums of 2f + 1 = 3.",
+   "page": 456
+  },
+  {
+   "q": "With N = 5 acceptors, which Flexible Paxos setting is safe?",
+   "options": [
+    "Q1 = 4, Q2 = 2",
+    "Q1 = 3, Q2 = 2",
+    "Q1 = 2, Q2 = 3",
+    "Q1 = 2, Q2 = 2"
+   ],
+   "answer": 0,
+   "why": "Only 4 + 2 = 6 exceeds N = 5; the others allow an election quorum and an accept quorum with no common node.",
+   "page": 463
+  },
+  {
+   "q": "What sends an EPaxos command onto the slow path?",
+   "options": [
+    "The leader's lease expires",
+    "Two commands touch different keys",
+    "A client sends the same command twice",
+    "Replicas report differing dependencies for interfering commands"
+   ],
+   "answer": 3,
+   "why": "When dependency lists disagree, the leader merges them and needs an extra Accept round before committing.",
+   "page": 459
+  },
+  {
+   "q": "In a Raft election, a candidate's last entry is term 4, index 10; a voter's last entry is term 5, index 7. What does the voter do?",
+   "options": [
+    "Denies the vote, because its last term is higher",
+    "Grants it, because the candidate's log is longer",
+    "Grants it if this is the first request in the term",
+    "Denies it, because index 10 is above its commit index"
+   ],
+   "answer": 0,
+   "why": "Up-to-date is judged by last term first; log length only breaks ties at equal terms.",
+   "page": 471
+  }
+ ],
+ "quick_revision": [
+  "Consensus = agreement + validity + termination; safety from the algorithm, liveness from a failure detector (FLP).",
+  "Best-effort broadcast fails silently on sender crash; reliable broadcast floods so all correct nodes get the same messages.",
+  "Atomic broadcast (total order multicast) = same messages plus same order; equivalent to consensus.",
+  "Virtual synchrony: ordered delivery within a group view; view changes are barriers. Sound, rarely used commercially.",
+  "A sequencer gives cheap total order but liveness depends on detecting its failure.",
+  "ZAB: epochs; Discovery, Synchronization, Broadcast. Followers obey only the established epoch's leader.",
+  "ZAB broadcast is 2PC without aborts: propose, quorum acknowledges, commit; recovery copies from one up-to-date node.",
+  "Paxos roles: proposer, acceptor, learner; unique rising proposal numbers (counter plus node ID).",
+  "Phase 1 Prepare/Promise learns old values; phase 2 Accept! must carry the highest-numbered reported value.",
+  "Majorities intersect, so Paxos is safe under any failures; progress needs 2f + 1 nodes for f failures.",
+  "A value on one acceptor is not chosen; on a majority it can never be lost.",
+  "Dueling proposers livelock; random backoff or a stable leader fixes it.",
+  "Multi-Paxos: leader skips phase 1; leases allow local reads only if clock drift is bounded.",
+  "Fast Paxos: 3f + 1 acceptors, quorums 2f + 1, one hop fewer; collisions force classic recovery rounds.",
+  "EPaxos: any replica leads; dependencies order only interfering commands; fast path vs slow path.",
+  "Flexible Paxos: only Q1 + Q2 > N; small write quorum, big election quorum.",
+  "Generalized Paxos view: write-once registers whose quorums go Any, Maybe v, None, Decided v.",
+  "Raft: follower, candidate, leader; terms; up-to-date log wins votes; majority-stored entries commit with all predecessors."
+ ],
+ "handson": [
+  {
+   "title": "Classic Paxos: crash mid-round, then a duel",
+   "concept": "Failures mid-round and dueling proposers",
+   "page": 451,
+   "goal": "See an old value survive a proposer crash, a new value win when the quorum misses it, and dueling proposers livelock until random backoff.",
+   "lang": "python",
+   "code": "# Classic Paxos: a proposer dies mid-round, then two proposers duel.\nimport random\nclass Acceptor:\n    def __init__(s, name): s.name, s.promised, s.accepted = name, 0, None\n    def prepare(s, n):                      # phase 1: Promise or reject\n        if n > s.promised: s.promised = n; return True, s.accepted\n        return False, s.promised\n    def accept(s, n, v):                    # phase 2: Accept! unless a higher promise exists\n        if n >= s.promised: s.promised, s.accepted = n, (n, v); return True\n        return False\n\ndef propose(n, value, prep_to, acc_to):\n    replies = [a.prepare(n) for a in prep_to]\n    if not all(ok for ok, _ in replies): return None\n    old = [r for ok, r in replies if r]     # values already accepted by someone\n    if old: value = max(old)[1]             # MUST adopt highest-numbered value\n    acks = sum(a.accept(n, value) for a in acc_to)\n    return value if acks >= 2 else None     # majority of 3 acceptors\n\nfor label, p2_quorum in [(\"P2 overlaps A1\", (0, 1)), (\"P2 misses A1\", (1, 2))]:\n    A = [Acceptor(x) for x in (\"A1\", \"A2\", \"A3\")]\n    propose(1, \"V1\", A, A[:1])              # P1 crashes after Accept! reaches only A1\n    q = [A[i] for i in p2_quorum]\n    print(f\"{label}: P2 (ballot 2) decides {propose(2, 'V2', q, A)}\")\n    print(f\"   later P3 (ballot 3, A1+A2) decides {propose(3, 'V3', A[:2], A)}\")\n\ndef duel(backoff, seed=2):\n    random.seed(seed); A = [Acceptor(x) for x in (\"A1\", \"A2\", \"A3\")]\n    n, wait, step, lost = {\"P1\": 0, \"P2\": 0}, {\"P1\": 0, \"P2\": 0}, 0, 0\n    while step < 20:\n        step += 1\n        for p, other in ((\"P1\", \"P2\"), (\"P2\", \"P1\")):\n            if wait[p] > 0: wait[p] -= 1; continue\n            n[p] = max(a.promised for a in A) // 10 * 10 + 10 + int(p[1])\n            if not all(a.prepare(n[p])[0] for a in A): continue\n            if wait[other] == 0:            # rival prepares before our Accept!\n                n[other] = n[p] // 10 * 10 + 10 + int(other[1])\n                for a in A: a.prepare(n[other])\n            if all(a.accept(n[p], p + \"-value\") for a in A):\n                return f\"{p} wins with ballot {n[p]} after {lost} failed Accept! rounds\"\n            lost += 1\n            if backoff: wait[p] = random.randint(0, 3)\n    return f\"no decision: {lost} failed Accept! rounds (livelock), ballots {n}\"\nprint(\"Dueling, no backoff:  \", duel(False))\nprint(\"Dueling, random backoff:\", duel(True))\n",
+   "run": "python handson.py",
+   "expect": "'P2 overlaps A1' decides V1 (adopted from A1), 'P2 misses A1' decides V2, and later P3 keeps whichever was decided. With no backoff there are 40 failed Accept! rounds and no decision; with random backoff P1 wins after a few failures. Ballots are round*10 + proposer id.",
+   "try_next": "Make P1's Accept! reach A[:2] (A1 and A2) before it crashes; V1 is now on a majority, so both cases must decide V1."
+  },
+  {
+   "title": "Check quorum intersection by brute force",
+   "concept": "Flexible Paxos: Q1 + Q2 > N",
+   "page": 462,
+   "goal": "Prove for N = 5 which Flexible Paxos quorum sizes always overlap, and why Fast Paxos needs 3f + 1 acceptors.",
+   "lang": "python",
+   "code": "# Quorum intersection: Flexible Paxos (Q1 + Q2 > N) and Fast Paxos sizes.\nfrom itertools import combinations\n\ndef find_gap(nodes, q1, q2):\n    \"\"\"Return a phase-1 quorum and phase-2 quorum that share no node, if any.\"\"\"\n    for a in combinations(nodes, q1):\n        for b in combinations(nodes, q2):\n            if not set(a) & set(b): return a, b\n    return None\n\nN = 5\nnodes = [f\"A{i}\" for i in range(1, N + 1)]\nprint(f\"Flexible Paxos, N={N}: election quorum Q1, replication quorum Q2\")\nfor q1, q2 in [(3, 3), (4, 2), (5, 1), (3, 2), (2, 2)]:\n    gap = find_gap(nodes, q1, q2)\n    verdict = \"SAFE\" if gap is None else f\"UNSAFE e.g. {gap[0]} vs {gap[1]}\"\n    print(f\"  Q1={q1} Q2={q2}  Q1+Q2={q1+q2:>2} > {N}? {q1+q2 > N!s:5}  {verdict}\")\n    if gap is None:\n        print(f\"      replication survives {N - q2} down nodes; election needs {q1} up\")\n\ndef fast_ok(n, fast_q, classic_q):\n    \"\"\"Any classic quorum must meet the overlap of any two fast quorums.\"\"\"\n    nodes = range(n)\n    for f1 in combinations(nodes, fast_q):\n        for f2 in combinations(nodes, fast_q):\n            for c in combinations(nodes, classic_q):\n                if not set(f1) & set(f2) & set(c): return False\n    return True\n\nprint(\"\\nFast Paxos, tolerate f failures\")\nfor f in (1, 2):\n    for n in (2 * f + 1, 3 * f + 1):\n        q = n - f                           # we can wait for at most n - f replies\n        print(f\"  f={f} N={n:>2} quorum={q}: collisions recoverable? {fast_ok(n, q, q)}\")\n",
+   "run": "python handson.py",
+   "expect": "Pairs with Q1 + Q2 > 5 print SAFE with their failure tolerance; (3,2) and (2,2) print a concrete non-overlapping pair. For Fast Paxos, N = 2f + 1 fails the check and N = 3f + 1 passes. The three-way overlap rule used for Fast Paxos is extra context, not from the chapter.",
+   "try_next": "Set N = 7 and add (6, 2) and (4, 3); predict SAFE or UNSAFE from Q1 + Q2 > N before running."
+  },
+  {
+   "title": "Flooding vs leader order, then ZAB recovery",
+   "concept": "ZAB: discovery, sync, broadcast",
+   "page": 442,
+   "goal": "See reliable flooding give nodes different final states, a leader's total order fix it, and a ZAB-style recovery copy history from the most up-to-date follower.",
+   "lang": "python",
+   "code": "# Reliable broadcast vs atomic broadcast, then a ZAB-style leader change.\nimport random\nrandom.seed(4)\nnodes = [\"N1\", \"N2\", \"N3\"]\nmsgs = [\"set x=1\", \"set x=2\", \"del x\"]       # sent at once by three different clients\n\n# 1) Flooding: every node gets every message, but arrival order is random.\nfor n in nodes:\n    order = sorted(msgs, key=lambda m: random.random())   # network delays differ\n    print(f\"flood   {n}: {order}  -> last op wins: {order[-1]}\")\n\n# 2) Atomic broadcast with a leader: zxid = (epoch, counter) fixes one order.\nlog = [((1, i + 1), m) for i, m in enumerate(msgs)]\nfor n in nodes:\n    print(f\"leader  {n}: {[m for _, m in sorted(log)]}\")\n\n# 3) ZAB recovery. Five servers, quorum 3. Epoch-1 leader L dies.\nhistory = {\n    \"L\":  log + [((1, 4), \"set y=7\")],      # proposal 4 acked by L, F1, F2:\n    \"F1\": log + [((1, 4), \"set y=7\")],      # a quorum of 3, so committed\n    \"F2\": log + [((1, 4), \"set y=7\")],\n    \"F3\": log[:2],                          # lagging followers\n    \"F4\": log[:1],\n}\ndel history[\"L\"]                            # leader crashes\nprint(\"\\nDiscovery: followers report their last zxid\")\nfor f, h in history.items(): print(f\"  {f}: {h[-1][0]}\")\nbest = max(history, key=lambda f: history[f][-1][0])\nnew_epoch = 1 + max(h[-1][0][0] for h in history.values())\nprint(f\"Prospective leader picks epoch {new_epoch}; copies history from {best}\")\nfor f in history:                           # Synchronization phase\n    missing = history[best][len(history[f]):]\n    history[f] = list(history[best])\n    print(f\"  sync {f}: +{len(missing)} entries\")\nhistory[best].append(((new_epoch, 1), \"set z=9\"))   # Broadcast phase resumes\nprint(\"Proposals from epoch 1 now refused:\", (1, 9) < (new_epoch, 0))\nprint(\"All followers agree on epoch-1 history:\",\n      len({tuple(h[:4]) for h in history.values()}) == 1)\n",
+   "run": "python handson.py",
+   "expect": "Flooded nodes end with different last operations; leader-ordered nodes match. After the leader dies, followers report last (epoch, counter) ids, F1 has the highest, lagging followers receive the missing entries, and epoch-1 ids now rank below epoch 2. The (epoch, counter) id mirrors ZooKeeper's zxid (extra context).",
+   "try_next": "Give F3 the committed entry 4 instead of F2; recovery still copies from one node with (1, 4)."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Global tech",
+   "system": "Apache ZooKeeper",
+   "concept": "ZAB: discovery, sync, broadcast",
+   "page": 442,
+   "how": "ZooKeeper replicates its tree of small records with ZAB: one leader per epoch orders every write and commits it after a quorum of followers acknowledge.",
+   "lesson": "Coordination services trade write throughput for a single, totally ordered history everyone can trust."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "etcd behind Kubernetes",
+   "concept": "Raft: leader-first consensus (start)",
+   "page": 468,
+   "how": "Kubernetes keeps cluster state in etcd, which uses Raft; the chapter also lists CockroachDB and Consul as Raft users.",
+   "lesson": "An understandable algorithm with a reference implementation spreads fast and gets implemented correctly more often."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Stale reads from 'the leader'",
+   "concept": "Multi-Paxos: stable leader, leases, log",
+   "page": 454,
+   "how": "Public Jepsen tests (2014) showed early etcd and Consul could return stale reads from a deposed leader; both added stronger, quorum-checked read modes (extra context).",
+   "lesson": "Leader-local reads need a lease or quorum check, or linearizability quietly breaks during leader changes."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Certificate issuance service (illustrative)",
+   "concept": "Failures mid-round and dueling proposers",
+   "page": 451,
+   "how": "A portal issues certificates through a replicated log; a leader crash can leave the partner callback timed out though the entry committed, so retries carry an idempotency key.",
+   "lesson": "Consensus decides once; clients must still retry safely because they may never hear the result."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Single runner for the nightly report job (illustrative)",
+   "concept": "ZAB: discovery, sync, broadcast",
+   "page": 443,
+   "how": "Several app servers compete to run the nightly dashboard rebuild; a consensus-backed lock with epochs ensures only the current epoch's holder may write results.",
+   "lesson": "Fence old leaders with epoch numbers, not just with a lock that might have expired."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "Railway ticket booking at a Tatkal opening (illustrative)",
+   "concept": "Fast Paxos: bigger quorums, fewer hops",
+   "page": 457,
+   "how": "Thousands race for one berth at the same second; letting each request try to win directly would collide constantly, so a per-train sequencer that serialises bookings is the sane sketch.",
+   "lesson": "Under heavy contention, ordering through a leader beats optimistic fast paths."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Friends fixing a meeting time on a group chat",
+   "concept": "Failures mid-round and dueling proposers",
+   "page": 453,
+   "how": "Two friends keep posting newer times, each cancelling the other's; it settles only when one waits a bit and agrees to the other's plan.",
+   "lesson": "Competing proposers need someone to back off, or a nominated organiser."
+  }
+ ],
+ "connections": [
+  "Ch 8 Distributed Systems: FLP impossibility is why consensus separates safety from liveness.",
+  "Ch 9 Failure Detection: detectors supply liveness; their inaccuracy causes restarts, not wrong decisions.",
+  "Ch 10 Leader Election: ZAB, Multi-Paxos and Raft leaders, terms and split brain build on it.",
+  "Ch 11 Replication and Consistency: R + W > N reappears as Flexible Paxos's Q1 + Q2 > N; leases protect linearizable reads.",
+  "Ch 13 Distributed Transactions and Ch 15 (next unit): Spanner runs 2PC over Paxos groups; Ch 15 finishes Raft and covers Byzantine consensus (PBFT)."
+ ],
+ "interview": [
+  {
+   "q": "What breaks if a Multi-Paxos or Raft leader serves reads from local state without any check?",
+   "points": [
+    "A partitioned old leader may not know it was replaced; the new leader can accept writes it never sees.",
+    "Its reads are then stale, violating linearizability, though no committed data is lost.",
+    "Fixes: a quorum round per read (safe, slower) or leases (fast, but rely on bounded clock drift).",
+    "Choose by read volume and how much you trust clocks; follower reads are fine only for dashboards that tolerate lag."
+   ]
+  },
+  {
+   "q": "A Paxos proposer dies after its Accept! reached one acceptor. Walk through what the next proposer does and what the client sees.",
+   "points": [
+    "The next proposer uses a higher ballot; if its quorum includes that acceptor, it must re-propose the old value.",
+    "If its quorum misses that acceptor, it may decide a new value; safe because the old value was never on a majority.",
+    "Later proposers pick the highest-numbered accepted value, so the decision stays fixed.",
+    "The original client may get a timeout without knowing the outcome; make retries idempotent."
+   ]
+  },
+  {
+   "q": "Why not use Fast Paxos everywhere to save a round trip?",
+   "points": [
+    "It needs 3f + 1 replicas and quorums of 2f + 1, so more hardware and more messages per decision.",
+    "Concurrent proposers collide; recovery adds rounds, so latency can exceed classic Paxos under load.",
+    "Wins only with low contention and latency-critical paths; a stable leader is usually simpler and as fast."
+   ]
+  },
+  {
+   "q": "With five replicas, would you shrink the write quorum to two using Flexible Paxos? What could go wrong?",
+   "points": [
+    "Safe if the election quorum is four: Q1 + Q2 > N.",
+    "Writes become faster and survive three failures while the leader is stable.",
+    "Two failures now block electing a new leader, so a leader crash plus one more node failure halts writes.",
+    "Good when leaders rarely change and latency matters; bad in flaky environments."
+   ]
+  },
+  {
+   "q": "Why might you prefer EPaxos over a single-leader protocol for a multi-region store, and why might you not?",
+   "points": [
+    "No single leader: no cross-region hop to the leader, no hotspot, no global pause on leader failure.",
+    "Non-interfering commands commit on a fast path in parallel.",
+    "Conflicting workloads fall to the slow path; execution needs dependency graphs; much harder to implement and debug.",
+    "Alternative: partition keys by region and run Multi-Paxos or Raft per partition, accepting cross-partition atomic commit cost."
+   ]
+  },
+  {
+   "q": "ZAB, Multi-Paxos and Raft all elect a leader. How do they stop an old leader from corrupting the log after a new one is chosen?",
+   "points": [
+    "Monotonic epoch or term numbers on every message; participants reject lower ones.",
+    "ZAB followers accept only the established epoch's leader after discovery and synchronization.",
+    "Paxos acceptors promise to ignore lower ballots; Raft nodes adopt higher terms and the old leader steps down.",
+    "The new leader first brings followers to a common history (ZAB sync, Raft overwrites uncommitted tails)."
+   ]
+  }
+ ]
+}
