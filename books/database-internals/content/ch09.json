@@ -37,7 +37,10 @@
    "example": "Every 1 second a service pings its database replica and suspects it after 3 missed answers. A network blip of 4 seconds makes a healthy replica look dead.",
    "diagram": "P1 --ping--> P2\nP1 <--ack--- P2      normal\n\nP1 --ping--> P2\n      ...ack arrives late, after next ping...\nP1: P2 suspected (false alarm)",
    "pitfall": "Choosing one timeout and never revisiting it as network conditions change.",
-   "remember": "Heartbeats with timeouts are simple and complete, but only as precise as the timeout."
+   "remember": "Heartbeats with timeouts are simple and complete, but only as precise as the timeout.",
+   "more_examples": [
+    "For example, a load balancer probes each app server every 5 s with a 2 s timeout and ejects it after 2 failures, so a crash is caught in about 10-12 s, but a 12 s garbage-collection pause also ejects a healthy server."
+   ]
   },
   {
    "concept": "Timeout-free heartbeat counters",
@@ -53,10 +56,14 @@
    "section": "Outsourced Heartbeats",
    "page": 319,
    "explain": "SWIM improves reliability by asking others for a second opinion. When P1 pings P2 and gets no answer, it picks several random members, say P3 and P4, and asks them to ping P2 and relay any acknowledgement. If any of them hears back, P2 is alive and the problem was only the P1-to-P2 path. This checks both direct and indirect reachability. Nobody needs to know the whole cluster, only a subset of peers, and no broadcast is needed. Because the helper requests run in parallel, a verdict arrives quickly and draws on several vantage points. The decision is spread across the group instead of resting on one observer, which cuts false positives caused by a single bad link.",
-   "example": "A learner-facing service cannot reach a cache node, but two neighbours can. The cache is kept in rotation rather than evicted.",
+   "example": "For example, a learner-facing service cannot reach a cache node, but two neighbours can. The cache is kept in rotation rather than evicted.",
    "diagram": "P1 --ping--> P2   (no answer)\nP1 --ask----> P3 --ping--> P2\nP1 --ask----> P4 --ping--> P2\nany ack relayed back => P2 alive\nno acks at all     => P2 suspected",
    "pitfall": "Believing indirect probes remove all false positives; if P2 is truly overloaded, everyone still fails to hear it.",
-   "remember": "Asking random peers to probe a suspect makes the decision group-based and sturdier."
+   "remember": "Asking random peers to probe a suspect makes the decision group-based and sturdier.",
+   "more_examples": [
+    "Worked example with k = 3 helpers: P1's direct ping to P2 gets no ack within 200 ms. P1 sends ping-requests to P3, P4 and P5; P4's ping is answered in 30 ms and P4 relays the ack, so P2 stays alive. If no helper relays an ack before the probe period (say 1 s) ends, P2 becomes a suspect.",
+    "Why k helps: if each indirect path is lost by a flaky link 10% of the time independently, all 3 fail together only 0.1% of the time, so one bad P1-P2 link rarely condemns P2 (k comes from the SWIM paper, extra context)."
+   ]
   },
   {
    "concept": "Phi-accrual: suspicion on a scale",
@@ -66,35 +73,45 @@
    "example": "If heartbeats normally arrive every second with tiny variation, a 2-second gap yields a very high phi. On a noisy link the same gap is unremarkable.",
    "diagram": "arrival gaps -> [sliding window] -> mean, variance\n silence so far ------------------> phi\n phi >= threshold ? -> action callback",
    "pitfall": "Thinking phi is a fixed timeout in disguise; the effective timeout moves with measured network behaviour.",
-   "remember": "Phi-accrual turns binary up/down into an adaptive suspicion level tuned to observed arrival patterns."
+   "remember": "Phi-accrual turns binary up/down into an adaptive suspicion level tuned to observed arrival patterns.",
+   "more_examples": [
+    "Worked example (the formula phi = -log10 of the chance a beat is still coming is extra context from the original paper): gaps 1.0, 1.1, 0.9, 1.0, 1.0 s give mean 1.0 s and spread about 0.063 s. After 1.1 s of silence phi is about 1.2, after 1.2 s about 3.1, after 1.3 s about 6.0.",
+    "With a threshold of 8 on that steady link, the node is convicted a little after 1.3 s of silence; if the same gaps had a spread of 0.4 s, phi at 1.3 s would stay under 1 and nothing would fire."
+   ]
   },
   {
    "concept": "Gossip-style failure detection",
    "section": "Gossip and Failure Detection",
    "page": 322,
-   "explain": "Here every member keeps a table of peers: each peer's heartbeat counter and the local time it last increased. Periodically a node bumps its own counter and sends its table to a random neighbour, which merges it by keeping the higher counters. Each node also scans its table, and a peer whose counter has not risen for a long enough time is judged failed. Because tables are aggregates, an update from P3 can reach P1 through P2 even when the P1-P3 link is down. So the verdict covers both crashed nodes and nodes nobody can reach, and it rests on many views. Traffic is capped and grows at most linearly with cluster size. The cost is more messages overall, in exchange for more reliable spread. The timeout still needs careful choice.",
+   "explain": "Here every member keeps a table of peers: each peer's heartbeat counter and the local time it last increased. Periodically a node bumps its own counter and sends its table to a random neighbour, which merges it into its own table, keeping the higher counter for each peer. Each node also scans its table, and a peer whose counter has not risen for a long enough time is judged failed. Because tables are aggregates, an update from P3 can reach P1 through P2 even when the P1-P3 link is down. So the verdict covers both crashed nodes and nodes nobody can reach, and it rests on many views. Traffic is capped and grows at most linearly with cluster size. The cost is more messages overall, in exchange for more reliable spread. The timeout still needs careful choice.",
    "example": "Three nodes share counters. Node 3's link to node 1 breaks but node 2 relays its counter. Then node 3 crashes, its counter freezes everywhere, and all conclude it failed.",
    "diagram": "t0: P1[P1:5 P2:5 P3:5]\nP3 -x- P1 broken link\nP3 -> P2 -> P1  (counter still travels)\nP3 crashes: its counter stops rising\n=> after timeout all tables mark P3 failed",
    "pitfall": "Assuming gossip removes the timeout; the table still depends on a good staleness limit.",
-   "remember": "Gossiped heartbeat tables pool many observers' views, so one broken link cannot condemn a node."
+   "remember": "Gossiped heartbeat tables pool many observers' views, so one broken link cannot condemn a node.",
+   "more_examples": [
+    "Three-round merge: A holds {A:10, B:7, C:5}. Round 1 every node bumps itself and A sends to B, so B learns A:11. Round 2 B sends to C, so C learns A:11, B:10. Round 3 C sends to A, so A learns B:10, C:10. If C then crashes, C:10 stops rising in every table and each node flags C once its own staleness limit passes."
+   ]
   },
   {
    "concept": "FUSE: failure as group failure",
    "section": "Reversing the Problem",
    "page": 324,
    "explain": "FUSE flips the question: rather than tell everyone about a failure, make the failure impossible to miss. Processes form a group and ping each other. When a member cannot get an answer, for any reason, it stops answering pings itself. Its silence is noticed by others, who in turn go silent, and the condition spreads until every member knows the whole group has failed. So absence of communication is the propagation channel, which is cheap and works under partitions and any pattern of disconnects. Every member is guaranteed to learn. The downside is that a single broken link can turn into a whole-group failure, which may suit some uses; applications can define what counts as a group failure for them.",
-   "example": "Four workers share a job. One crashes, and the others progressively stop replying until all four abandon the job and the scheduler restarts it cleanly.",
+   "example": "For example, four workers share a job. One crashes, and the others progressively stop replying until all four abandon the job and a scheduler restarts it cleanly.",
    "diagram": "P1 P2 P3 P4  all alive\nP2 crashes\nP4 notices -> stops answering\nP1, P3 notice P2, P4 silent -> stop answering\n=> whole group failed, everyone knows",
    "pitfall": "Forgetting that one flaky link can take down the whole group.",
-   "remember": "FUSE spreads failure through deliberate silence, guaranteeing every member learns of it."
+   "remember": "FUSE spreads failure through deliberate silence, guaranteeing every member learns of it.",
+   "more_examples": [
+    "For example, a results-publishing job runs on 6 nodes that must all finish or all stop; one node losing its link turns into every node going quiet within a few ping rounds, and the job is retried whole instead of publishing partial results."
+   ]
   },
   {
    "concept": "Failure detectors rescue consensus",
    "section": "Summary",
    "page": 326,
-   "explain": "FLP says no protocol can guarantee consensus in a fully asynchronous system. Failure detectors loosen that model: by accepting an accuracy versus completeness trade-off, consensus becomes solvable. A notable result shows consensus is possible even with a detector that is wrong infinitely often, provided it meets weak conditions. The algorithms covered differ: direct pings and heartbeats, hard deadlines, continuous suspicion scales, gossip and broadcast spreading, and quiescence as a signal. Each trades something among simplicity, accuracy and precision. Choose based on cluster size, network behaviour and how costly a wrong verdict is. These detectors feed leader election and replication in the chapters that follow.",
-   "example": "A cluster uses phi-accrual to decide when to start a leader election; a wrong suspicion only triggers an unneeded election, never data loss.",
-   "pitfall": "Believing a detector must be perfect before consensus works; imperfect ones are enough.",
+   "explain": "FLP says no protocol can guarantee consensus in a fully asynchronous system. Failure detectors loosen that model: by accepting an accuracy versus completeness trade-off, consensus becomes solvable. A notable result shows consensus is possible even with a detector that is wrong infinitely often (extra context: it must still meet certain weak, eventual guarantees). The algorithms covered differ: direct pings and heartbeats, hard deadlines, continuous suspicion scales, gossip and broadcast spreading, and quiescence as a signal. Each trades something among simplicity, accuracy and precision. Choose based on cluster size, network behaviour and how costly a wrong verdict is. These detectors feed leader election and replication in the chapters that follow.",
+   "example": "For example, a cluster uses phi-accrual to decide when to start a leader election. If the consensus protocol is built correctly, a wrong suspicion costs an unneeded election and a short pause, not lost or conflicting data.",
+   "pitfall": "Believing a detector must be perfect before consensus works; imperfect ones are enough if the protocol stays safe when the detector errs.",
    "remember": "Imperfect failure detectors are enough to make consensus solvable beyond FLP."
   }
  ],
@@ -413,6 +430,78 @@
    "text": "The failure detectors in this chapter assume no {{c1::Byzantine}} failures: processes do not lie about their state.",
    "page": 315,
    "tag": "basics"
+  },
+  {
+   "type": "cloze",
+   "text": "Dead, failed and crashed describe a process that has {{c1::stopped completely}}; unresponsive, faulty and slow describe {{c2::suspected}} processes that may still be alive.",
+   "page": 314,
+   "tag": "basics"
+  },
+  {
+   "type": "cloze",
+   "text": "Failures happen at the {{c1::link}} level (messages lost or slow) or the {{c2::process}} level (crash or slowness).",
+   "page": 314,
+   "tag": "basics"
+  },
+  {
+   "type": "cloze",
+   "text": "In the timeout-free detector, a receiver bumps the counter of every process on the heartbeat's {{c1::path}}, then forwards it to processes not yet on it.",
+   "page": 318,
+   "tag": "timeout-free"
+  },
+  {
+   "type": "cloze",
+   "text": "SWIM needs each process to know only {{c1::a subset of peers}}, not every process in the network.",
+   "page": 319,
+   "tag": "swim"
+  },
+  {
+   "type": "cloze",
+   "text": "FUSE converts every single-process failure into a {{c1::group}} failure, so all members learn of it.",
+   "page": 324,
+   "tag": "fuse"
+  },
+  {
+   "type": "basic",
+   "front": "Why exclude suspected processes at all, and what does it cost?",
+   "back": "Excluding failed processes avoids wasted work and stops errors cascading. The cost: excluding a process that is actually alive lowers availability.",
+   "page": 315,
+   "tag": "properties"
+  },
+  {
+   "type": "basic",
+   "front": "What does a heartbeat message carry in the timeout-free algorithm?",
+   "back": "The path it has travelled so far, starting with the first sender, plus a unique ID so the same message is not rebroadcast again and again.",
+   "page": 318,
+   "tag": "timeout-free"
+  },
+  {
+   "type": "basic",
+   "front": "Worked phi: gaps 1.0, 1.1, 0.9, 1.0, 1.0 s, silence now 1.2 s. Roughly what phi?",
+   "back": "Mean 1.0 s, spread about 0.063 s, so 1.2 s is about 3 spreads late. The chance a beat still comes is about 0.0008, so phi is about 3.1 (formula is extra context).",
+   "page": 321,
+   "tag": "phi"
+  },
+  {
+   "type": "basic",
+   "front": "Timeout-free counters vs gossip-style detection?",
+   "back": "Timeout-free: counts heartbeats along paths, no clocks, judged by a counter threshold. Gossip: counters plus last-increase timestamps, judged by a staleness timeout.",
+   "page": 322,
+   "tag": "gossip"
+  },
+  {
+   "type": "basic",
+   "front": "SWIM vs gossip-style detection?",
+   "back": "SWIM probes one suspect directly, then through a few random helpers, on demand. Gossip spreads whole heartbeat tables to random neighbours and flags counters that stop rising.",
+   "page": 322,
+   "tag": "gossip"
+  },
+  {
+   "type": "basic",
+   "front": "Why does gossip detection send more messages than direct pings, and why accept that?",
+   "back": "Every member keeps forwarding whole heartbeat tables, so traffic rises. In return, news spreads along many paths and the verdict is an aggregate, so it is more reliable.",
+   "page": 323,
+   "tag": "gossip"
   }
  ],
  "exercises": [
@@ -471,6 +560,20 @@
    "hint": "Fixed timeouts struggle under varying load.",
    "answer": "Replace the fixed rule with phi-accrual per feed so slow arrivals under load raise the tolerance automatically. Add an indirect check by asking another instance to probe the feed before switching to stale-data mode. Keep an action that degrades gracefully, such as showing last-known values, rather than disabling the feed. Alert on phi trends and tune the threshold using recorded heartbeat gaps from past launches.",
    "page": 320
+  },
+  {
+   "level": "apply",
+   "q": "A peer's last five heartbeat gaps were 1.0, 1.1, 0.9, 1.0 and 1.0 s. Using the phi-accrual idea, estimate the suspicion after 1.1, 1.2 and 1.3 s of silence, and say roughly when a threshold of 8 would fire.",
+   "hint": "Fit mean and spread, then ask how unlikely each silence is. The -log10 formula is extra context.",
+   "answer": "Mean gap is 1.0 s and the spread (standard deviation) is about 0.063 s. Using phi = -log10(chance the beat is still coming), which comes from the original paper rather than the chapter: at 1.1 s the chance is about 0.057, phi about 1.2; at 1.2 s about 0.0008, phi about 3.1; at 1.3 s about one in a million, phi about 6.0. A threshold of 8 fires only a little later, around 1.35 s. On a link whose gaps spread by 0.4 s, the same silences give phi below 1, which is the adaptive behaviour the chapter describes.",
+   "page": 321
+  },
+  {
+   "level": "apply",
+   "q": "Three nodes gossip heartbeat tables. A holds {A:10, B:7, C:5}, B holds {A:9, B:8, C:6}, C holds {A:9, B:7, C:7}. In round 1 A sends to B, in round 2 B sends to C, in round 3 C sends to A; every live node bumps its own counter each round. Show the key table states, then explain what happens if C crashes after round 3.",
+   "hint": "Merging keeps the higher counter per peer.",
+   "answer": "Round 1: own counters become A=11, B=9, C=8; B merges A's table and holds {A:11, B:9, C:6}. Round 2: A=12, B=10, C=9; C merges B's table and holds {A:11, B:10, C:9}. Round 3: A=13, B=11, C=10; A merges C's table and holds {A:13, B:10, C:10}, refreshing its timestamp for C. If C crashes now, C:10 never rises again in any table. Each node tracks how long since it last saw C's counter grow and declares C failed once that passes its timeout. As long as A and B keep gossiping, neither of them is wrongly suspected.",
+   "page": 322
   }
  ],
  "quiz": [
@@ -593,6 +696,30 @@
    "answer": 2,
    "why": "Imperfect detectors extend the asynchronous model enough for consensus to become solvable.",
    "page": 326
+  },
+  {
+   "q": "What is the main practical difficulty of the timeout-free heartbeat-counter detector?",
+   "options": [
+    "It needs synchronised clocks on every node",
+    "It cannot see a process whose direct link is broken",
+    "It only works for clusters of three nodes",
+    "Choosing a counter threshold that does not flag live processes"
+   ],
+   "answer": 3,
+   "why": "Counters avoid timeouts, but reading them still needs a reliable threshold; a poor one suspects healthy processes.",
+   "page": 318
+  },
+  {
+   "q": "In gossip-style detection, what makes a member conclude that a peer has failed?",
+   "options": [
+    "The peer's heartbeat counter has not risen for longer than a timeout",
+    "One neighbour reports that its direct ping failed",
+    "The peer's counter is lower than the observer's own counter",
+    "A majority vote is taken after every gossip round"
+   ],
+   "answer": 0,
+   "why": "Each member scans its merged table; a counter that stays frozen long enough means no one is hearing from that peer.",
+   "page": 322
   }
  ],
  "quick_revision": [
@@ -630,11 +757,11 @@
    "title": "Phi-accrual from scratch",
    "concept": "Phi-accrual: suspicion on a scale",
    "page": 320,
-   "goal": "Compute a suspicion level from a sliding window and see it adapt to jitter.",
+   "goal": "Compute a suspicion level from a sliding window and see it adapt to jitter (the exact phi formula is extra context, not from the chapter).",
    "lang": "python",
-   "code": "import math, random\nfrom collections import deque\n\nclass Phi:\n    def __init__(self, size=100):\n        self.window = deque(maxlen=size)\n        self.last = None\n    def beat(self, t):\n        if self.last is not None:\n            self.window.append(t - self.last)\n        self.last = t\n    def phi(self, now):\n        n = len(self.window)\n        mean = sum(self.window) / n\n        sd = math.sqrt(sum((x - mean) ** 2 for x in self.window) / n)\n        sd = max(sd, 0.02)\n        z = (now - self.last - mean) / (sd * math.sqrt(2))\n        p_later = 0.5 * math.erfc(z)        # chance a beat is still to come\n        return -math.log10(max(p_later, 1e-300))\n\nrandom.seed(3)\nfor name, jitter in ((\"steady network\", 0.05), (\"jittery network\", 0.4)):\n    d = Phi()\n    t = 0.0\n    for _ in range(200):\n        t += max(0.1, random.gauss(1.0, jitter))\n        d.beat(t)\n    row = [f\"{s:.1f}s:{d.phi(t + s):6.1f}\" for s in (1.0, 1.5, 2.0, 3.0)]\n    print(f\"{name:16s} silence->phi  \" + \"  \".join(row))",
+   "code": "import math, random\nfrom collections import deque\n\n# Extra context, not in the chapter: phi = -log10(P(next beat still to come)),\n# using a normal distribution fitted to the window (original phi-accrual paper).\nclass Phi:\n    def __init__(self, size=100):\n        self.window = deque(maxlen=size)\n        self.last = None\n    def beat(self, t):\n        if self.last is not None:\n            self.window.append(t - self.last)\n        self.last = t\n    def phi(self, now):\n        n = len(self.window)\n        mean = sum(self.window) / n\n        sd = math.sqrt(sum((x - mean) ** 2 for x in self.window) / n)\n        sd = max(sd, 0.02)\n        z = (now - self.last - mean) / (sd * math.sqrt(2))\n        p_later = 0.5 * math.erfc(z)        # chance a beat is still to come\n        return -math.log10(max(p_later, 1e-300))\n\nrandom.seed(3)\nfor name, jitter in ((\"steady network\", 0.05), (\"jittery network\", 0.4)):\n    d = Phi()\n    t = 0.0\n    for _ in range(200):\n        t += max(0.1, random.gauss(1.0, jitter))\n        d.beat(t)\n    row = [f\"{s:.1f}s:{d.phi(t + s):6.1f}\" for s in (1.0, 1.5, 2.0, 3.0)]\n    print(f\"{name:16s} silence->phi  \" + \"  \".join(row))",
    "run": "python handson.py",
-   "expect": "For the same silence, phi is large on the steady network and small on the jittery one, so the effective timeout adapts.",
+   "expect": "For the same silence, phi is large on the steady network and small on the jittery one, so the effective timeout adapts. The -log10 formula comes from the original phi-accrual paper, not the chapter.",
    "try_next": "Shrink the window size to 5 and watch how phi becomes more erratic."
   },
   {
@@ -732,6 +859,315 @@
     "Long timeouts are accurate but leave dead nodes serving",
     "Perfect on both is impossible; consensus tolerates mistakes"
    ]
+  },
+  {
+   "q": "What breaks if you set the failure-detection timeout too aggressively in a busy cluster?",
+   "points": [
+    "Heartbeats queue behind real work under load, so healthy nodes look dead",
+    "Evicted nodes' work moves to survivors, which slow down and get evicted too",
+    "Rebalancing and re-replication add load exactly when there is none to spare",
+    "A slowdown turns into an outage; cap evictions and prefer cheap actions first",
+    "Trade-off: faster detection of real crashes vs fewer false positives"
+   ]
+  },
+  {
+   "q": "Why not just use one fixed timeout everywhere instead of phi-accrual?",
+   "points": [
+    "A fixed value fits one network; jitter differs by link, zone and time of day",
+    "Phi learns each peer's recent gap mean and spread, so tolerance adapts",
+    "Fixed is simpler to explain and debug; phi needs a window and a threshold",
+    "Phi still assumes roughly normal gaps; long pauses can fool both",
+    "Reasonable choice: fixed for small stable setups, phi for large or noisy ones"
+   ]
+  },
+  {
+   "q": "What breaks if one monitor's view alone decides a node is dead?",
+   "points": [
+    "A broken link between monitor and node looks like a crash",
+    "The node gets evicted though every other member can reach it",
+    "Fixes: SWIM indirect probes via k helpers, or gossiped heartbeat tables",
+    "Cost: more messages and more moving parts",
+    "Still cannot separate a truly overloaded node from a dead one"
+   ]
+  },
+  {
+   "q": "Why not let the database primary's health check be a simple TCP connect before automatic failover?",
+   "points": [
+    "A hung process can accept connections while queries stall",
+    "Probe real work: a small write and read with a deadline",
+    "Ask several observers (replicas, other monitors) before acting",
+    "Failover risks losing unreplicated writes and split brain, so do not trigger on one blip",
+    "Use leases or fencing so the old primary steps down by itself"
+   ]
+  }
+ ],
+ "scenarios": [
+  {
+   "title": "Load balancer health checks on launch day",
+   "concept": "Pings, heartbeats and fixed timeouts",
+   "page": 317,
+   "situation": "A national learning portal runs 40 app servers behind a load balancer. On an announcement day traffic jumps from 3,000 to 30,000 requests per second, and p99 latency rises from 300 ms to about 2.5 s. The health check calls a deep endpoint that also queries the database, every 5 s with a 2 s timeout, and removes a server after 2 failures. Last launch, most servers were removed within a minute and the site went down although no server had crashed.",
+   "question": "How aggressive should health checking be, and what should it test, so real crashes are caught but a slow spike does not empty the pool?",
+   "approaches": [
+    {
+     "name": "Shallow liveness probe only",
+     "how": "Health endpoint checks only that the process and its thread pool respond, with no database call. Probe every 5 s, 3 s timeout, remove after 3 failures, so a crashed server is out within about 15-20 s. A slow shared database no longer fails every server at once, because one shared dependency is not being tested 40 times over.",
+     "pros": "Cheap; a shared slow dependency cannot eject the whole pool; easy to reason about.",
+     "cons": "A server with a broken database pool keeps getting traffic and returns errors until someone notices.",
+     "seen_in": "Common split of liveness vs readiness probes in container platforms such as Kubernetes."
+    },
+    {
+     "name": "Deep readiness probe with dependencies",
+     "how": "Keep the database call in the check but raise the timeout to around 5 s and require 3 failures, and probe on its own small connection so it is not stuck behind user traffic. Server-specific faults like a broken connection pool are caught; shared slowness still risks failing many servers together.",
+     "pros": "Catches servers that are up but cannot do useful work.",
+     "cons": "Correlated failures: one slow database makes every check fail at once, emptying the pool.",
+     "seen_in": "Readiness checks in many cloud load balancers and container platforms (illustrative configs)."
+    },
+    {
+     "name": "Passive outlier detection from real traffic",
+     "how": "Watch real responses instead of extra probes: eject a server for 30 s after 5 consecutive 5xx errors or a latency far above its peers, and never eject more than 20% of the pool. A server is judged against the others, so a fleet-wide slowdown does not single anyone out.",
+     "pros": "Uses real user signals; comparing with peers resists fleet-wide slowness; ejection cap prevents emptying the pool.",
+     "cons": "Needs traffic to judge; idle servers are not checked; tuning ejection rules takes care.",
+     "seen_in": "Outlier detection in the Envoy proxy; passive health checks (max_fails) in NGINX."
+    },
+    {
+     "name": "Fail open when most look unhealthy",
+     "how": "If more than half the servers fail checks at the same time, assume the checker or a shared dependency is the problem and keep routing to all of them. This is a safety valve added on top of any other approach.",
+     "pros": "Stops a health-check mistake from becoming a full outage.",
+     "cons": "During a real mass failure, users hit broken servers until humans step in.",
+     "seen_in": "Panic threshold in Envoy; fail-open behaviour of some cloud load balancers when all targets are unhealthy."
+    }
+   ],
+   "recommended": "With 40 servers and a database that slows for everyone at peak, use a shallow liveness probe (5 s interval, 3 failures) plus passive outlier detection with a 20% ejection cap, and a fail-open safety valve. Report deep dependency health to monitoring and alerts, not to the load balancer. If the servers each had their own database or local disk, a deeper readiness check per server would be worth its risk, because failures would no longer be correlated.",
+   "follow_ups": [
+    {
+     "q": "How fast is a crashed server actually removed with your settings?",
+     "a": "With probes every 5 s and 3 failures needed, a server is removed 10 to 15 s after its crash, plus up to one timeout. Passive detection may act sooner because real requests fail at once. Around 15 s of errors for about 1/40 of traffic is acceptable here, and far better than a minute-long full outage."
+    },
+    {
+     "q": "Which chapter idea explains why the deep check emptied the pool?",
+     "a": "A single observer's fixed timeout cannot tell slow from dead, and here every server was slow for the same shared reason. The detector produced false positives for all of them together. Comparing a server with its peers, as outlier detection does, brings back the multi-view thinking of SWIM and gossip."
+    }
+   ]
+  },
+  {
+   "title": "Hung, not crashed, database primary",
+   "concept": "Liveness, safety, completeness, accuracy",
+   "page": 315,
+   "situation": "A relational primary serves 2,000 writes per second with one synchronous-ready replica lagging about 200 ms. Monitoring opens a TCP connection every 5 s. One night the storage layer stalls: the port still accepts connections, but every query hangs for 45 s or more. Monitoring stays green while the sign-in service times out. A failover takes about 30-60 s and may lose writes the replica has not yet received.",
+   "question": "How would you detect a hung primary quickly enough, without failing over on every brief stall?",
+   "approaches": [
+    {
+     "name": "Write probe with a deadline",
+     "how": "Every 2 s a monitor updates a one-row heartbeat table and reads it back with a 1 s statement timeout. Three misses in a row (about 6-8 s) mark the primary suspected. Unlike a TCP check this tests the path that real queries take, including storage and locks.",
+     "pros": "Catches hangs that port checks miss; simple; the heartbeat row also measures replica lag.",
+     "cons": "One monitor's view; a network blip between monitor and database still looks like a hang.",
+     "seen_in": "Common practice; heartbeat tables appear in tools such as pt-heartbeat for MySQL."
+    },
+    {
+     "name": "Leader lease in a consensus store",
+     "how": "The primary must renew a leader key with a time-to-live of about 30 s in a small consensus cluster. If it cannot renew, because it is hung or cut off, it demotes itself, and the key expires so a replica can take over. The decision rests on the lease, not on one monitor.",
+     "pros": "The old primary steps down by itself, which avoids split brain; failover is automatic.",
+     "cons": "Detection is tied to the lease length; adds a consensus cluster to run; renewals must also check database health, not just that the agent is alive.",
+     "seen_in": "Patroni for PostgreSQL with etcd or Consul; similar lease patterns in Kubernetes leader election."
+    },
+    {
+     "name": "Quorum of observers before failover",
+     "how": "Several monitors (or the replicas themselves) each probe the primary. Failover starts only when most agree it is unreachable or hung, for example 2 of 3 monitors for 10 s. If the replicas still receive changes from the primary, the outage is likely local to one monitor.",
+     "pros": "Removes single-observer false positives, much like SWIM's indirect probes.",
+     "cons": "More components; still needs a timeout; slower than a single monitor.",
+     "seen_in": "Redis Sentinel quorum; Orchestrator for MySQL, which checks what the replicas see."
+    }
+   ],
+   "recommended": "Combine a write probe (to detect hangs, not just crashes) with a lease or a quorum of observers (to avoid acting on one view). With 2,000 writes per second and a 200 ms lag, an unnecessary failover can lose about 400 writes and costs 30-60 s, so trigger after about 15-30 s of agreed failure, not after one 5 s miss. If the lag were near zero and failover took 5 s, a more aggressive trigger would be fine.",
+   "follow_ups": [
+    {
+     "q": "Why is a TCP check a liveness test of the wrong thing?",
+     "a": "It only proves that the kernel accepts connections on the port. The database process can be stuck on storage or locks and still accept them. A detector must measure the work you care about, so the probe should run a real, small query with a deadline."
+    },
+    {
+     "q": "What stops the hung primary from waking up and accepting writes after failover?",
+     "a": "Fencing. With a lease, the primary demotes itself once it cannot renew. Without one, the failover tool must block it, for example by cutting it from the network or storage, or by checking a term number that rises on each failover. Detection alone is never enough."
+    }
+   ]
+  },
+  {
+   "title": "Membership for 200 worker nodes",
+   "concept": "Gossip-style failure detection",
+   "page": 322,
+   "situation": "A platform runs 200 worker nodes across three zones, pulling jobs from a queue. A dead worker's jobs must be reassigned within about 30 s. Cross-zone links occasionally drop packets for a few seconds, and workers pause up to 3 s during garbage collection. The team wants to know who is alive without one fragile watchdog.",
+   "question": "Which membership and failure-detection design fits 200 nodes, and how would you size its traffic and timeouts?",
+   "approaches": [
+    {
+     "name": "Central coordinator with sessions",
+     "how": "Each worker keeps a session with a small replicated coordinator cluster and sends a heartbeat every 2 s. If the session lapses after 15 s, the coordinator deletes the worker's entry and the scheduler reassigns its jobs. Only 100 messages per second reach the coordinator in total.",
+     "pros": "Simple and well understood; one authoritative list of members.",
+     "cons": "Single viewpoint per worker; the coordinator cluster becomes critical; cross-zone blips can expire healthy sessions.",
+     "seen_in": "ZooKeeper ephemeral nodes; Kubernetes node leases."
+    },
+    {
+     "name": "All-to-all heartbeats",
+     "how": "Every worker heartbeats every other worker each second. Each node sees the cluster directly, but traffic is 200 x 199, about 40,000 messages per second, and grows with the square of the size. Each node marks a peer suspected after, say, 10 s without its heartbeat, using only its own direct observation.",
+     "pros": "No central component; every node has a direct view.",
+     "cons": "Quadratic traffic; still one-to-one views, so a bad link still causes suspicion.",
+     "seen_in": "Small clusters only (illustrative); rarely used past a few dozen nodes."
+    },
+    {
+     "name": "Gossip heartbeat tables",
+     "how": "Each worker bumps its counter every second and sends its table to one random peer, merging higher counters. Information reaches all 200 nodes in roughly log2(200), about 8 rounds. A counter not rising for 20 s marks the worker failed. Load per node is constant: one message per second carrying 200 entries.",
+     "pros": "Traffic grows linearly; many paths survive cross-zone blips; no single watchdog.",
+     "cons": "Messages grow with cluster size; detection is probabilistic and slower to settle.",
+     "seen_in": "Cassandra gossip combined with phi-accrual."
+    },
+    {
+     "name": "SWIM probes with suspicion",
+     "how": "Each second a worker pings one random peer; on no reply it asks k = 3 helpers to try. A failed probe makes the node a suspect for a few seconds before it is declared dead, and the news spreads by piggybacking on later pings.",
+     "pros": "Constant load per node; indirect probes cut false positives from bad links; widely used libraries exist.",
+     "cons": "A locally overloaded prober can still blame others; more protocol states to understand.",
+     "seen_in": "HashiCorp memberlist, used by Consul and Serf."
+    }
+   ],
+   "recommended": "For 200 nodes with flaky cross-zone links and 3 s pauses, use SWIM-style probing with indirect checks and a suspicion period, or gossip tables, with a declared-dead time of about 15-20 s so 3 s pauses never trigger it, leaving time to reassign jobs within 30 s. A central coordinator is fine if you already run one and the node count stays small; all-to-all is out at 40,000 messages per second.",
+   "follow_ups": [
+    {
+     "q": "Why doesn't SWIM traffic grow with cluster size per node?",
+     "a": "Each node sends a fixed number of probes per period, one ping plus at most k indirect requests when needed, whatever the size of the cluster. Membership changes ride on those same messages. Total cluster traffic grows linearly, but each node's load stays flat."
+    }
+   ]
+  }
+ ],
+ "field_notes": [
+  {
+   "title": "Block storage re-mirroring storm after network change",
+   "concept": "Liveness, safety, completeness, accuracy",
+   "page": 315,
+   "source": "Public postmortem of a large cloud provider's block storage outage, April 2011",
+   "what_happened": "During a routine network change, traffic was shifted onto a lower-capacity network by mistake. Many storage nodes lost contact with their replica partners at once. Large numbers of volumes became stuck, and the region's block storage was degraded for days.",
+   "why": "Each node treated the lost contact as a replica failure and urgently searched for space to make a new copy. Mass false suspicion triggered mass re-replication, which exhausted spare capacity and kept the cluster from recovering.",
+   "fix": "The provider limited how aggressively nodes re-mirror and changed recovery logic to back off when many peers vanish together.",
+   "lesson": "When many nodes look dead at once, suspect the network and slow down recovery actions."
+  },
+  {
+   "title": "Gray failure: health checks green, users failing",
+   "concept": "Pings, heartbeats and fixed timeouts",
+   "page": 317,
+   "source": "Well-known 2017 research paper on gray failure by engineers of a large cloud operator",
+   "what_happened": "Operators repeatedly saw components pass every health check while the applications using them suffered timeouts and errors. Incidents took long to find because dashboards stayed green.",
+   "why": "The detector and the applications observed different things: the probe tested a cheap path, while real requests hit a degraded one. The paper calls this differential observability, one observer's view not matching the rest.",
+   "fix": "Gather health signals from the components' clients and from several vantage points, not only from a dedicated prober.",
+   "lesson": "Probe what users actually do, and from more than one place."
+  },
+  {
+   "title": "SWIM false positives from a starved prober",
+   "concept": "Outsourced heartbeats with SWIM",
+   "page": 319,
+   "source": "Public paper and blog by maintainers of a widely used SWIM membership library (Lifeguard, around 2017-2018)",
+   "what_happened": "Clusters running SWIM saw healthy members flagged as failed. The flags often came from one node whose own CPU or network was overloaded, and it kept accusing others.",
+   "why": "A slow prober misses acks that did arrive, so it blames its peers. Indirect probes help, but the protocol still trusted a local timeout that ignored the prober's own health.",
+   "fix": "They added local health awareness: a node that notices it is missing messages stretches its own timeouts, and suspicion periods shrink only as independent confirmations arrive.",
+   "lesson": "A failure detector should doubt itself first when it is the one that is slow."
+  },
+  {
+   "title": "Garbage-collection pause expires a coordination session",
+   "concept": "Phi-accrual: suspicion on a scale",
+   "page": 320,
+   "source": "Common production pattern (illustrative)",
+   "what_happened": "A data node on a large JVM heap stops for 40 s in a full garbage collection. Its session with the coordination service times out after 30 s, its data is reassigned, and when it wakes it tries to keep serving as if nothing changed.",
+   "why": "From outside, a long pause looks exactly like a crash, so the detector correctly reported silence but the node was not dead. Without fencing, two owners of the same data briefly exist.",
+   "fix": "Shorten pauses with heap and collector tuning, make the node check its session before acting after a pause, and fence stale owners with epochs or leases.",
+   "lesson": "Paused is not dead; design for nodes that come back."
+  }
+ ],
+ "qa": [
+  {
+   "level": "basic",
+   "q": "What is a failure detector?",
+   "a": "It is a local part of each process that decides which other processes seem failed or unreachable, so the main algorithm can stop waiting for them. It gives a suspicion, not a proof, because a crashed process and a slow one look the same from outside.",
+   "page": 314
+  },
+  {
+   "level": "basic",
+   "q": "Ping or heartbeat: what is the difference?",
+   "a": "With a ping, the monitor asks a peer and waits for a reply within a time limit. With a heartbeat, the peer sends 'I am alive' messages on its own. Both feed a table of last-heard times, and both behave similarly for detection.",
+   "page": 316
+  },
+  {
+   "level": "basic",
+   "q": "What are false positives and false negatives here?",
+   "a": "A false positive is calling a live process dead, which removes a healthy node. A false negative is not yet calling a dead process dead, which keeps sending it work and adds latency. Shorter timeouts trade the second for the first.",
+   "page": 314
+  },
+  {
+   "level": "basic",
+   "q": "What does SWIM add on top of a simple ping?",
+   "a": "When a direct ping fails, the sender asks a few random members to ping the silent node and pass back any reply. If any of them succeeds, the node is still alive and only the direct path was bad. It needs no broadcast and no full membership knowledge.",
+   "page": 319
+  },
+  {
+   "level": "basic",
+   "q": "What is phi in the phi-accrual detector?",
+   "a": "Phi is a number for how suspicious the current silence is, based on the recent pattern of heartbeat gaps. It rises the longer a heartbeat is overdue compared with normal. When phi passes a chosen threshold, the node is treated as down.",
+   "page": 320
+  },
+  {
+   "level": "deeper",
+   "q": "Why is a detector that is both fast and accurate impossible?",
+   "a": "To be fast you must decide after a short silence, but a short silence is also what a slow or briefly paused process produces. To be accurate you must wait long enough to rule that out, which is slow. Without timing bounds no setting removes both errors, so you choose a point on the curve.",
+   "page": 315
+  },
+  {
+   "level": "deeper",
+   "q": "How does phi-accrual adapt to a noisy network?",
+   "a": "It keeps a sliding window of recent gaps and estimates their mean and spread. On a noisy link the spread is wide, so a long gap is not surprising and phi stays low. On a steady link the same gap is very unusual and phi jumps. The effective timeout follows the network.",
+   "page": 320
+  },
+  {
+   "level": "deeper",
+   "q": "How can gossip mark a node alive even when my direct link to it is broken?",
+   "a": "Each node sends its whole heartbeat table to random neighbours, who merge it with their own. The broken node's rising counter reaches me through someone else, so my table keeps refreshing. Only when no path carries a rising counter does it go stale and get flagged.",
+   "page": 323
+  },
+  {
+   "level": "deeper",
+   "q": "How does FUSE turn one failure into a group failure?",
+   "a": "Members of a group ping each other. A member that cannot get a reply stops answering pings itself. Its silence makes others stop answering too, so the whole group goes quiet and everyone learns it has failed. Silence itself is the cheap, partition-proof message.",
+   "page": 324
+  },
+  {
+   "level": "deeper",
+   "q": "What is the catch with the timeout-free heartbeat detector?",
+   "a": "It removes clocks by counting heartbeats that travel along paths, which also lets news route around a broken link. But someone still has to read the counters and pick a threshold for 'too far behind'. A bad threshold flags live processes, so the tuning problem has moved, not vanished.",
+   "page": 318
+  },
+  {
+   "level": "senior",
+   "q": "How do you stop a detector from causing cascading failures under load?",
+   "a": "Under load, heartbeats arrive late and healthy nodes get evicted, which pushes their work onto the rest. I would use adaptive or multi-view detection, cap how many nodes can be removed at once, choose cheap first actions like stop routing before rebalancing, and slow recovery when many nodes vanish together, since that usually means the network.",
+   "page": 315
+  },
+  {
+   "level": "senior",
+   "q": "If detectors make mistakes, how can consensus systems stay correct?",
+   "a": "Correctness rests on the protocol, not the detector. Terms, quorums and fencing ensure that a wrongly suspected leader cannot commit conflicting decisions. The detector only affects liveness: wrong suspicions cause extra elections and pauses. That is why the chapter notes that consensus works even with a detector that errs infinitely often.",
+   "page": 326
+  },
+  {
+   "level": "senior",
+   "q": "When would you pick FUSE-style group failure over SWIM?",
+   "a": "When the group only makes sense as a whole, such as a set of workers in one all-or-nothing job or the members of one session. Then abandoning the group on any disconnect is the right reaction, and guaranteed notification matters more than knowing which node broke. For long-lived membership of many nodes, SWIM or gossip is better.",
+   "page": 325
+  },
+  {
+   "level": "senior",
+   "q": "How would you choose a detection timeout for a third-party gateway?",
+   "a": "I would measure its normal latency and gaps, then set the trip point well above its p99, or use a phi-like score, plus a few consecutive failures. I would weigh the costs: wrongly marking it down sends traffic to a backup, missing it makes users wait. Then I would add a slow, safe way back such as half-open trial calls.",
+   "page": 320
+  },
+  {
+   "level": "senior",
+   "q": "Why is detection alone never enough for failover?",
+   "a": "A suspected node might only be paused or cut off and can return believing it is still in charge. So failover needs fencing: leases that expire, epoch or term numbers that reject stale writes, or cutting access to storage. The detector decides when to act; fencing makes acting safe even if the detector was wrong.",
+   "page": 315
   }
  ]
 }
