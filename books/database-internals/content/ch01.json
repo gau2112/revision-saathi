@@ -66,8 +66,8 @@
    "concept": "Row-oriented layout",
    "section": "Column- Versus Row-Oriented DBMS",
    "page": 37,
-   "explain": "A table is made of fields (one value at a row and column crossing), grouped in rows by record key. Storage can follow rows or columns. A row store writes each record's fields next to each other, which matches how data is usually used: a registration form creates a whole record at once, and a profile page reads the whole record. Because disks are read in blocks, one block then holds all columns of a few rows, a property called spatial locality. The weakness: a query that wants only one field, say phone numbers, across many rows drags in all the other fields too, wasting I/O. MySQL and PostgreSQL are row stores.",
-   "example": "Fetching the profile of learner 10 reads one contiguous record: name, birth date and phone together.",
+   "explain": "A table is made of fields (one value at a row and column crossing), grouped in rows by record key. Storage can follow rows or columns. A row store writes each record's fields next to each other, which matches how data is usually used: a registration form creates a whole record at once, and a profile page reads the whole record. Keeping a record's fields side by side improves spatial locality (things near what you just read get read soon), and because disks are read in blocks, one block holds all columns of several rows. The weakness: a query that wants only one field, say phone numbers, across many rows drags in all the other fields too, wasting I/O. MySQL and PostgreSQL are row stores.",
+   "example": "Fetching the profile of learner 10 reads one contiguous record: name, birth date and phone together. Worked numbers (illustrative): 1 crore rows of 200 bytes in 8 KB pages fit 40 rows per page, so listing only the 16-byte phone field still reads about 2.5 lakh pages. Stored as its own column, the phones fill about 20,000 pages (512 per page).",
    "diagram": "",
    "pitfall": "Assuming row stores are always slower; for whole-record point reads they are the better fit.",
    "remember": "Row stores keep each record together, ideal for whole-record access."
@@ -90,7 +90,7 @@
    "concept": "Why columns also compress and vectorise",
    "section": "Column- Versus Row-Oriented DBMS",
    "page": 41,
-   "explain": "Layout is only the first step. Reading many values of one column in a run uses CPU caches well and lets modern processors apply one instruction to several values at once (vectorised or SIMD instructions). Values in a column share a type, so they compress better, and the engine can pick the best compression method per type. The practical rule is to study your access pattern. If queries fetch whole records, point lookups and short range scans, choose rows. If they scan many rows but only some columns, or compute aggregates, consider columns. Mixed workloads are why hybrid transactional and analytical systems exist.",
+   "explain": "Layout is only the first step. Reading many values of one column in a run uses CPU caches well and lets modern processors apply one instruction to several values at once (vectorised or SIMD instructions). Values in a column share a type, so they compress better, and the engine can pick the best compression method per type. The practical rule is to study your access pattern. If queries fetch whole records, point lookups and short range scans, choose rows. If they scan many rows but only some columns, or compute aggregates, consider columns. Mixed workloads are what HTAP systems, named at the start of the chapter, try to serve.",
    "example": "A dashboard that sums enrolments by state touches two columns across a crore rows: ideal for a column store.",
    "diagram": "",
    "pitfall": "Choosing a layout by fashion instead of by measured access pattern.",
@@ -120,7 +120,7 @@
    "concept": "Primary, secondary, clustered indexes",
    "section": "Data Files and Index Files",
    "page": 48,
-   "explain": "An index maps search keys to places where records live. The index on the primary key is the primary index; all others are secondary. A primary index has one entry per key, while a secondary index may have several entries for one key (many learners in one city). If record order on disk follows key order, the index is clustered; otherwise it is nonclustered. Index-organized tables are clustered by definition, primary indexes are mostly clustered, secondary indexes are nonclustered. If no primary key is declared, some engines invent one: InnoDB adds an auto-increment column. The same vocabulary applies in relational, Dynamo-style and document databases.",
+   "explain": "An index maps search keys to places where records live. The index on the primary data file is the primary index, and in practice it is usually built over the primary key; all others are secondary. A primary index has one entry per key, while a secondary index may have several entries for one key (many learners in one city). If record order on disk follows key order, the index is clustered; otherwise it is nonclustered. Index-organized tables are clustered by definition, primary indexes are mostly clustered, secondary indexes are nonclustered. If no primary key is declared, some engines invent one: InnoDB adds an auto-increment column. The same vocabulary applies in relational, Dynamo-style and document databases.",
    "example": "A learners table clustered on learner_id has a secondary index on email, pointing at records located by learner_id.",
    "diagram": "",
    "pitfall": "Mixing up clustered with primary; clustered is about physical order, primary is about the key.",
@@ -135,10 +135,10 @@
    "section": "Data Files and Index Files",
    "page": 50,
    "explain": "A secondary index entry can hold a direct file offset or the record's primary key. Direct offsets save a lookup on reads, but whenever a record moves or is rewritten, every index that points to it must be updated. That is acceptable for read-heavy loads and painful for write-heavy loads with many indexes. Holding the primary key makes updates cheap but each read needs two lookups: secondary index, then primary index. InnoDB takes this route. A hybrid keeps both: try the stored offset, and if it is stale, go through the primary key and refresh the offset. Which is best depends on read and write mix, a theme returning in later chapters.",
-   "example": "With five secondary indexes, moving one record means five pointer updates under direct offsets, none under primary-key indirection.",
+   "example": "With five secondary indexes, moving one record means five pointer updates under direct offsets, none under primary-key indirection. Worked read cost (illustrative, nothing cached, every tree 3 levels): lookup by email is 3 index pages plus 1 data page = 4 reads with an offset, but 3 secondary plus 3 primary pages = 6 reads via the primary key.",
    "diagram": "direct   : sec idx --offset--------------> data record\nindirect : sec idx --pk--> primary idx --> data record\nhybrid   : try offset; if stale, go via pk and fix offset",
    "pitfall": "Looking only at read cost and forgetting the write cost of maintaining pointers.",
-   "remember": "Direct pointers speed reads but costly to maintain; primary-key indirection reverses that."
+   "remember": "Direct pointers speed reads but cost writes; primary-key indirection reverses that."
   },
   {
    "concept": "Buffering, mutability, ordering",
@@ -146,7 +146,7 @@
    "page": 52,
    "explain": "Every storage structure is a choice on three dials. Buffering: does it deliberately collect data in memory before writing to disk, beyond the unavoidable block-sized writes? Mutability: are file parts read, changed and rewritten in place, or is the file append-only or copy-on-write, where a changed page goes to a new location? Ordering: are records kept in key order on disk, which makes range scans efficient, or in insertion order, which allows faster writes? Many differences between B-Trees, LSM Trees and others come down to these dials. They are not strictly tied to a family: Bw-Trees resemble B-Trees but are immutable, and Bitcask stores unordered records in append-only files.",
    "example": "An append-only, insertion-ordered log store writes fast but cannot answer a key-range query cheaply.",
-   "diagram": "           Buffered?   Immutable?   Ordered?\nB-Tree      little       no           yes\nLSM Tree    yes          yes          yes\nBitcask     (see later)  yes          no",
+   "diagram": "           Buffered?   Immutable?   Ordered?\nB-Tree      little       no           yes\nLSM Tree    yes          yes          yes\nBitcask     (see later)  yes          no\n(preview of later chapters, not stated in ch 1)",
    "pitfall": "Equating 'LSM = immutable, B-Tree = in-place' as a law; counter-examples exist.",
    "remember": "Buffering, mutability and ordering are the three dials behind most storage designs."
   }
@@ -165,7 +165,7 @@
     {
      "name": "Column-oriented",
      "good": "Reads only needed columns; compresses well; vectorised processing",
-     "bad": "Rebuilding full rows is costly; single-record writes are scattered",
+     "bad": "Rebuilding full rows is costly; single-record writes touch many column files (extra context)",
      "use_when": "Aggregates and scans over many rows and few columns"
     }
    ]
@@ -182,7 +182,7 @@
     },
     {
      "name": "Disk-based",
-     "good": "Cheap capacity; durable by nature",
+     "good": "Cheap, persistent capacity; suits large data",
      "bad": "Slower; must manage layout, fragmentation and caching",
      "use_when": "Data is large or growing"
     }
@@ -219,7 +219,7 @@
     {
      "name": "Index-organized table",
      "good": "Range scans are sequential; one less seek",
-     "bad": "Records move with index structure changes",
+     "bad": "Records live in the index, so they can move as the index reorganises (extra context)",
      "use_when": "Key-ordered access dominates"
     }
    ]
@@ -562,6 +562,45 @@
    "back": "Whether keys close in sort order are adjacent on disk, which determines efficient range scans.",
    "page": 53,
    "tag": "design"
+  },
+  {
+   "type": "basic",
+   "front": "Worked: 1 crore rows of 200 bytes, 8 KB pages. Pages read to list only a 16-byte phone field, row vs column?",
+   "back": "Row store: about 2.5 lakh pages (40 rows per page, whole rows come along). Column store: about 20,000 pages (512 phone values per page).",
+   "page": 38,
+   "tag": "layout"
+  },
+  {
+   "type": "basic",
+   "front": "Lookup by a secondary key, all trees 3 levels, nothing cached: page reads with direct offset vs primary-key indirection?",
+   "back": "Direct offset: 3 index pages plus 1 data page = 4. Indirection (records in primary-index leaves): 3 secondary plus 3 primary = 6. Illustrative counts.",
+   "page": 50,
+   "tag": "files"
+  },
+  {
+   "type": "basic",
+   "front": "What happens if a record with 5 secondary indexes moves?",
+   "back": "Direct offsets: all 5 index entries must be rewritten. Primary-key pointers: none change, because the record's key is the same.",
+   "page": 50,
+   "tag": "files"
+  },
+  {
+   "type": "cloze",
+   "text": "With virtual IDs, a column store links values by their {{c1::position (offset)}}: the third value of every column belongs to row 3.",
+   "page": 40,
+   "tag": "layout"
+  },
+  {
+   "type": "cloze",
+   "text": "A {{c1::heap}} file keeps records in write order, so appends are cheap but searching needs a separate index.",
+   "page": 47,
+   "tag": "files"
+  },
+  {
+   "type": "cloze",
+   "text": "In a wide column store, a column key combines the {{c1::column family}} name with a qualifier.",
+   "page": 44,
+   "tag": "layout"
   }
  ],
  "exercises": [
@@ -583,7 +622,7 @@
    "level": "apply",
    "q": "A reporting query averages one numeric column over 50 million rows of a 30-column table. Which layout fits, and why?",
    "hint": "Count the columns touched.",
-   "answer": "A column store. The query touches one of 30 columns, so a column store reads roughly a thirtieth of the bytes, compresses same-typed values well and can use vectorised instructions. A row store would read every column of every row from disk and discard most of it.",
+   "answer": "A column store. The query touches one of 30 columns, so a column store reads roughly a thirtieth of the bytes (if columns are similar in width), compresses same-typed values well and can use vectorised instructions. A row store would read every column of every row from disk and discard most of it.",
    "page": 41
   },
   {
@@ -618,7 +657,7 @@
    "level": "design",
    "q": "You are building an append-heavy audit trail that is rarely queried by key but frequently scanned by time. Choose position on the buffering, mutability and ordering dials.",
    "hint": "Time order is insertion order here.",
-   "answer": "Append-only (immutable) files, ordered by insertion time, which equals time order, so time-range scans are sequential. Buffer writes in memory in batches to cut I/O, with a log for safety. No in-place updates means history cannot be silently altered. Add a sparse index on time. Key lookups would be slow, which is acceptable here.",
+   "answer": "Append-only (immutable) files, ordered by insertion time, which equals time order, so time-range scans are sequential. Buffer writes in memory in batches to cut I/O, with a log for safety. No in-place updates makes silent edits of history harder (extra context: real tamper-evidence needs hashing or signing). Add a sparse index on time. Key lookups would be slow, which is acceptable here.",
    "page": 52
   }
  ],
@@ -893,6 +932,36 @@
     "Hybrid with offset fallback",
     "Decide from read/write ratio"
    ]
+  },
+  {
+   "q": "What breaks if you run a high-rate single-row update workload on a column store?",
+   "points": [
+    "Each record is spread over many column files, so one update touches many places",
+    "Compressed blocks may need rewriting, raising write cost (extra context)",
+    "Point reads must rebuild the row from every column",
+    "Many column engines batch writes for this reason (extra context)",
+    "Keep OLTP on rows; feed columns from events"
+   ]
+  },
+  {
+   "q": "Why not make every database in-memory now that RAM is cheaper?",
+   "points": [
+    "RAM still costs much more per GB than SSD or HDD",
+    "Volatile: needs log, backup and checkpoints anyway",
+    "Recovery time grows with data size and log length",
+    "Fits bounded datasets; unbounded growth favours disk",
+    "NVM may shift the balance later"
+   ]
+  },
+  {
+   "q": "What breaks if secondary indexes hold direct offsets and garbage collection moves records?",
+   "points": [
+    "Every moved record needs a fix in every secondary index",
+    "Missed fixes give stale pointers and wrong or failed reads",
+    "Write cost scales with index count",
+    "Options: primary-key indirection or hybrid offset plus key",
+    "Pick by read/write ratio and number of indexes"
+   ]
   }
  ],
  "scenarios": [
@@ -1045,7 +1114,7 @@
      "how": "Each secondary index entry stores the physical location of the record. A browse hit goes index to data in one step. When a record is rewritten or moved, all six indexes must be fixed.",
      "pros": "Fastest reads; one fewer lookup per hit.",
      "cons": "Each moved record costs about six index updates, which hurts during the nightly sync.",
-     "seen_in": "Heap-file systems whose indexes hold physical row locations (illustrative)"
+     "seen_in": "PostgreSQL heap tables, whose indexes hold physical tuple locations"
     },
     {
      "name": "Primary key as the pointer",
@@ -1087,21 +1156,21 @@
    "title": "Index write cost behind a database migration",
    "concept": "Index indirection trade-off",
    "page": 50,
-   "source": "Public engineering blog post by a ride-hailing company, 2016, recalled from memory; details approximate",
-   "what_happened": "A ride-data service on PostgreSQL moved to MySQL. The team reported that updating a row caused heavy write traffic and replication volume, because many secondary indexes had to change.",
-   "why": "Their secondary indexes pointed at the physical location of the row version, so a new version needed entries in every index. MySQL's engine points secondary indexes at the primary key, so an update touching no indexed column leaves them alone.",
-   "fix": "They moved the service to MySQL, accepting the extra primary-index lookup on reads in exchange for lighter writes.",
-   "lesson": "Pointer choice shows up as write amplification; count indexes and update rate before choosing an engine."
+   "source": "Public engineering blog post by a ride-hailing company (2016); the book's footnote calls the post controversial and one-sided",
+   "what_happened": "A team running core trip data on PostgreSQL announced a move to MySQL. Among their reasons: an update to a row caused writes to many secondary indexes, inflating disk writes and the volume of physical log shipped to replicas; they also cited replica and upgrade pain.",
+   "why": "In PostgreSQL an update writes a new row version at a new physical location, and indexes point at physical locations, so indexes may all need new entries (an optimisation skips this when no indexed column changes and the page has room). InnoDB secondary indexes hold the primary key, so they stay untouched unless an indexed column changes.",
+   "fix": "They moved the workload to MySQL, accepting an extra primary-index lookup on secondary reads for lighter writes. Database experts publicly pushed back on parts of the analysis.",
+   "lesson": "Pointer design shows up as write amplification; measure index count and update pattern before switching engines."
   },
   {
    "title": "Backups that were never really tested",
    "concept": "Durability: log, backup, checkpoint",
    "page": 35,
-   "source": "Public postmortem of a hosted code platform's database incident, January 2017, recalled from memory; details approximate",
-   "what_happened": "An engineer removed data on the wrong database server during a replication problem. Several backup and replica mechanisms existed, but when the team tried to restore, most were found to be failing or empty. Some hours of recent data were lost and service was down for many hours.",
-   "why": "Copies existed on paper, but nobody had proved that a restore worked end to end. A backup is only the snapshot half of recovery; it is useful only if the restore path is exercised.",
-   "fix": "The team published the facts openly and added restore checks, monitoring of backup jobs and tighter operating procedures.",
-   "lesson": "A backup is real only after a restore test; schedule restore drills and alert on empty backups."
+   "source": "Public postmortem of a hosted code platform's database outage, January 2017",
+   "what_happened": "While fighting replication lag under heavy load, an engineer ran a delete on the primary database's data directory, thinking it was the replica. Of several backup and replication methods, none worked as intended. The service was down for roughly 18 hours and about six hours of database changes (issues, comments, accounts) were lost; Git repositories were unaffected.",
+   "why": "Scheduled database dumps had been failing silently (a tool version mismatch) and the failure alerts were not delivered. Recovery depended on a snapshot copied about six hours earlier for a staging setup. Backups existed on paper but the restore path had never been proved.",
+   "fix": "The team restored from that snapshot, published the details openly (even streaming the recovery), and added backup monitoring, restore testing and safer procedures for working on production hosts.",
+   "lesson": "A backup counts only after a restore test; alert loudly on failed or empty backups."
   },
   {
    "title": "Tombstones piling up and slowing reads",
