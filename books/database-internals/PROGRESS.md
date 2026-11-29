@@ -1,0 +1,23 @@
+# Progress: Database Internals
+
+Mode: technical · private: False · source: Database Internals.pdf
+Learner goal: know it end to end; senior digital-platform consultant (India). Edit this line if the goal differs.
+Order: in sequence, one chapter per run.
+
+ch01 | 1. Introduction and Overview | pp. 27-55 | 5460 words | status: done 2026-11-29 (12 steps, 32 cards, 3 hands-on)
+ch02 | 2. B-Tree Basics | pp. 56-85 | 5698 words | status: todo
+ch03 | 3. File Formats | pp. 86-110 | 5137 words | status: todo
+ch04 | 4. Implementing B-Trees | pp. 111-140 | 5108 words | status: todo
+ch05 | 5. Transaction Processing and Recovery | pp. 141-189 | 11082 words | status: todo
+ch06 | 6. B-Tree Variants | pp. 190-219 | 5644 words | status: todo
+ch07 | 7. Log-Structured Storage | pp. 220-277 | 12512 words | status: todo
+ch08 | 8. Introduction and Overview | pp. 278-313 | 8809 words | status: todo
+ch09 | 9. Failure Detection | pp. 314-326 | 2770 words | status: todo
+ch10 | 10. Leader Election | pp. 327-339 | 2854 words | status: todo
+ch11 | 11. Replication and Consistency | pp. 340-380 | 10136 words | status: todo
+ch12 | 12. Anti-Entropy and Dissemination | pp. 381-402 | 4796 words | status: todo
+ch13 | 13. Distributed Transactions | pp. 403-434 | 7203 words | status: todo
+ch14 | 14. Consensus (part 1) | pp. 435-475 | 9669 words | status: todo
+ch15 | 14. Consensus (part 2) | pp. 476-590 | 15455 words | status: todo
+
+Model plan (owner, 29 Nov 2026): units ch13-ch15 (distributed transactions, consensus) written by Opus; all others by Sonnet.

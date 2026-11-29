@@ -1,0 +1,878 @@
+{
+ "id": "ch01",
+ "title": "Introduction and Overview",
+ "pages": [
+  27,
+  55
+ ],
+ "minutes": 30,
+ "big_idea": "A database is a stack of components (query processing, storage engine) whose designs follow trade-offs: memory vs disk, row vs column, direct vs indirect index pointers, and three dials of buffering, mutability and ordering. Pick by access pattern.",
+ "why_it_matters": "Every database choice in an architecture review, from picking OLTP versus analytics stores to tuning indexes, rests on these ideas. Interviewers expect you to explain why one layout or index design fits a workload.",
+ "eli5": "Think of a big library. The front desk (transport) takes your request, a clerk (query processor) understands it, a planner (optimizer) picks the quickest route, and the stacks staff (storage engine) fetch books. Shelving by book (row) suits borrowing whole books; shelving by topic page (column) suits counting how many mention a word. Index cards point to shelves, and a notebook (log) records changes in case the lights go out.",
+ "walkthrough": [
+  {
+   "concept": "DBMS as client and server parts",
+   "section": "DBMS Architecture",
+   "page": 29,
+   "explain": "A database is not one lump of code. Applications act as clients and database nodes act as servers. A request first enters the transport subsystem, which also talks to other nodes in the cluster. The query processor parses and validates it, then checks access rights, because permissions can only be judged once the query is understood. The optimizer drops impossible or redundant work and picks the cheapest way to run it, using statistics and knowledge of where data sits in the cluster. The chosen sequence of steps is the execution plan. The execution engine runs it, calling local and remote work. Real products blur these boundaries for speed, so treat the picture as a map, not a wiring diagram.",
+   "example": "A query such as 'courses for learner 42' is parsed, checked for permission, planned (use the learner index, not a full scan), then executed.",
+   "diagram": "CLIENT -> Transport -> Query processor (parse, validate, ACL)\n                          |\n                     Query optimizer (plan from statistics)\n                          |\n                     Execution engine --> other nodes\n                          |\n                     Storage engine",
+   "pitfall": "Treating the textbook component diagram as exact; real databases couple parts for performance.",
+   "remember": "A query travels transport, processor, optimizer, execution engine, then storage engine."
+  },
+  {
+   "concept": "Storage engine components",
+   "section": "DBMS Architecture",
+   "page": 31,
+   "explain": "The storage engine does the local work and has five jobs. The transaction manager schedules transactions so the data never ends in a logically inconsistent state. The lock manager protects database objects while transactions run, so concurrent operations cannot damage the physical data. Access methods are the on-disk structures: heap files, B-Trees, LSM Trees. The buffer manager keeps recently used pages in memory. The recovery manager keeps the operation log and rebuilds a correct state after a failure. Transaction and lock managers together form concurrency control: keep data correct while letting many operations run at once. Later chapters take each box apart.",
+   "example": "Two learners enrol in the last seat of a course at once: the lock manager serialises the access and the transaction manager keeps the seat count valid.",
+   "diagram": "",
+   "pitfall": "Confusing the buffer manager (caching pages) with the recovery manager (log and restore).",
+   "remember": "The storage engine bundles transactions, locks, access methods, buffer cache and recovery."
+  },
+  {
+   "concept": "Memory-based versus disk-based stores",
+   "section": "Memory- Versus Disk-Based DBMS",
+   "page": 33,
+   "explain": "In-memory databases keep data mainly in RAM and use disk only for recovery and logging. Disk-based ones keep most data on disk and use RAM as cache. Memory is orders of magnitude faster, and programming for it is simpler because the operating system hands out arbitrary-sized chunks, whereas on disk you manage references, formats, free space and fragmentation yourself. The brakes on in-memory systems are cost (RAM is dearer than SSD or HDD) and volatility: a crash or power cut loses RAM contents. Battery-backed RAM can help but needs extra hardware and skill. Non-volatile memory may shift this balance later. The right choice follows the data size and durability needs.",
+   "example": "A school's student records or a shop's inventory are bounded and small per record, so the whole set can plausibly sit in RAM.",
+   "diagram": "",
+   "pitfall": "Believing an in-memory store never touches disk; it still logs and backs up to disk.",
+   "remember": "In-memory stores buy speed with RAM cost and volatility, so they still need disk."
+  },
+  {
+   "concept": "Durability: log, backup, checkpoint",
+   "section": "Memory- Versus Disk-Based DBMS",
+   "page": 35,
+   "explain": "To survive crashes, an in-memory store first appends each change to a sequential log on disk, and only then counts the operation as complete. Replaying a huge log at startup would be slow, so the store also keeps a sorted backup on disk, updated lazily in batches so clients never wait for it. When a batch has been applied, the backup is a snapshot at a point in time and the earlier log can be thrown away. That step is checkpointing. Recovery is then: load the backup, replay the short log tail. Note that an in-memory store is not just a disk database with a giant cache: layout and pointers can be optimised much further in RAM.",
+   "example": "After a server restart, a cache-like session store loads last night's snapshot and replays the log of the last few minutes.",
+   "diagram": "  write --> [log on disk] --> RAM updated --> client told OK\n  every so often: batch of log --> backup snapshot\n                  then old log discarded (checkpoint)\n  crash: backup + short log tail --> state restored",
+   "pitfall": "Thinking a checkpoint blocks clients; it is asynchronous and keeps recovery short.",
+   "remember": "Log first, snapshot in batches, replay only the tail after a crash."
+  },
+  {
+   "concept": "Row-oriented layout",
+   "section": "Column- Versus Row-Oriented DBMS",
+   "page": 37,
+   "explain": "A table is made of fields (one value at a row and column crossing), grouped in rows by record key. Storage can follow rows or columns. A row store writes each record's fields next to each other, which matches how data is usually used: a registration form creates a whole record at once, and a profile page reads the whole record. Because disks are read in blocks, one block then holds all columns of a few rows, a property called spatial locality. The weakness: a query that wants only one field, say phone numbers, across many rows drags in all the other fields too, wasting I/O. MySQL and PostgreSQL are row stores.",
+   "example": "Fetching the profile of learner 10 reads one contiguous record: name, birth date and phone together.",
+   "diagram": "",
+   "pitfall": "Assuming row stores are always slower; for whole-record point reads they are the better fit.",
+   "remember": "Row stores keep each record together, ideal for whole-record access."
+  },
+  {
+   "concept": "Column-oriented layout",
+   "section": "Column- Versus Row-Oriented DBMS",
+   "page": 39,
+   "explain": "A column store splits the table vertically: all values of one column sit together, possibly in their own file. A query touching only the price column reads just that column in one pass. This suits analytics such as trends and averages over many rows. The cost is rebuilding a whole tuple for joins and filters. Each value needs a way to find its siblings in other columns. Storing an explicit key with each value duplicates data, so many systems use virtual IDs, meaning the position (offset) of a value identifies its row. Column formats such as Parquet and engines such as ClickHouse became popular as analytical queries over large data grew.",
+   "example": "Average closing price over five years of stock quotes reads only the price column, not symbol or date.",
+   "diagram": "Row store : [1,DOW,08Aug,24314][2,DOW,09Aug,24136]...\nColumn store:\n  Symbol : DOW DOW S&P S&P\n  Date   : 08Aug 09Aug 08Aug 09Aug\n  Price  : 24314 24136 2414 2232\n(position 3 in each column = row 3)",
+   "pitfall": "Forgetting that rebuilding full rows from columns has a price.",
+   "remember": "Column stores read only the needed columns, suiting aggregates over many rows."
+  },
+  {
+   "concept": "Why columns also compress and vectorise",
+   "section": "Column- Versus Row-Oriented DBMS",
+   "page": 41,
+   "explain": "Layout is only the first step. Reading many values of one column in a run uses CPU caches well and lets modern processors apply one instruction to several values at once (vectorised or SIMD instructions). Values in a column share a type, so they compress better, and the engine can pick the best compression method per type. The practical rule is to study your access pattern. If queries fetch whole records, point lookups and short range scans, choose rows. If they scan many rows but only some columns, or compute aggregates, consider columns. Mixed workloads are why hybrid transactional and analytical systems exist.",
+   "example": "A dashboard that sums enrolments by state touches two columns across a crore rows: ideal for a column store.",
+   "diagram": "",
+   "pitfall": "Choosing a layout by fashion instead of by measured access pattern.",
+   "remember": "Choose row or column layout by access pattern, not by fashion."
+  },
+  {
+   "concept": "Wide column stores are different",
+   "section": "Column- Versus Row-Oriented DBMS",
+   "page": 42,
+   "explain": "Despite the name, wide column stores such as BigTable and HBase are not column-oriented in the above sense. They model data as a multidimensional sorted map: a row key, then column families, then a column key (family plus qualifier), then versions by timestamp. Inside each column family data is stored row-wise, and families are stored separately. The book's example is a Webtable, where the row key is a reversed URL and the families hold page content and anchor links, versioned by time. This layout is good for fetching by a key or a range of keys, not for column scans. The names merely sound alike.",
+   "example": "A table of learner activity could use the learner ID as row key and one family per activity type, each cell versioned by timestamp (illustrative).",
+   "diagram": "row key -> family:qualifier -> timestamp -> value\ncom.cnn.www -> contents:html  -> t3 -> <html>...\n               contents:html  -> t5 -> <html>...\n               anchor:cnnsi   -> t9 -> 'CNN'",
+   "pitfall": "Using 'column store' and 'wide column store' as synonyms.",
+   "remember": "Wide column stores are sorted key maps with column families, not columnar analytics engines."
+  },
+  {
+   "concept": "Data files: heap, hash, index-organized",
+   "section": "Data Files and Index Files",
+   "page": 45,
+   "explain": "Why not just use plain files? Database files are laid out to save space, to find records in few steps, and to change little on disk when updating. Data lives in pages, usually one or more disk blocks. A data file can be a heap file (records in write order, needs an index to be searchable), a hash file (the key's hash chooses a bucket), or an index-organized table (records live inside the index in key order, so range scans are sequential and one seek is saved). Deletes are usually not in-place: a tombstone, carrying key and timestamp, is written, and garbage collection later copies live records to a new place and drops the shadowed ones.",
+   "example": "Heap: new learner rows are simply appended. Hash: 'learner 42' goes to bucket hash(42) mod 8.",
+   "diagram": "HEAP    : [r7][r2][r9][r1]...  (arrival order)\nHASH    : bucket0:[..] bucket1:[..] ...\nIOT     : B-Tree whose leaves ARE the records\nDelete  : append tombstone(key, ts); GC compacts later",
+   "pitfall": "Assuming a delete frees space at once; the space is reclaimed only by later garbage collection.",
+   "remember": "Heap, hash and index-organized files trade write ease against lookup and scan speed."
+  },
+  {
+   "concept": "Primary, secondary, clustered indexes",
+   "section": "Data Files and Index Files",
+   "page": 48,
+   "explain": "An index maps search keys to places where records live. The index on the primary key is the primary index; all others are secondary. A primary index has one entry per key, while a secondary index may have several entries for one key (many learners in one city). If record order on disk follows key order, the index is clustered; otherwise it is nonclustered. Index-organized tables are clustered by definition, primary indexes are mostly clustered, secondary indexes are nonclustered. If no primary key is declared, some engines invent one: InnoDB adds an auto-increment column. The same vocabulary applies in relational, Dynamo-style and document databases.",
+   "example": "A learners table clustered on learner_id has a secondary index on email, pointing at records located by learner_id.",
+   "diagram": "",
+   "pitfall": "Mixing up clustered with primary; clustered is about physical order, primary is about the key.",
+   "remember": "Clustered means disk order follows key order; secondary indexes are nonclustered."
+  },
+  {
+   "concept": "Index indirection trade-off",
+   "section": "Data Files and Index Files",
+   "page": 50,
+   "explain": "A secondary index entry can hold a direct file offset or the record's primary key. Direct offsets save a lookup on reads, but whenever a record moves or is rewritten, every index that points to it must be updated. That is acceptable for read-heavy loads and painful for write-heavy loads with many indexes. Holding the primary key makes updates cheap but each read needs two lookups: secondary index, then primary index. InnoDB takes this route. A hybrid keeps both: try the stored offset, and if it is stale, go through the primary key and refresh the offset. Which is best depends on read and write mix, a theme returning in later chapters.",
+   "example": "With five secondary indexes, moving one record means five pointer updates under direct offsets, none under primary-key indirection.",
+   "diagram": "direct   : sec idx --offset--------------> data record\nindirect : sec idx --pk--> primary idx --> data record\nhybrid   : try offset; if stale, go via pk and fix offset",
+   "pitfall": "Looking only at read cost and forgetting the write cost of maintaining pointers.",
+   "remember": "Direct pointers speed reads but costly to maintain; primary-key indirection reverses that."
+  },
+  {
+   "concept": "Buffering, mutability, ordering",
+   "section": "Buffering, Immutability, and Ordering",
+   "page": 52,
+   "explain": "Every storage structure is a choice on three dials. Buffering: does it deliberately collect data in memory before writing to disk, beyond the unavoidable block-sized writes? Mutability: are file parts read, changed and rewritten in place, or is the file append-only or copy-on-write, where a changed page goes to a new location? Ordering: are records kept in key order on disk, which makes range scans efficient, or in insertion order, which allows faster writes? Many differences between B-Trees, LSM Trees and others come down to these dials. They are not strictly tied to a family: Bw-Trees resemble B-Trees but are immutable, and Bitcask stores unordered records in append-only files.",
+   "example": "An append-only, insertion-ordered log store writes fast but cannot answer a key-range query cheaply.",
+   "diagram": "           Buffered?   Immutable?   Ordered?\nB-Tree      little       no           yes\nLSM Tree    yes          yes          yes\nBitcask     (see later)  yes          no",
+   "pitfall": "Equating 'LSM = immutable, B-Tree = in-place' as a law; counter-examples exist.",
+   "remember": "Buffering, mutability and ordering are the three dials behind most storage designs."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Row store vs column store",
+   "page": 41,
+   "options": [
+    {
+     "name": "Row-oriented",
+     "good": "Whole records read or written in one place; strong for point queries and short range scans",
+     "bad": "Reading one field across many rows pulls in all other fields",
+     "use_when": "Transactional work that handles entire records"
+    },
+    {
+     "name": "Column-oriented",
+     "good": "Reads only needed columns; compresses well; vectorised processing",
+     "bad": "Rebuilding full rows is costly; single-record writes are scattered",
+     "use_when": "Aggregates and scans over many rows and few columns"
+    }
+   ]
+  },
+  {
+   "topic": "In-memory vs disk-based DBMS",
+   "page": 33,
+   "options": [
+    {
+     "name": "In-memory",
+     "good": "Very fast access; simpler programming; freer data structures",
+     "bad": "RAM is costly and volatile; needs log and backup",
+     "use_when": "Dataset is bounded and fits in RAM"
+    },
+    {
+     "name": "Disk-based",
+     "good": "Cheap capacity; durable by nature",
+     "bad": "Slower; must manage layout, fragmentation and caching",
+     "use_when": "Data is large or growing"
+    }
+   ]
+  },
+  {
+   "topic": "Direct offsets vs primary-key indirection",
+   "page": 50,
+   "options": [
+    {
+     "name": "Direct offset",
+     "good": "One fewer lookup on reads",
+     "bad": "All indexes need updating when a record moves",
+     "use_when": "Read-heavy with few indexes"
+    },
+    {
+     "name": "Primary-key indirection",
+     "good": "Cheap updates when records move",
+     "bad": "Two lookups per secondary-index read",
+     "use_when": "Write-heavy with many indexes"
+    }
+   ]
+  },
+  {
+   "topic": "Heap file vs index-organized table",
+   "page": 47,
+   "options": [
+    {
+     "name": "Heap file",
+     "good": "Appending is trivial; no reorganisation",
+     "bad": "Needs separate indexes to search",
+     "use_when": "Write-order storage with indexes on top"
+    },
+    {
+     "name": "Index-organized table",
+     "good": "Range scans are sequential; one less seek",
+     "bad": "Records move with index structure changes",
+     "use_when": "Key-ordered access dominates"
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "OLTP",
+   "meaning": "Online transaction processing: many short, predefined user-facing transactions.",
+   "page": 27
+  },
+  {
+   "term": "OLAP",
+   "meaning": "Online analytical processing: complex, long-running aggregate queries, as in warehouses.",
+   "page": 27
+  },
+  {
+   "term": "HTAP",
+   "meaning": "Hybrid transactional and analytical processing: one system serving both workloads.",
+   "page": 28
+  },
+  {
+   "term": "Query optimizer",
+   "meaning": "Component that removes useless work and picks the cheapest execution plan using statistics and data placement.",
+   "page": 31
+  },
+  {
+   "term": "Execution plan",
+   "meaning": "The ordered list of operations needed to produce a query's result.",
+   "page": 31
+  },
+  {
+   "term": "Storage engine",
+   "meaning": "The part of a DBMS that runs local operations: transactions, locks, access methods, buffering, recovery.",
+   "page": 31
+  },
+  {
+   "term": "Access method",
+   "meaning": "An on-disk structure for organising and reaching data, such as a heap file, B-Tree or LSM Tree.",
+   "page": 32
+  },
+  {
+   "term": "Buffer manager",
+   "meaning": "Caches data pages in memory.",
+   "page": 32
+  },
+  {
+   "term": "Recovery manager",
+   "meaning": "Maintains the operation log and restores state after a failure.",
+   "page": 32
+  },
+  {
+   "term": "Concurrency control",
+   "meaning": "Transaction and lock managers working together to keep data correct under parallel operations.",
+   "page": 32
+  },
+  {
+   "term": "Checkpointing",
+   "meaning": "Applying logged changes to a disk backup in batches so earlier log can be discarded.",
+   "page": 35
+  },
+  {
+   "term": "Spatial locality",
+   "meaning": "If one memory location is used, nearby ones are likely used soon; row stores exploit this.",
+   "page": 38
+  },
+  {
+   "term": "Virtual ID",
+   "meaning": "Using a value's position in a column to link it to the same row's values elsewhere.",
+   "page": 40
+  },
+  {
+   "term": "Column family",
+   "meaning": "In wide column stores, a group of related columns stored together on disk.",
+   "page": 44
+  },
+  {
+   "term": "Page",
+   "meaning": "Fixed-size unit of a file, one or several disk blocks.",
+   "page": 45
+  },
+  {
+   "term": "Tombstone",
+   "meaning": "A deletion marker with key and timestamp, written instead of erasing data.",
+   "page": 46
+  },
+  {
+   "term": "Garbage collection",
+   "meaning": "Copying live records to a new place and dropping shadowed ones to reclaim space.",
+   "page": 46
+  },
+  {
+   "term": "Heap file",
+   "meaning": "Data file with records in write order, needing separate indexes.",
+   "page": 47
+  },
+  {
+   "term": "Index-organized table",
+   "meaning": "Table whose records are stored inside the index itself, in key order.",
+   "page": 47
+  },
+  {
+   "term": "Primary index",
+   "meaning": "Index on the primary data file, typically over the primary key.",
+   "page": 48
+  },
+  {
+   "term": "Secondary index",
+   "meaning": "Any other index; may hold several entries per search key.",
+   "page": 48
+  },
+  {
+   "term": "Clustered index",
+   "meaning": "Index where record order on disk follows search key order.",
+   "page": 48
+  },
+  {
+   "term": "Copy-on-write",
+   "meaning": "Writing a modified page to a new location instead of overwriting the original.",
+   "page": 52
+  },
+  {
+   "term": "Ordering",
+   "meaning": "Whether records are stored in key order on disk, enabling efficient range scans.",
+   "page": 53
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "What is the path of a query through a DBMS?",
+   "back": "Transport subsystem, query processor (parse, validate, access check), optimizer (plan), execution engine, then the storage engine for local work.",
+   "page": 29,
+   "tag": "architecture"
+  },
+  {
+   "type": "basic",
+   "front": "Why does access control run after parsing?",
+   "back": "Permissions can only be fully checked once the query has been interpreted, so you know what it touches.",
+   "page": 31,
+   "tag": "architecture"
+  },
+  {
+   "type": "cloze",
+   "text": "The query optimizer picks the cheapest {{c1::execution plan}} using internal statistics and data placement.",
+   "page": 31,
+   "tag": "architecture"
+  },
+  {
+   "type": "basic",
+   "front": "What does the transaction manager guarantee?",
+   "back": "That transactions are scheduled so the database cannot be left in a logically inconsistent state.",
+   "page": 31,
+   "tag": "storage engine"
+  },
+  {
+   "type": "basic",
+   "front": "What does the lock manager protect?",
+   "back": "Physical data integrity: it locks database objects so concurrent operations cannot corrupt them.",
+   "page": 31,
+   "tag": "storage engine"
+  },
+  {
+   "type": "cloze",
+   "text": "Transaction and lock managers together provide {{c1::concurrency control}}.",
+   "page": 32,
+   "tag": "storage engine"
+  },
+  {
+   "type": "basic",
+   "front": "Which storage engine component caches pages in memory?",
+   "back": "The buffer manager.",
+   "page": 32,
+   "tag": "storage engine"
+  },
+  {
+   "type": "basic",
+   "front": "Why are in-memory databases not simply disk databases with a big cache?",
+   "back": "Serialization format and page layout still add overhead; pure memory stores can use pointers and richer structures that disk layouts cannot.",
+   "page": 35,
+   "tag": "memory"
+  },
+  {
+   "type": "basic",
+   "front": "What limits growth of in-memory databases?",
+   "back": "Cost of RAM compared with SSD or HDD, and volatility: crashes and power loss can destroy contents.",
+   "page": 33,
+   "tag": "memory"
+  },
+  {
+   "type": "cloze",
+   "text": "An in-memory store writes each operation to a sequential {{c1::log}} before the operation counts as complete.",
+   "page": 35,
+   "tag": "memory"
+  },
+  {
+   "type": "basic",
+   "front": "What is checkpointing?",
+   "back": "Applying batches of log records to the disk backup so the backup becomes a point-in-time snapshot and the earlier log can be discarded.",
+   "page": 35,
+   "tag": "memory"
+  },
+  {
+   "type": "basic",
+   "front": "Why is the backup updated asynchronously and in batches?",
+   "back": "Clients need not wait for it, and batching reduces the number of I/O operations.",
+   "page": 35,
+   "tag": "memory"
+  },
+  {
+   "type": "cloze",
+   "text": "Disk-based structures tend to be {{c1::wide and short}} trees, because disk access is costly.",
+   "page": 35,
+   "tag": "memory"
+  },
+  {
+   "type": "basic",
+   "front": "Row store vs column store: how is data placed?",
+   "back": "Row store keeps all fields of a record together; column store keeps all values of one column together.",
+   "page": 37,
+   "tag": "layout"
+  },
+  {
+   "type": "basic",
+   "front": "Why is fetching only phone numbers expensive in a row store?",
+   "back": "Blocks hold complete rows, so other fields are read from disk along with the phone numbers.",
+   "page": 38,
+   "tag": "layout"
+  },
+  {
+   "type": "cloze",
+   "text": "Row stores gain {{c1::spatial locality}} when whole records are read together.",
+   "page": 38,
+   "tag": "layout"
+  },
+  {
+   "type": "basic",
+   "front": "How do column stores relate values of the same row?",
+   "back": "By explicit keys per value (duplicates data) or by position, called virtual IDs.",
+   "page": 39,
+   "tag": "layout"
+  },
+  {
+   "type": "basic",
+   "front": "Why do column stores compress well?",
+   "back": "Values in a column share a data type, so a suitable compression method can be chosen per column.",
+   "page": 41,
+   "tag": "layout"
+  },
+  {
+   "type": "cloze",
+   "text": "Column stores allow {{c1::vectorised (SIMD)}} CPU instructions to process several values per instruction.",
+   "page": 41,
+   "tag": "layout"
+  },
+  {
+   "type": "basic",
+   "front": "When prefer a row store; when a column store?",
+   "back": "Row: whole-record access, point queries, short range scans. Column: scans over many rows touching few columns, and aggregates.",
+   "page": 41,
+   "tag": "layout"
+  },
+  {
+   "type": "basic",
+   "front": "Column store vs wide column store?",
+   "back": "Column stores split tables by column for analytics. Wide column stores (BigTable, HBase) are sorted key maps with column families stored row-wise inside each family.",
+   "page": 42,
+   "tag": "layout"
+  },
+  {
+   "type": "basic",
+   "front": "What are the three kinds of data file?",
+   "back": "Heap files (write order), hash files (bucket by hash of key) and index-organized tables (records inside the index).",
+   "page": 47,
+   "tag": "files"
+  },
+  {
+   "type": "basic",
+   "front": "Why do index-organized tables save a seek?",
+   "back": "The record is found in the index itself, so no separate data file needs to be addressed.",
+   "page": 47,
+   "tag": "files"
+  },
+  {
+   "type": "cloze",
+   "text": "Deletions are normally recorded with a {{c1::tombstone}} and space is reclaimed later by garbage collection.",
+   "page": 46,
+   "tag": "files"
+  },
+  {
+   "type": "basic",
+   "front": "Primary vs secondary index?",
+   "back": "Primary index is on the data file's primary key, one entry per key. Secondary indexes cover other fields and may have several entries per key.",
+   "page": 48,
+   "tag": "files"
+  },
+  {
+   "type": "basic",
+   "front": "Clustered vs nonclustered index?",
+   "back": "Clustered: record order on disk follows key order. Nonclustered: data is stored separately with its own order.",
+   "page": 48,
+   "tag": "files"
+  },
+  {
+   "type": "cloze",
+   "text": "Index-organized tables are {{c1::clustered}} by definition; secondary indexes are nonclustered.",
+   "page": 49,
+   "tag": "files"
+  },
+  {
+   "type": "basic",
+   "front": "Why might a secondary index store the primary key rather than an offset?",
+   "back": "Records can move without updating every secondary index; the cost is a second lookup through the primary index on each read.",
+   "page": 50,
+   "tag": "files"
+  },
+  {
+   "type": "basic",
+   "front": "What is the hybrid pointer approach?",
+   "back": "Store both offset and primary key; try the offset, and if stale, go via the primary key and repair the offset.",
+   "page": 51,
+   "tag": "files"
+  },
+  {
+   "type": "cloze",
+   "text": "The three storage-structure dials are {{c1::buffering}}, immutability and ordering.",
+   "page": 52,
+   "tag": "design"
+  },
+  {
+   "type": "basic",
+   "front": "What is copy-on-write?",
+   "back": "A modified page is written to a new location in the file instead of overwriting the old one.",
+   "page": 52,
+   "tag": "design"
+  },
+  {
+   "type": "basic",
+   "front": "What does ordering decide?",
+   "back": "Whether keys close in sort order are adjacent on disk, which determines efficient range scans.",
+   "page": 53,
+   "tag": "design"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "List the storage engine components and give one job for each.",
+   "hint": "Five parts.",
+   "answer": "Transaction manager: keeps logical consistency. Lock manager: protects physical integrity during concurrency. Access methods: organise data on disk (heap, B-Tree, LSM). Buffer manager: caches pages in memory. Recovery manager: keeps the log and restores state after failure. Transaction and lock managers together are concurrency control.",
+   "page": 31
+  },
+  {
+   "level": "recall",
+   "q": "Explain how an in-memory database stays durable.",
+   "hint": "Log, backup, batches.",
+   "answer": "Each operation is first appended to a sequential disk log. A sorted backup on disk is updated asynchronously in batches. After a batch the backup is a snapshot and the older log is dropped (checkpointing). After a crash, load the backup and replay the remaining log. This keeps clients unblocked and recovery short.",
+   "page": 35
+  },
+  {
+   "level": "apply",
+   "q": "A reporting query averages one numeric column over 50 million rows of a 30-column table. Which layout fits, and why?",
+   "hint": "Count the columns touched.",
+   "answer": "A column store. The query touches one of 30 columns, so a column store reads roughly a thirtieth of the bytes, compresses same-typed values well and can use vectorised instructions. A row store would read every column of every row from disk and discard most of it.",
+   "page": 41
+  },
+  {
+   "level": "apply",
+   "q": "A table has 6 secondary indexes and heavy updates that relocate records. Choose between direct offsets and primary-key indirection.",
+   "hint": "Think about pointer maintenance.",
+   "answer": "Primary-key indirection. Direct offsets would force 6 index updates whenever a record moves, hurting write throughput. Indirection keeps updates cheap and costs an extra primary-index lookup per secondary read. If reads were far heavier, direct or hybrid pointers could win instead.",
+   "page": 50
+  },
+  {
+   "level": "apply",
+   "q": "Place each: Parquet files, HBase, PostgreSQL. Row, column or wide column?",
+   "hint": "One of each.",
+   "answer": "Parquet: column-oriented file format for analytics. HBase: wide column store, a sorted key map with column families. PostgreSQL: row-oriented relational store. Mixing the first two up is the classic naming trap.",
+   "page": 42
+  },
+  {
+   "level": "design",
+   "q": "Design the storage approach for the learner-progress data of a national learning portal: heavy event writes, a public dashboard on aggregates, and profile lookups by learner. Which layouts and files would you use?",
+   "hint": "Split by workload; consider OLTP vs OLAP.",
+   "answer": "Keep profile and enrolment records in a row-oriented transactional database with a primary index on learner ID and secondary indexes where needed, since access is by whole record. Feed events to a separate column-oriented analytical store for dashboards, because aggregates scan few columns across many rows. Keep the two apart so dashboard scans do not slow user requests. Accept some lag between them. This is a lightweight HTAP split done with two systems.",
+   "page": 28
+  },
+  {
+   "level": "design",
+   "q": "A session store must answer in microseconds and may lose at most the last second of changes. Design its durability using ideas from this chapter.",
+   "hint": "Log, snapshot, tail.",
+   "answer": "Keep sessions in RAM. Append each change to a sequential log, flushed at most every second (or per write if stricter). Periodically apply batches to a disk snapshot and truncate the log (checkpoint). On restart load the snapshot, replay the log tail. Measure recovery time and tune checkpoint frequency. Size RAM for peak sessions, as the dataset is bounded.",
+   "page": 35
+  },
+  {
+   "level": "design",
+   "q": "You are building an append-heavy audit trail that is rarely queried by key but frequently scanned by time. Choose position on the buffering, mutability and ordering dials.",
+   "hint": "Time order is insertion order here.",
+   "answer": "Append-only (immutable) files, ordered by insertion time, which equals time order, so time-range scans are sequential. Buffer writes in memory in batches to cut I/O, with a log for safety. No in-place updates means history cannot be silently altered. Add a sparse index on time. Key lookups would be slow, which is acceptable here.",
+   "page": 52
+  }
+ ],
+ "quiz": [
+  {
+   "q": "A DBMS component restores state after a crash using its log. Which is it?",
+   "options": [
+    "Recovery manager",
+    "Lock manager",
+    "Buffer manager",
+    "Query optimizer"
+   ],
+   "answer": 0,
+   "why": "The recovery manager owns the operation log and rebuilds state after failures.",
+   "page": 32
+  },
+  {
+   "q": "Why is access control checked after the query is parsed?",
+   "options": [
+    "Parsing is faster than checking",
+    "Permissions can be fully judged only once the query is understood",
+    "The optimizer needs user names",
+    "Locks require parsed queries"
+   ],
+   "answer": 1,
+   "why": "You must know what the query touches to decide if it is allowed.",
+   "page": 31
+  },
+  {
+   "q": "What is the main reason pure in-memory databases are not universal?",
+   "options": [
+    "RAM cannot hold structured data",
+    "Memory access is slower than disk",
+    "RAM is costly and volatile",
+    "Operating systems forbid it"
+   ],
+   "answer": 2,
+   "why": "Cost and loss of contents on failure are the main limits; memory is faster, not slower.",
+   "page": 33
+  },
+  {
+   "q": "What does checkpointing achieve in an in-memory store?",
+   "options": [
+    "Blocks clients until backup is updated",
+    "Compresses RAM",
+    "Replaces the log entirely",
+    "Makes the backup a snapshot so older log can be dropped"
+   ],
+   "answer": 3,
+   "why": "Batches of log are applied asynchronously; the log before the snapshot can be discarded.",
+   "page": 35
+  },
+  {
+   "q": "A query needs the average of one column over many rows. Best layout?",
+   "options": [
+    "Column-oriented",
+    "Row-oriented",
+    "Heap file only",
+    "Hash file"
+   ],
+   "answer": 0,
+   "why": "Column stores read just that column and compress and vectorise well.",
+   "page": 41
+  },
+  {
+   "q": "Which statement about HBase is correct?",
+   "options": [
+    "It is a pure column-oriented analytical store",
+    "It is a wide column store with column families stored row-wise",
+    "It stores each column in its own file for scans",
+    "It cannot version data"
+   ],
+   "answer": 1,
+   "why": "Wide column stores are sorted key maps with column families, versioned by timestamp.",
+   "page": 42
+  },
+  {
+   "q": "What is a tombstone?",
+   "options": [
+    "A page that is full",
+    "A backup of the log",
+    "A deletion marker with key and timestamp",
+    "A locked record"
+   ],
+   "answer": 2,
+   "why": "Deletes are recorded as markers; garbage collection reclaims the space later.",
+   "page": 46
+  },
+  {
+   "q": "Which is true of clustered indexes?",
+   "options": [
+    "They always point to heap offsets",
+    "Secondary indexes are usually clustered",
+    "They cannot be primary",
+    "Record order follows key order"
+   ],
+   "answer": 3,
+   "why": "Clustered means data order on disk follows key order; primary indexes are usually clustered.",
+   "page": 48
+  },
+  {
+   "q": "Why might a system store primary keys in secondary indexes?",
+   "options": [
+    "Records can move without updating every secondary index",
+    "Reads need fewer lookups",
+    "It removes the need for a primary index",
+    "It makes tables smaller"
+   ],
+   "answer": 0,
+   "why": "Indirection cuts pointer maintenance at the price of one extra lookup per read.",
+   "page": 50
+  },
+  {
+   "q": "Which is NOT one of the three storage design dials?",
+   "options": [
+    "Buffering",
+    "Encryption",
+    "Mutability",
+    "Ordering"
+   ],
+   "answer": 1,
+   "why": "The dials are buffering, mutability (immutability) and ordering.",
+   "page": 52
+  }
+ ],
+ "quick_revision": [
+  "A DBMS is layered: transport, query processor, optimizer, execution engine, storage engine.",
+  "The optimizer chooses the cheapest execution plan using statistics and data placement.",
+  "Storage engine parts: transaction, lock, access methods, buffer, recovery managers.",
+  "Transaction plus lock managers equal concurrency control.",
+  "In-memory stores trade high RAM cost and volatility for speed and simplicity.",
+  "In-memory stores still log to disk and checkpoint to a backup.",
+  "Checkpointing turns a batch of log into a snapshot so old log can go.",
+  "Row stores keep records together: best for whole-record, point and short range access.",
+  "Column stores keep columns together: best for aggregates; they compress and vectorise well.",
+  "Column stores link values by explicit keys or by position (virtual IDs).",
+  "Wide column stores (BigTable, HBase) are sorted key maps with column families, not columnar engines.",
+  "Data files can be heap, hash or index-organized; delete writes a tombstone.",
+  "Garbage collection copies live records elsewhere to reclaim space.",
+  "Primary index: on the key; secondary: other fields, may repeat keys.",
+  "Clustered: disk order follows key order; index-organized tables are clustered by definition.",
+  "Direct offsets speed reads but cost updates; primary-key indirection does the opposite.",
+  "Three dials define storage structures: buffering, mutability, ordering.",
+  "Choose layout by access pattern: that is the chapter's main practical rule."
+ ],
+ "handson": [
+  {
+   "title": "Row versus column: blocks touched",
+   "concept": "Column- Versus Row-Oriented DBMS",
+   "page": 41,
+   "goal": "See that averaging one column touches far fewer disk blocks in a column layout.",
+   "lang": "python",
+   "code": "import struct, random\nrandom.seed(1)\nN, BLOCK = 10000, 4096\nFMT = \"<qqqdq\"            # id, category, age, price, flag: 40 bytes per row\nROW = struct.calcsize(FMT)\nrows = [(i, random.randint(1, 100), random.randint(18, 60),\n         round(random.random() * 1000, 2), random.randint(0, 9)) for i in range(N)]\n\nrow_file = b\"\".join(struct.pack(FMT, *r) for r in rows)\ncol_file = b\"\".join(struct.pack(\"<d\", r[3]) for r in rows)   # only the price column\n\ndef average_price_row_store():\n    blocks, total = set(), 0.0\n    for i in range(N):\n        off = i * ROW + 24                       # price sits at byte 24 of each row\n        total += struct.unpack_from(\"<d\", row_file, off)[0]\n        blocks.update(range(off // BLOCK, (off + 7) // BLOCK + 1))\n    return total / N, len(blocks)\n\ndef average_price_col_store():\n    blocks, total = set(), 0.0\n    for i in range(N):\n        off = i * 8\n        total += struct.unpack_from(\"<d\", col_file, off)[0]\n        blocks.add(off // BLOCK)\n    return total / N, len(blocks)\n\n\navg_r, b_r = average_price_row_store()\navg_c, b_c = average_price_col_store()\nprint(\"same answer:\", round(avg_r, 4) == round(avg_c, 4), round(avg_c, 2))\nprint(\"blocks touched, row store   :\", b_r)\nprint(\"blocks touched, column store:\", b_c)\nprint(\"fetch ONE whole record -> row store: 1 block, column store: 5 blocks\")",
+   "run": "python handson.py",
+   "expect": "Both layouts give the same average; the row store touches about 98 blocks, the column store about 20, while fetching one whole record favours rows (1 block versus 5).",
+   "try_next": "Add more columns to the row format and watch the row-store block count grow."
+  },
+  {
+   "title": "Tombstones, index and garbage collection",
+   "concept": "Data Files and Index Files",
+   "page": 46,
+   "goal": "Watch deletes become tombstones, and offsets change after garbage collection.",
+   "lang": "python",
+   "code": "heap = []          # the \"data file\": append-only list of (key, value); value None = tombstone\nindex = {}         # the \"index file\": key -> offset in heap\n\ndef put(k, v):\n    heap.append((k, v)); index[k] = len(heap) - 1\n\ndef delete(k):\n    heap.append((k, None)); index.pop(k, None)\n\ndef get(k):\n    return heap[index[k]][1] if k in index else None\n\ndef garbage_collect():\n    global heap\n    live = [(k, v) for off, (k, v) in enumerate(heap) if index.get(k) == off]\n    heap = live\n    index.clear()\n    for off, (k, _) in enumerate(heap):\n        index[k] = off          # offsets moved, so every pointer must be fixed\n\nfor i in range(5):\n    put(f\"user{i}\", f\"v1-{i}\")\nput(\"user1\", \"v2-1\")            # update: old version is now shadowed\ndelete(\"user3\")                 # delete: only a tombstone is written\nprint(\"records in file:\", len(heap), \"| live keys:\", len(index))\nprint(\"user1 ->\", get(\"user1\"), \"| user3 ->\", get(\"user3\"))\nprint(\"offset of user4 before GC:\", index[\"user4\"])\ngarbage_collect()\nprint(\"records in file:\", len(heap), \"| live keys:\", len(index))\nprint(\"offset of user4 after GC :\", index[\"user4\"], \"| value:\", get(\"user4\"))",
+   "run": "python handson.py",
+   "expect": "Seven records on file but four live; after compaction four records remain and user4's offset moves from 4 to 2.",
+   "try_next": "Skip rebuilding the index after garbage collection and observe wrong reads."
+  },
+  {
+   "title": "Log, checkpoint and crash recovery",
+   "concept": "Memory- Versus Disk-Based DBMS",
+   "page": 35,
+   "goal": "Feel how a checkpoint shortens recovery after a simulated crash.",
+   "lang": "python",
+   "code": "import json, os, tempfile\nd = tempfile.mkdtemp()\nLOG, SNAP = os.path.join(d, \"wal.log\"), os.path.join(d, \"snapshot.json\")\n\nclass MemDB:\n    def __init__(self):\n        self.data = {}\n        if os.path.exists(SNAP):\n            self.data = json.load(open(SNAP))        # restore from the last checkpoint\n        self.replayed = 0\n        if os.path.exists(LOG):\n            for line in open(LOG):                  # then replay the log tail\n                k, v = json.loads(line)\n                self.data[k] = v\n                self.replayed += 1\n        self.log = open(LOG, \"a\")\n\n    def put(self, k, v):\n        self.log.write(json.dumps([k, v]) + \"\\n\")   # log first: durability\n        self.log.flush()                                 # real systems also fsync\n        self.data[k] = v                            # then change memory\n\n    def checkpoint(self):\n        json.dump(self.data, open(SNAP, \"w\"))       # snapshot at a point in time\n        self.log.close(); open(LOG, \"w\").close()    # old log is no longer needed\n        self.log = open(LOG, \"a\")\n\ndb = MemDB()\nfor i in range(1000):\n    db.put(f\"k{i}\", i)\ndb.checkpoint()\nfor i in range(1000, 1010):\n    db.put(f\"k{i}\", i)\nprint(\"before crash, keys:\", len(db.data))\ndel db                                              # simulate a crash: memory is gone\ndb2 = MemDB()\nprint(\"after restart, keys:\", len(db2.data), \"| log records replayed:\", db2.replayed)\nprint(\"k5 =\", db2.data[\"k5\"], \"| k1005 =\", db2.data[\"k1005\"])",
+   "run": "python handson.py",
+   "expect": "After the crash all 1010 keys return and only 10 log records are replayed, because 1000 were already in the snapshot.",
+   "try_next": "Remove the checkpoint call and see 1010 records replayed."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Large government portal",
+   "system": "National learning portal dashboards vs profiles",
+   "concept": "Row vs column stores",
+   "page": 41,
+   "how": "A portal's learner profiles and enrolments are read by whole record, while its public dashboard sums enrolments by state across crores of rows. A row store serves the first and a column store the second (illustrative).",
+   "lesson": "Split transactional record access from analytical scans."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Learner-service catalogue with many secondary indexes",
+   "concept": "Index indirection",
+   "page": 50,
+   "how": "A course catalogue has indexes on provider, topic and state. Partner updates rewrite records often, so keying secondary indexes by primary key keeps updates cheap (illustrative).",
+   "lesson": "Many indexes plus frequent writes favour primary-key indirection."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "MySQL InnoDB",
+   "concept": "Primary index as indirection",
+   "page": 50,
+   "how": "InnoDB secondary indexes hold the primary key, so a secondary lookup is followed by a primary-index lookup. It also invents a hidden key when none is declared.",
+   "lesson": "Real engines make the indirection choice explicitly."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Parquet, ClickHouse and Kudu",
+   "concept": "Column-oriented formats",
+   "page": 40,
+   "how": "Column-oriented files and stores grew with demand for analytics over big data, exploiting same-type compression and scanning only needed columns.",
+   "lesson": "Analytical tools are built column-first."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Bigtable Webtable",
+   "concept": "Wide column stores",
+   "page": 42,
+   "how": "The Webtable keys pages by reversed URL, with families for content and anchors and versions by timestamp, to fetch by key quickly.",
+   "lesson": "Wide column means keyed sorted maps, not columnar scans."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Library card catalogue vs shelves",
+   "concept": "Indexes and clustering",
+   "page": 48,
+   "how": "Books shelved by number are like a clustered file; the author card catalogue is a nonclustered secondary index whose cards point to shelf positions. Moving a book means fixing cards.",
+   "lesson": "Secondary pointers must be maintained when records move."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Data lost on power cut in an unlogged cache",
+   "concept": "Memory durability",
+   "page": 33,
+   "how": "A store kept only in RAM with no log loses every record when power fails; teams that wanted speed discover they also needed log and snapshot (illustrative).",
+   "lesson": "Speed from RAM never removes the need for durability design."
+  }
+ ],
+ "connections": [
+  "Ch 2 B-Tree Basics: access methods, page layout and why disk trees are wide and short.",
+  "Ch 3 File Formats: slotted pages, offsets and how records are laid out.",
+  "Ch 5 Transaction Processing and Recovery: buffer manager, write-ahead log, checkpoints.",
+  "Ch 7 Log-Structured Storage: immutability, buffering and LSM Trees."
+ ],
+ "interview": [
+  {
+   "q": "Row store or column store for an analytics dashboard beside a transactional app?",
+   "points": [
+    "Look at access pattern, not fashion",
+    "Dashboards scan few columns over many rows: columns",
+    "Transactions handle whole records: rows",
+    "Separate systems or HTAP; accept lag",
+    "Compression and vectorisation help columns"
+   ]
+  },
+  {
+   "q": "How does a database survive a crash if data lives in RAM?",
+   "points": [
+    "Write sequential log before acknowledging",
+    "Batch updates to disk backup asynchronously",
+    "Checkpoint then discard old log",
+    "Recovery: backup plus log tail",
+    "Costs: RAM price and recovery time"
+   ]
+  },
+  {
+   "q": "Explain secondary index design when records move often.",
+   "points": [
+    "Direct offsets need updates in every index",
+    "Primary-key indirection cheapens writes",
+    "Extra lookup on reads",
+    "Hybrid with offset fallback",
+    "Decide from read/write ratio"
+   ]
+  }
+ ]
+}
