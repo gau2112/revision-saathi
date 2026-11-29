@@ -17,7 +17,10 @@
    "explain": "Consensus lets a group of processes settle on one value even though some of them may crash. FLP (Ch 8) says no algorithm can promise this in bounded time on a fully asynchronous network, because a slow process looks exactly like a dead one. Practical algorithms therefore split the job: the algorithm itself guarantees safety however slow the network is, and an outside failure detector supplies liveness. When the detector is wrong, the algorithm may wait or restart, but it never decides wrongly. Three properties define consensus. Agreement: every correct (not crashed) process decides the same value. Validity: the decided value was really proposed by someone, which rules out the cheat of always deciding a fixed default. Termination: every correct process eventually decides. With consensus you can order events and move replicas from one value to the next without clients ever seeing a contradiction.",
    "example": "Five friends picking a restaurant: all must name the same place (agreement), it must be one somebody suggested (validity), and the chat must actually end (termination).",
    "pitfall": "Thinking agreement is enough; without validity, 'always decide 0' agrees perfectly and is useless.",
-   "remember": "Consensus needs agreement, validity and termination; failure detection supplies the liveness."
+   "remember": "Consensus needs agreement, validity and termination; failure detection supplies the liveness.",
+   "more_examples": [
+    "For example, a payment switch choosing which of two duplicate settlement files is authoritative: every node must pick the same file (agreement), it must be one that actually arrived (validity), and the batch cannot wait forever on a silent node (termination)."
+   ]
   },
   {
    "concept": "From best-effort to reliable broadcast",
@@ -27,7 +30,11 @@
    "example": "A coordinator pushes a config change to four replicas and crashes after reaching two; with flooding, those two forward it to the other two, so all four converge.",
    "diagram": "Best effort: S -> A, B   (S crashes)   C, D never hear\n\nReliable (flooding):\n  S -> A, B        (S crashes)\n  A -> B, C, D     every receiver re-sends\n  B -> A, C, D\n  Result: A, B, C, D all deliver   cost ~ N^2 msgs",
    "pitfall": "Reliable broadcast fixes which messages arrive, not the order in which different nodes see them.",
-   "remember": "Reliable broadcast gives every correct node the same messages, even if the sender dies."
+   "remember": "Reliable broadcast gives every correct node the same messages, even if the sender dies.",
+   "more_examples": [
+    "Everyday angle: a teacher tells only the front row about a cancelled test and leaves; if each student who heard it tells everyone else, the whole class knows, at the cost of many repeated messages.",
+    "Failure angle (illustrative): a config pusher that loops over 200 servers and crashes at server 120 leaves 80 on the old setting with no alarm, which is exactly best-effort behaviour."
+   ]
   },
   {
    "concept": "Atomic broadcast and virtual synchrony",
@@ -96,7 +103,11 @@
    "example": "A leader holding a 10-second lease answers reads from memory; if its clock runs slow and it still trusts an expired lease, a new leader may already have accepted writes (illustrative numbers).",
    "diagram": "Classic: [Prep|Accept] [Prep|Accept] [Prep|Accept]\nMulti:   [Prep once] Accept s1, Accept s2, Accept s3\nLog:     s1 x:=1 | s2 y:=5 | s3 x:=2 | ...\n         snapshot + truncate together, atomically",
    "pitfall": "Reading from 'the leader' without a lease or quorum check can return stale data after a silent leader change.",
-   "remember": "Multi-Paxos skips phase 1 under a stable leader; leases speed reads but need bounded clocks."
+   "remember": "Multi-Paxos skips phase 1 under a stable leader; leases speed reads but need bounded clocks.",
+   "more_examples": [
+    "For example, a 5-node group taking 1,000 writes per second: classic Paxos would spend 2,000 round trips a second on Prepare and Accept!, while a stable Multi-Paxos leader spends about 1,000, one Accept! per write.",
+    "Log angle: after applying slots 1 to 50,000 to the state machine, a node writes a snapshot labelled 'up to slot 50,000' and drops those log entries in the same atomic step, so a restart never sees half of each."
+   ]
   },
   {
    "concept": "Fast Paxos: bigger quorums, fewer hops",
@@ -106,17 +117,24 @@
    "example": "With f = 2 you need 7 acceptors and must hear from 5, compared with 5 acceptors and 3 replies in classic Paxos.",
    "diagram": "f=1:  classic N=3 quorum 2  |  fast N=4 quorum 3\nFast round (coordinator sent Any):\n  X:a -> A1,A2      Y:b -> A3,A4\n  votes a=2, b=2, need 3  -> COLLISION\n  coordinator starts classic round -> one value\nNo clash: X:a -> A1..A4, 3 replies -> decided",
    "pitfall": "Fewer message steps do not guarantee lower latency; collisions and larger quorums can make it slower.",
-   "remember": "Fast Paxos saves a hop but needs 3f+1 acceptors and quorums of 2f+1."
+   "remember": "Fast Paxos saves a hop but needs 3f+1 acceptors and quorums of 2f+1.",
+   "more_examples": [
+    "For example, a low-contention case: a lock service where a given lock name is requested by one client at a time could use fast rounds and save a hop; a seat-booking burst where hundreds want one seat would collide almost every round."
+   ]
   },
   {
    "concept": "EPaxos: leaderless, dependency-ordered commits",
    "section": "Egalitarian Paxos",
    "page": 458,
-   "explain": "A single leader is both a failure point (nothing proceeds while a new one is elected) and a hotspot. Partitioning the key space is one remedy; Egalitarian Paxos is another. Generalized Paxos proposed that commands which do not interfere need no mutual ordering, and EPaxos was its first implementation. Any replica may lead its own command. In Pre-Accept it attaches dependencies, the interfering commands it knows of whether committed or not, plus a sequence number above theirs, and sends it to a fast quorum. Two commands interfere only if running them in opposite orders gives different results. If the replies agree on dependencies, the leader commits at once (fast path). Otherwise it merges the dependency lists, raises the sequence number and runs an Accept round before committing (slow path). The book gives a fast quorum of ceil(3f/4) and an Accept round of floor(f/2) + 1. (Extra context: the original EPaxos paper, with N = 2F + 1 replicas, uses a fast quorum of F + floor((F + 1) / 2) and a slow-path quorum of F + 1. For N = 5 (F = 2), that is 3 and 3. Quote the paper's numbers in an interview.) Replicas execute committed commands in dependency order.",
+   "explain": "A single leader is both a failure point (nothing proceeds while a new one is elected) and a hotspot. Partitioning the key space is one remedy; Egalitarian Paxos is another. Generalized Paxos proposed that commands which do not interfere need no mutual ordering, and EPaxos was its first implementation. Any replica may lead its own command. In Pre-Accept it attaches dependencies, the interfering commands it knows of whether committed or not, plus a sequence number above theirs, and sends it to a fast quorum. Two commands interfere only if running them in opposite orders gives different results. If the replies agree on dependencies, the leader commits at once (fast path). Otherwise it merges the dependency lists, raises the sequence number and runs an Accept round before committing (slow path). Replicas execute committed commands in dependency order. Quorum sizes: the book's formulas differ from the original paper's, so quote the paper's (see the extra examples).",
    "example": "'x=1' and 'y=2' never interfere, so both can commit on the fast path in parallel; 'x=1' and 'x=x+1' do, so one must list the other as a dependency.",
    "diagram": "P1: PreAccept(1,{}) -> P2,P3: logs empty -> COMMIT fast\nP5: PreAccept(2,{}) -> P4,P3\n    P4 replies {}       P3 replies {1}\n    deps differ -> Accept(2,{1}) -> acks -> COMMIT slow\nExecution on every replica: 1 before 2",
    "pitfall": "No global leader does not mean no coordination: workloads full of conflicting commands push most of them onto the slow path.",
-   "remember": "EPaxos lets any replica lead; only interfering commands need ordering through dependencies."
+   "remember": "EPaxos lets any replica lead; only interfering commands need ordering through dependencies.",
+   "more_examples": [
+    "Quorum sizes: the book gives a fast quorum of ceil(3f/4) and an Accept round of floor(f/2) + 1. Extra context: the original EPaxos paper, with N = 2F + 1 replicas, uses F + floor((F + 1) / 2) for the fast quorum and F + 1 for the slow path, so 3 and 3 when N = 5; quote these in an interview.",
+    "For example, a multi-region profile store where users in Mumbai and Frankfurt mostly edit their own records: nearly every command touches a different key, so it commits on the fast path with nearby replicas; two admins editing one shared record would meet on the slow path."
+   ]
   },
   {
    "concept": "Flexible Paxos: Q1 + Q2 > N",
@@ -126,7 +144,11 @@
    "example": "N = 5 with Q1 = 3 and Q2 = 2 is unsafe: election quorum {A1, A2, A3} and accept quorum {A4, A5} share nobody.",
    "diagram": "N=5  Q1=4 (election)  Q2=2 (each write)  4+2 > 5\nL1 elected by {A1,A2,A3,A4}\n  w1 -> {A1,A2} ack     w2 -> {A3,A4} ack\nL2 needs 4 of 5: hits {A1,A2} and {A3,A4}\n  -> L2 learns w1 and w2\nQ1=3,Q2=2: {A1,A2,A3} vs {A4,A5}: no overlap, UNSAFE",
    "pitfall": "It is a trade, not a free win: a smaller Q2 means more nodes must be alive whenever a new leader is needed.",
-   "remember": "Only election and accept quorums must intersect, so Q1 + Q2 > N is enough."
+   "remember": "Only election and accept quorums must intersect, so Q1 + Q2 > N is enough.",
+   "more_examples": [
+    "For example, a 7-node group with three nodes in the leader's data centre: Q2 = 3 lets every write finish locally if those three acknowledge, while Q1 = 5 means a leader change must reach across sites.",
+    "Link to Ch 11: it is the same counting trick as R + W > N for reads and writes, applied to election and accept quorums."
+   ]
   },
   {
    "concept": "Paxos as write-once registers",
@@ -650,7 +672,7 @@
    "level": "apply",
    "q": "A team runs seven acceptors and wants writes to wait for as few replies as possible. Using Flexible Paxos, list the safe (Q1, Q2) pairs with the smallest Q1 for each Q2, and for Q2 = 2 say how many failures replication and election can each survive.",
    "hint": "Q1 = N - Q2 + 1.",
-   "answer": "Q1 + Q2 must exceed 7. Minimal pairs: (7,1), (6,2), (5,3), (4,4), (3,5), (2,6), (1,7). With Q2 = 2 and Q1 = 6: while the leader stays healthy, replication continues with up to 5 dead acceptors (N - Q2). But electing a new leader needs 6 live acceptors, so just 2 failures block any leader change. That is fine for a stable leader with rare elections, risky if leaders change often. A common compromise is (5,3) or (4,4).",
+   "answer": "Q1 + Q2 must exceed 7. Minimal pairs: (7,1), (6,2), (5,3), (4,4), (3,5), (2,6), (1,7). With Q2 = 2 and Q1 = 6: while the leader stays healthy, replication continues with up to 5 dead acceptors (N - Q2). But electing a new leader needs 6 live acceptors, so just 2 failures block any leader change. That is fine for a stable leader with rare elections, risky if leaders change often. A balanced middle ground is (5,3) or (4,4).",
    "page": 463
   },
   {
@@ -994,6 +1016,331 @@
     "Paxos acceptors promise to ignore lower ballots; Raft nodes adopt higher terms and the old leader steps down.",
     "The new leader first brings followers to a common history (ZAB sync, Raft overwrites uncommitted tails)."
    ]
+  }
+ ],
+ "scenarios": [
+  {
+   "title": "Choosing a coordination service for schedulers",
+   "concept": "ZAB: discovery, sync, broadcast",
+   "page": 442,
+   "situation": "A fintech platform runs 60 microservices on Kubernetes across three availability zones. It needs leader election for 15 scheduled jobs, service-discovery records and about 2,000 small configuration keys: under 50 writes a second and around 5,000 reads a second, mostly through watches. The platform team has two engineers; an older event-streaming cluster already runs its own ZooKeeper.",
+   "question": "Which coordination service would you choose, how many members would you run, and how would jobs use it safely?",
+   "approaches": [
+    {
+     "name": "Self-hosted ZooKeeper ensemble",
+     "how": "Run 3 or 5 ZooKeeper servers, one per zone. Writes go to the epoch leader, which orders them with ZAB and commits after a quorum of acknowledgements. Jobs elect a leader with ephemeral sequential nodes; services watch config nodes. Reads are answered by whichever server a client is connected to, so a sync call is needed before reads that must be current.",
+     "pros": "Mature recipes for locks, elections and barriers; one total order for every write; the team can reuse the streaming cluster's runbooks.",
+     "cons": "JVM tuning, session timeouts and garbage-collection pauses to manage; follower reads can lag; another stateful system to patch and back up.",
+     "seen_in": "Apache HBase and Hadoop HDFS high availability; older Apache Kafka releases (publicly documented)."
+    },
+    {
+     "name": "Self-hosted etcd cluster",
+     "how": "Run 3 etcd members (Raft), one per zone. Jobs take a lease with keep-alives and campaign for leadership; the key's revision number becomes a fencing token passed to whatever the job writes. Services watch key prefixes for config. Reads are linearizable by default because the leader confirms it still holds a majority before answering.",
+     "pros": "Single small binary, simple API, linearizable reads by default, revisions double as fencing tokens.",
+     "cons": "Still a quorum to operate: compaction, defragmentation, disk-latency sensitivity; built for small data, not bulk storage.",
+     "seen_in": "Kubernetes control plane state store (publicly documented)."
+    },
+    {
+     "name": "Managed store, conditional writes",
+     "how": "Avoid running a quorum. Leader election uses the cluster's built-in Lease objects or a managed cloud key-value table: a candidate takes the lease with a compare-and-set on a version number and renews it every few seconds. Configuration lives in a managed parameter store and services poll it every 30 seconds.",
+     "pros": "No consensus cluster for two engineers to run; the provider runs replication underneath; cheap at 50 writes a second.",
+     "cons": "Lease expiry still rests on clocks; polling instead of ordered watches; semantics differ by product; some vendor lock-in.",
+     "seen_in": "Kubernetes client leader election via Lease objects; open-source DynamoDB lock client (publicly documented)."
+    }
+   ],
+   "recommended": "With two engineers, under 50 writes a second and Kubernetes already in place, use the managed route for leader election (Lease objects or a managed table) and make every job write carry the lease's version as a fencing token, the same idea as ZAB followers refusing an old epoch. Choose a self-hosted 3-member etcd if you need ordered watches over thousands of keys and linearizable reads; ZooKeeper only if another dependency needs it or the team already knows it well. Move to 5 members only if two simultaneous failures must be survivable.",
+   "follow_ups": [
+    {
+     "q": "Why not run 2 or 4 members to save or add capacity?",
+     "a": "A majority of 2 is 2, so one failure stops writes. Four members need 3 for a majority and still tolerate only one failure, the same as three, while every write waits for one more acknowledgement. Odd sizes give the best failures-per-node."
+    },
+    {
+     "q": "Does a lease from the coordination service alone guarantee one active job runner?",
+     "a": "No. A runner paused longer than its lease can wake up still believing it leads. The protected resource must check a monotonically increasing token (epoch or revision) and refuse older ones, exactly as acceptors refuse lower ballots."
+    }
+   ]
+  },
+  {
+   "title": "Ordering flag and rate-limit changes",
+   "concept": "Atomic broadcast and virtual synchrony",
+   "page": 439,
+   "situation": "A large government learning portal runs about 300 app servers. Staff change feature flags and per-partner rate limits about 30 times a day, while the servers consult them some 50,000 times a second in total. On launch day two admins changed the same partner's limit within one second, and for 20 minutes different servers enforced different limits.",
+   "question": "How would you store and distribute flags and limits so every server applies changes in the same order, without slowing the request path?",
+   "approaches": [
+    {
+     "name": "Consensus store plus watches",
+     "how": "Keep flags in a 3-node Raft or ZAB store. Every change is a write with a revision number in one total order; admins edit with compare-and-set on the revision they read, so the second admin's stale edit is rejected. Servers hold the full set in memory, apply watch events in revision order, and reload a snapshot if they miss events.",
+     "pros": "One ordered history; conflicting edits caught at write time; reads stay local and fast; changes arrive within a second.",
+     "cons": "One more stateful cluster; 300 servers reconnecting at once can cause a watch storm; caches are briefly behind.",
+     "seen_in": "Kubernetes watches on ConfigMaps; Consul key-value with consul-template (publicly documented)."
+    },
+    {
+     "name": "Leaderless store, last write wins",
+     "how": "Store flags in an existing Dynamo-style leaderless database. Each edit carries a timestamp and replicas keep the newest; servers cache values and refresh every few seconds with quorum reads. No leader election is ever needed.",
+     "pros": "No election pause; reuses a database the team already runs; survives node loss easily.",
+     "cons": "Concurrent edits are settled by clocks, not by an agreed order; replicas can disagree until repair; nothing rejects the second admin's edit.",
+     "seen_in": "Config tables in Cassandra-style stores (illustrative)."
+    },
+    {
+     "name": "Single writer, versioned snapshots",
+     "how": "The admin screen writes to the main relational database, whose primary acts as the sequencer: each change bumps a version with compare-and-set. A publisher writes immutable snapshot N to object storage; servers poll every 15 seconds and atomically swap to any higher version, never a lower one.",
+     "pros": "Uses existing systems; whole-snapshot swap means no half-applied state; easy audit trail and rollback to any version.",
+     "cons": "Propagation delay equals the poll interval; primary failover needs care; too slow for an emergency kill switch.",
+     "seen_in": "Commercial feature-flag services that ship versioned rule sets to SDKs (publicly documented, illustrative here)."
+    }
+   ],
+   "recommended": "Writes are 30 a day and reads 50,000 a second, so the write path needs order, not throughput, and reads must stay in memory. The single-writer snapshot design fits best: the sequencer gives one order, compare-and-set stops the double edit that caused the incident, and monotonic versions stop servers going backwards. If a kill switch must apply within 2 seconds, add the consensus store with watches for that small set of flags. Leaderless last-write-wins is the wrong fit because it orders changes by clocks.",
+   "follow_ups": [
+    {
+     "q": "What stops a server applying version 41 after it already has 42?",
+     "a": "Each server applies a snapshot only if its version is higher than the one it holds, the same rule as proposal numbers and epochs: newer numbers win, older ones are ignored. Late or replayed messages then do no harm."
+    },
+    {
+     "q": "How would you know all 300 servers have converged?",
+     "a": "Each server exports the version it has applied as a metric. A dashboard shows the spread, and an alert fires if any server is more than two versions or 60 seconds behind the latest published one."
+    }
+   ]
+  },
+  {
+   "title": "Three or five replicas, and where",
+   "concept": "Quorums: overlap guarantees safety",
+   "page": 450,
+   "situation": "A national payments-style routing service keeps its routing metadata in a consensus-replicated store. The primary region has three availability zones about 1-2 ms apart; a second region is 25 ms away. Targets: lose any one zone with no data loss, recover from a full region loss within 30 minutes, and keep commit latency under 10 ms at p99.",
+   "question": "How many voting replicas would you run, where would you place them, and how would you cover a region loss?",
+   "approaches": [
+    {
+     "name": "3 voters, one per zone",
+     "how": "Majority is 2, so each commit waits for the leader plus one other zone, about 2 ms. Losing one zone leaves 2 of 3, still a majority. A full region loss is covered by restoring from backups or an asynchronous copy in the second region.",
+     "pros": "Cheapest and fastest; simple to reason about.",
+     "cons": "A second failure, even during routine maintenance on one node, halts writes; region recovery depends on a restore drill.",
+     "seen_in": "Default 3-member etcd and ZooKeeper deployments (publicly documented)."
+    },
+    {
+     "name": "5 voters, 2-2-1 across zones",
+     "how": "Majority is 3. Lose a whole two-node zone and three remain; lose one node for patching and one more crashes, still three remain. Commits wait for the third-fastest acknowledgement, still within the region.",
+     "pros": "Survives a zone loss plus one more failure; maintenance no longer eats the safety margin.",
+     "cons": "More hardware; slightly higher commit latency; still nothing in the second region.",
+     "seen_in": "Five-replica configurations in CockroachDB and Spanner-style placement policies (publicly documented)."
+    },
+    {
+     "name": "Voters across both regions",
+     "how": "Place voters 2-2-1 across the two regions and a third site, so a majority survives a whole region. Every commit then needs an acknowledgement from another region, at least 25 ms.",
+     "pros": "Zero data loss even if a region disappears; automatic failover.",
+     "cons": "Breaks the 10 ms commit target; leader placement and cross-region links become critical.",
+     "seen_in": "Multi-region database deployments with regional survival goals (publicly documented)."
+    },
+    {
+     "name": "Local voters plus remote non-voter",
+     "how": "Keep 3 or 5 voters in the primary region and add a non-voting copy in the second region that receives the log but never counts toward a quorum. In a region loss, operators promote it after fencing the old group.",
+     "pros": "Commits stay local; the remote copy is seconds behind; promotion fits a 30-minute target.",
+     "cons": "A region loss may lose the last few seconds of writes; manual promotion must avoid two live groups.",
+     "seen_in": "etcd learners and ZooKeeper observers (publicly documented)."
+    }
+   ],
+   "recommended": "The 10 ms target rules out cross-region voters, so the quorum lives in the primary region. Choose 5 voters spread 2-2-1 if zone loss during maintenance is a real risk, otherwise 3; add a remote non-voting copy for the 30-minute region recovery and accept a few seconds of possible loss there. If the business later demands zero loss on region failure, you must move voters across regions and accept commits of 25 ms or more; no placement gives both.",
+   "follow_ups": [
+    {
+     "q": "Why must no single zone or site hold a majority of voters?",
+     "a": "If one site holds 3 of 5, losing that site leaves 2 healthy nodes that cannot form a majority, so the whole service stops even though survivors exist. Count failure domains, not just nodes."
+    },
+    {
+     "q": "Why should the remote copy not vote?",
+     "a": "If it voted, some commits would have to wait for its 25 ms acknowledgement whenever a local node was slow or down, and it would add to the quorum size. As a non-voter it receives data without ever being on the commit path."
+    }
+   ]
+  },
+  {
+   "title": "Fresh reads after a leader change",
+   "concept": "Multi-Paxos: stable leader, leases, log",
+   "page": 454,
+   "situation": "An exam-results service keeps results in a 5-node consensus group. On result day it serves 40,000 reads a second and about 200 writes a second (re-evaluation corrections). After a network blip, a deposed leader kept answering reads for 8 seconds, and some candidates saw marks that had already been corrected.",
+   "question": "How do you make leader reads safe without turning every read into a full consensus round?",
+   "approaches": [
+    {
+     "name": "Confirm leadership per read batch",
+     "how": "Before answering, the leader checks with a majority that it is still leader (one heartbeat round), then serves every read that arrived before the check from local state. Batching thousands of reads behind one confirmation keeps the extra cost to about one round trip of latency.",
+     "pros": "Linearizable without trusting clocks; a deposed leader simply fails the check.",
+     "cons": "Adds a round trip to every read; leader still carries all strong reads.",
+     "seen_in": "Raft ReadIndex reads, the default linearizable read in etcd (publicly documented)."
+    },
+    {
+     "name": "Leader leases",
+     "how": "Followers promise not to back another leader for, say, 9 seconds after each renewal; the leader renews every 3 seconds and answers reads locally while its lease, minus a clock-drift margin, is valid. A new leader waits out the old lease before serving.",
+     "pros": "Local reads at memory speed; no per-read messages.",
+     "cons": "Relies on bounded clock drift and short pauses; after a crash, a new leader cannot serve until the old lease expires.",
+     "seen_in": "Master leases described in 'Paxos Made Live'; range leases in CockroachDB (publicly documented)."
+    },
+    {
+     "name": "Bounded-staleness follower reads",
+     "how": "Any replica answers reads as of a timestamp a few seconds in the past and the page shows 'as of' time. Load spreads over all five nodes instead of one leader.",
+     "pros": "Scales reads across replicas; no leader hotspot; cheap.",
+     "cons": "Not linearizable: a candidate can see old marks for the staleness window, the exact complaint here.",
+     "seen_in": "Spanner bounded-staleness reads and CockroachDB follower reads (publicly documented)."
+    }
+   ],
+   "recommended": "A corrected mark must be visible at once to the candidate who asked, so the per-candidate result page needs linearizable reads. At 40,000 reads a second, batched leadership confirmation costs about one extra round trip and needs no clock assumptions; use leases instead only if clocks are tightly disciplined and pauses are monitored. Aggregate pages such as district statistics can use follower reads with 5 seconds of staleness. The 8-second stale window happened because the old leader answered from memory with neither a lease nor a check.",
+   "follow_ups": [
+    {
+     "q": "Does a stale read here mean data was lost?",
+     "a": "No. The corrections were committed by a majority under the new leader and are safe; only the deposed leader's answers were out of date. That is a linearizability violation, not a durability failure."
+    },
+    {
+     "q": "Why must a newly elected leader wait before using its own lease?",
+     "a": "The old leader may still believe its lease is valid until it expires on its own clock. Serving reads earlier could give two leaders that both answer locally, one of them stale."
+    }
+   ]
+  }
+ ],
+ "field_notes": [
+  {
+   "title": "Paxos Made Live: the paper-to-production gap",
+   "concept": "Multi-Paxos: stable leader, leases, log",
+   "page": 454,
+   "source": "public paper on building a Paxos-based lock service (2007), cited by this chapter",
+   "what_happened": "A large web company's team rebuilt the replicated log under its lock service on Multi-Paxos and published what it took. The textbook algorithm was a small part of the code; most effort went into problems the algorithm does not mention, and several bugs only showed up under rare failure timings.",
+   "why": "Single-decree Paxos says nothing about disks that lose data, reading safely from a leader, logs that grow forever or changing membership. These are exactly the practical additions the chapter lists for Multi-Paxos: leases, durable logs, snapshots with atomic truncation.",
+   "fix": "They added master leases for local reads, epoch numbers to detect leader turnover, snapshots kept consistent with the log, checksums plus a rule that a replica with a lost disk rejoins without voting until caught up, and long randomized fault-injection tests.",
+   "lesson": "Paxos is the core; leases, snapshots, corruption handling and failure testing are most of the real work."
+  },
+  {
+   "title": "A consensus-backed lock was held twice",
+   "concept": "Multi-Paxos: stable leader, leases, log",
+   "page": 454,
+   "source": "public independent fault-injection report on a popular Raft key-value store (2020)",
+   "what_happened": "An independent test of a widely used Raft-based key-value store found its reads and writes behaved correctly, but its built-in lock could be held by two clients at once when processes paused or the network split. The project's documentation was updated to say locks need fencing.",
+   "why": "The lock was a lease that expires by time. A client paused longer than the lease woke up still believing it held the lock while another client had taken it. Consensus ordered the lock records correctly; the client acted on a stale belief, the same clock trap the chapter flags for leader leases.",
+   "fix": "Use the lock's revision number as a fencing token and have the protected resource reject any token lower than one it has seen, as ZAB followers refuse an old epoch's leader.",
+   "lesson": "A distributed lock is a lease, not a mutex; fence every protected write with an increasing number."
+  },
+  {
+   "title": "A streaming platform folded consensus into itself",
+   "concept": "ZAB: discovery, sync, broadcast",
+   "page": 442,
+   "source": "public design proposal and release notes of an open-source event-streaming platform (2019-2025)",
+   "what_happened": "For years the platform kept its cluster metadata in a separate ZooKeeper ensemble. Operators had to run and tune two distributed systems, and when the controller failed over, the new one had to reload metadata for every partition, which grew slow in very large clusters. The project replaced the external ensemble with a built-in Raft metadata quorum, declared production-ready in 2022 and made the only mode in its 2025 major release.",
+   "why": "Cluster metadata is an ordered log of changes. Keeping that log inside the platform's own controllers means a standby already holds the history, much as ZAB's synchronization phase leaves followers with the leader's history, instead of re-reading everything from an outside store.",
+   "fix": "Controllers form a small Raft quorum (typically 3 or 5) that replicates and snapshots the metadata log, and brokers follow it. A bridge mode let existing clusters migrate before the old path was removed.",
+   "lesson": "An external coordination service is real operational weight; mature systems often move consensus into their own log."
+  },
+  {
+   "title": "Quorum stranded in the bigger data centre",
+   "concept": "Quorums: overlap guarantees safety",
+   "page": 450,
+   "source": "common production pattern (illustrative)",
+   "what_happened": "A team ran a 5-node coordination ensemble as 3 nodes in data centre A and 2 in data centre B. A power event took A offline. B's two nodes were healthy but refused all writes, so leader elections for about 40 services stopped until A returned two hours later.",
+   "why": "A majority of 5 is 3. With 3 nodes in one site, that site alone decided whether the cluster could make progress; the survivors were correct to block, because Paxos-style protocols choose safety over progress without a majority.",
+   "fix": "Spread voters 2-2-1 across three failure domains, where the third can be a small tie-breaker site, so no single site holds a majority. If only two sites exist, document a deliberate, fenced manual recovery.",
+   "lesson": "Count failure domains, not nodes: no single site should hold a majority of voters."
+  }
+ ],
+ "qa": [
+  {
+   "level": "basic",
+   "page": 436,
+   "q": "What are the three properties a consensus algorithm must have?",
+   "a": "Agreement: every correct process decides the same value. Validity: the decided value was actually proposed by someone, so you cannot cheat by always picking a default. Termination: every correct process eventually decides. Safety covers the first two and holds however slow the network is; termination needs help from a failure detector."
+  },
+  {
+   "level": "basic",
+   "page": 439,
+   "q": "How is atomic broadcast different from reliable broadcast?",
+   "a": "Reliable broadcast makes every correct process deliver the same set of messages, even if the sender crashes midway. Atomic broadcast adds a single delivery order on every node. That order is what replication needs: replicas that apply the same writes in the same order end in the same state."
+  },
+  {
+   "level": "basic",
+   "page": 442,
+   "q": "What is an epoch in ZAB and why does it exist?",
+   "a": "An epoch is a numbered period of ZooKeeper's history with at most one leader. When a new leader takes over it starts a higher epoch, and followers stop accepting proposals from older ones. That is how a slow or partitioned old leader is kept from mixing its writes into the new history."
+  },
+  {
+   "level": "basic",
+   "page": 447,
+   "q": "What does a Paxos acceptor promise when it answers Prepare(n)?",
+   "a": "If it has not already promised a higher number, it promises never to accept a proposal numbered below n, and it reports any proposal it has already accepted, with its number and value. If it has promised something higher, it tells the proposer, so the proposer knows to retry with a bigger number."
+  },
+  {
+   "level": "basic",
+   "page": 450,
+   "q": "Why does Paxos need 2f + 1 nodes to tolerate f failures?",
+   "a": "Progress needs a majority. With 2f + 1 nodes, f can crash and f + 1 remain, which is still a majority. So three nodes survive one failure and five survive two. Beyond that it stops making progress, but it never decides two different values."
+  },
+  {
+   "level": "basic",
+   "page": 454,
+   "q": "What does Multi-Paxos change compared with classic Paxos?",
+   "a": "It keeps one distinguished proposer as leader. The leader runs the Prepare phase once and then sends only Accept! for each new value, saving a round trip per decision. The decided values form an ordered log that every replica applies to its state machine."
+  },
+  {
+   "level": "deeper",
+   "page": 448,
+   "q": "Why must a Paxos proposer adopt the highest-numbered value it hears in phase 1?",
+   "a": "Because that value might already have been chosen by a majority the proposer cannot see. Any two majorities share a node, so if a value was chosen, at least one promiser reports it. Re-proposing the highest-numbered one carries a possibly decided value forward instead of overwriting it, which is the whole safety argument."
+  },
+  {
+   "level": "deeper",
+   "page": 443,
+   "q": "Why does the book call ZAB's leader election only a performance optimisation?",
+   "a": "Safety does not depend on who gets nominated. Discovery and synchronization make the prospective leader learn the latest history and establish a new epoch with a quorum before it broadcasts anything, and followers obey only that established leader. Electing a node that is likely alive and up to date just makes recovery quicker."
+  },
+  {
+   "level": "deeper",
+   "page": 453,
+   "q": "How do dueling proposers arise, and why does random backoff fix them?",
+   "a": "Proposer one prepares with number 1; before its Accept! lands, proposer two prepares with 2, so the accept is rejected. Proposer one retries with 3 and kills two's accept, and so on: a livelock. Random backoff breaks the symmetry, so one proposer usually finishes both phases while the other is still sleeping. A stable leader avoids it altogether."
+  },
+  {
+   "level": "deeper",
+   "page": 457,
+   "q": "Fast Paxos saves a message hop, so why can it be slower than classic Paxos?",
+   "a": "It needs 3f + 1 acceptors and quorums of 2f + 1, so more nodes and messages per decision. When several proposers send different values in the same fast round, acceptors split, nobody reaches a quorum, and the coordinator must run a recovery round. Under high request rates those collisions erase the saving."
+  },
+  {
+   "level": "deeper",
+   "page": 460,
+   "q": "In EPaxos, what does it mean for two commands to interfere, and why does that matter?",
+   "a": "They interfere if running them in opposite orders gives different results, for example two writes to the same key. Only interfering commands need an agreed order, recorded as dependencies. Commands on different keys commit independently on the fast path, which is where EPaxos gets its parallelism. Heavy conflict pushes work onto the slower path."
+  },
+  {
+   "level": "deeper",
+   "page": 440,
+   "q": "In virtual synchrony, what is the difference between receiving and delivering a message?",
+   "a": "Receiving means one member has the message; delivering means every member of the current group view has it, and only then is it treated as done. Until then it waits in a queue. A view change acts as a barrier, so a message sent in one view is delivered in that same view or not at all."
+  },
+  {
+   "level": "senior",
+   "page": 454,
+   "q": "Leader leases or quorum-confirmed reads: how do you choose?",
+   "a": "Both stop a deposed leader serving stale data. Quorum confirmation needs no clock assumptions and costs about a round trip, which batching keeps manageable. Leases give memory-speed reads but trust bounded clock drift and short pauses, and a new leader must wait out the old lease. I'd default to confirmation and adopt leases only with disciplined clocks and pause monitoring."
+  },
+  {
+   "level": "senior",
+   "page": 463,
+   "q": "Would you run Flexible Paxos with five nodes and a write quorum of two?",
+   "a": "It is safe if the election quorum is four, since four plus two exceeds five. Writes get faster and keep flowing with three nodes down while the leader is healthy. The catch: two failures block electing any new leader, so a leader crash plus one more failure halts writes. Good for stable leaders in a reliable environment, poor where nodes are flaky."
+  },
+  {
+   "level": "senior",
+   "page": 458,
+   "q": "For a multi-region store, when would you pick a leaderless protocol like EPaxos over a single leader?",
+   "a": "When writes come from several regions and mostly touch different keys: each region leads its own commands, avoids the trip to a distant leader, and nobody stalls when one replica dies. If conflicts are frequent or the team needs simple operations, I'd rather partition keys by home region and run a leader per partition, accepting atomic-commit costs for cross-partition operations."
+  },
+  {
+   "level": "senior",
+   "page": 450,
+   "q": "How would you place five voting replicas across three sites, and why?",
+   "a": "Two, two and one, so no site holds a majority. Losing any whole site leaves at least three, still a majority. If one site held three, losing it would stop the service even though two healthy nodes remained. The single-node site can be a small tie-breaker, but its latency matters when it is needed for a quorum (extra context)."
+  },
+  {
+   "level": "senior",
+   "page": 451,
+   "q": "A client's write to a consensus-backed service timed out. What do you tell the client team?",
+   "a": "A timeout does not mean failure. The proposer or leader may have died after the value reached some acceptors, and a later round can still decide it, so the write may have happened without anyone telling the client. Retries must carry an idempotency key the state machine checks, or the client must read back the result before retrying."
+  },
+  {
+   "level": "senior",
+   "page": 440,
+   "q": "Why do many systems order messages with a single sequencer despite its liveness risk?",
+   "a": "It is simple and fast: one process stamps the order locally, so no per-message agreement is needed, and you scale by partitioning across many sequencers. The risk is that progress stops until the sequencer's failure is detected and a replacement is agreed, which is exactly where consensus is used: to elect and fence the sequencer, not to order every message."
   }
  ]
 }
