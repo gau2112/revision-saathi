@@ -27,7 +27,11 @@
    "example": "0xAABBCCDD is stored as AA BB CC DD in big-endian and DD CC BB AA in little-endian.",
    "diagram": "value 0xAABBCCDD\naddress:   a   a+1  a+2  a+3\nbig:       AA   BB   CC   DD\nlittle:    DD   CC   BB   AA",
    "pitfall": "Forgetting that files moved between machines may carry a different byte order than the reader expects.",
-   "remember": "Writer and reader must use the same byte order, or numbers decode wrongly."
+   "remember": "Writer and reader must use the same byte order, or numbers decode wrongly.",
+   "more_examples": [
+    "A packet capture tool shows 'port 0x1F90' as 8080 on one tool and 36895 on another because one prints bytes in the wrong order; network protocols fix big-endian ('network byte order') for this reason.",
+    "Two ledgers exchange an amount as 4 bytes; the receiving side runs on a different chip family and shows 300 as 738 million until both sides convert (illustrative)."
+   ]
   },
   {
    "concept": "Strings and variable-size data",
@@ -36,7 +40,11 @@
    "explain": "Fixed-size primitives are easy to place; strings and arrays are not, since their length varies. The common solution is to write the length first and the data after it, known as a Pascal or UCSD string. The reader reads the length, then slices exactly that many bytes. Length lookup is constant time, and the bytes can be handed straight to a string constructor. The alternative, a null terminator, forces a scan to find the end and makes the length unknown until then. The same length-then-data pattern works for any array of fixed-size items.",
    "example": "The name 'Asha' becomes 00 04 followed by the four bytes of Asha.",
    "pitfall": "Using a length field too small for the data, such as 2 bytes for something that may exceed 65,535 bytes.",
-   "remember": "Variable-size data is stored as a length followed by that many bytes."
+   "remember": "Variable-size data is stored as a length followed by that many bytes.",
+   "more_examples": [
+    "A phone-number field stored with a 1-byte length works for years until a free-text address with 300 characters arrives and silently wraps to 44 (illustrative).",
+    "Network protocols such as DNS write each name label with a count in front of the bytes, rather than looking for an end marker."
+   ]
   },
   {
    "concept": "Bit-packed booleans, enums, flags",
@@ -46,7 +54,11 @@
    "example": "A page header byte could carry: is-leaf = bit 0, variable-size values = bit 1, has-overflow-pages = bit 2.",
    "diagram": "flags byte:  0000 0101\n bit0 IS_LEAF    = 1\n bit1 VARIABLE   = 0\n bit2 OVERFLOW   = 1\nset:   flags |= mask\nclear: flags &= ~mask\ntest:  (flags & mask) != 0",
    "pitfall": "Using non-power-of-two mask values, which overlap bits and corrupt other flags.",
-   "remember": "Flags pack independent options into single bits using OR, AND and masks."
+   "remember": "Flags pack independent options into single bits using OR, AND and masks.",
+   "more_examples": [
+    "A permission system gives a user read=1, write=2, delete=4 as bits; a user with read and delete stores 5 in a single column instead of three columns.",
+    "File permission bits on Unix use the same idea: owner, group and others each hold three flags in a few bits."
+   ]
   },
   {
    "concept": "File layout: header, pages, trailer",
@@ -66,7 +78,11 @@
    "example": "PostgreSQL uses this style of page for table data.",
    "diagram": "+--------+---------------+-------------+-----------+\n| header | pointers ->   | free space  | <- cells  |\n+--------+---------------+-------------+-----------+\n ptr[0] -> cell C        (cells sit in arrival order)\n ptr[1] -> cell B",
    "pitfall": "Thinking cell order in memory equals key order; only the pointer order is sorted.",
-   "remember": "Slotted pages separate sorted pointers from freely placed cells to handle variable-size records."
+   "remember": "Slotted pages separate sorted pointers from freely placed cells to handle variable-size records.",
+   "more_examples": [
+    "A school notebook with a contents list at the front: you can reorder the list alphabetically without rewriting the pages, and a teacher can refer to 'entry 7' even if you later tidy the page.",
+    "A railway reservation chart where seat numbers (slots) stay put while passengers' details are shuffled underneath (illustrative)."
+   ]
   },
   {
    "concept": "Cell layout: key and key-value cells",
@@ -95,7 +111,11 @@
    "explain": "Deleting need not erase or shift cells. The cell is marked deleted, and an in-memory availability list records the offset and size of each freed segment. A new cell first looks for a segment where it fits. First fit takes the first adequate hole but may leave a remainder too small to ever reuse; best fit picks the hole leaving the smallest remainder. SQLite calls the holes freeblocks, keeps a pointer to the first one in the header, and tracks total free bytes. If no single hole fits but total free bytes do, live cells are rewritten to defragment the page. If still too small, an overflow page is used.",
    "example": "Three deleted 20-byte holes cannot take a 50-byte cell until defragmentation merges them.",
    "pitfall": "Assuming free bytes in a page can always be used; they may be scattered in useless holes.",
-   "remember": "Deletes leave holes; defragment when total space suffices, overflow when it does not."
+   "remember": "Deletes leave holes; defragment when total space suffices, overflow when it does not.",
+   "more_examples": [
+    "A document container such as a PDF starts with a header line naming its version so each viewer can decide whether it can open the file.",
+    "A mobile app stores its local database with a schema version number; at start it checks the number and runs the matching migration (illustrative)."
+   ]
   },
   {
    "concept": "Versioning file formats",
@@ -104,7 +124,11 @@
    "explain": "Storage formats change as features arrive and bugs are fixed, yet old files remain on disk. An engine therefore supports the current format plus legacy ones, and first has to learn which version a file uses. Options: put a version prefix in the file name, as Cassandra does; store it in a separate file, as PostgreSQL does; or put it in the file header, in which case that header part must be encoded identically in every version. Some formats use magic numbers. Once the version is known, a version-specific reader interprets the rest.",
    "example": "A Cassandra 4.0 data file name starts with the na prefix; 3.0 files use ma.",
    "pitfall": "Changing the header encoding so that old readers cannot even find the version field.",
-   "remember": "Record the version where any reader can find it, then pick a matching reader."
+   "remember": "Record the version where any reader can find it, then pick a matching reader.",
+   "more_examples": [
+    "Download pages publish a hash next to an installer so users can check that the file they got is the one published; for accidental corruption a simple CRC would do, for attackers a strong hash is needed.",
+    "Archive formats such as ZIP store a CRC per entry, so one broken file does not make the others unreadable."
+   ]
   },
   {
    "concept": "Checksums and CRCs for corruption",
@@ -833,6 +857,347 @@
     "Convert lazily or in background",
     "Test with a corpus of old files"
    ]
+  }
+ ],
+ "scenarios": [
+  {
+   "title": "Partner files that keep changing shape",
+   "concept": "Versioning file formats",
+   "page": 107,
+   "situation": "A national learning portal ingests nightly catalogue files from about 300 partners, roughly 50,000 course rows in total. Five layouts are in use, partners upgrade whenever they like, and a wrong parse once published wrong course durations to learners.",
+   "question": "How do you let the importer know which layout a file uses, and keep old files readable while partners migrate?",
+   "approaches": [
+    {
+     "name": "Version in the file name",
+     "how": "Partners must name files like v3-partnerA-2026-11-29.bin. The importer looks at the name, picks a reader for v3, and rejects names it does not recognise before opening anything. Routing and quarantine can be done by a dumb file watcher.",
+     "pros": "Visible without opening the file; easy to route, count and report by version.",
+     "cons": "Names get renamed or truncated by humans and tools; the version can disagree with the content.",
+     "seen_in": "Cassandra data file prefixes; many batch drop-folder conventions (illustrative)"
+    },
+    {
+     "name": "Version in a frozen header",
+     "how": "Every file starts with a magic number and a 2-byte version at fixed offsets, encoded the same way forever. The importer reads those few bytes, then hands the rest to a version-specific reader. Unknown versions fail with a clear message.",
+     "pros": "The version travels with the content and cannot drift from it.",
+     "cons": "The first bytes can never change shape; you must open the file to learn anything.",
+     "seen_in": "Many binary formats using magic numbers; database index file headers"
+    },
+    {
+     "name": "Self-describing records",
+     "how": "Each file embeds its schema, or each record carries field names, as in JSON or Avro-style containers. The reader maps fields by name, ignores unknown ones and fills defaults for missing ones, so small changes need no new reader.",
+     "pros": "Tolerates additive change without code releases.",
+     "cons": "Larger files; slower parsing; renames and type changes still need explicit handling.",
+     "seen_in": "Avro container files, JSON feeds, protobuf-style evolution rules"
+    }
+   ],
+   "recommended": "For 50,000 rows a night, size and speed hardly matter, so choose for safety. Use a frozen header with magic and version, plus the version echoed in the file name for routing and reports. Add self-describing fields for the optional extras partners keep inventing. Keep a corpus of old sample files in the test suite and read all of them in every build. If partners were sending billions of rows, a compact binary with a schema registry would start to win.",
+   "follow_ups": [
+    {
+     "q": "What if a partner sends a version you do not know?",
+     "a": "Fail closed. Quarantine the file, alert the partner contact and keep serving yesterday's catalogue. Guessing a parse is how wrong data reaches learners. The frozen header lets you detect the problem in the first bytes, before any row is loaded."
+    },
+    {
+     "q": "How long do you keep old readers?",
+     "a": "As long as any file in that version exists or may be replayed, including archives. Track version counts per night; when a version drops to zero for a retention period, retire its reader deliberately, and convert archived files first if replay matters."
+    }
+   ]
+  },
+  {
+   "title": "Packing variable-size records into pages",
+   "concept": "Slotted pages",
+   "page": 98,
+   "situation": "A progress store holds 1 crore learner notes. Sizes range from 80 bytes to 3 KB with an average near 400 bytes, and a third of rows grow during a month as learners progress. Pages are 8 KB, and other tables refer to these rows.",
+   "question": "How do you lay out rows inside pages so space is not wasted and references from other tables stay valid?",
+   "approaches": [
+    {
+     "name": "Fixed slots at maximum size",
+     "how": "Reserve 3 KB for every row so each page holds two rows. Position equals row number, so lookup is arithmetic and updates never move anything. Unused bytes inside each slot are simply wasted.",
+     "pros": "Trivial code; no free-space tracking; stable positions.",
+     "cons": "Ten million rows consume about 30 GB instead of roughly 4 GB, and reads drag in padding.",
+     "seen_in": "Fixed-width record files, simple embedded tables (illustrative)"
+    },
+    {
+     "name": "Slotted pages",
+     "how": "Each 8 KB page has a header, a pointer array growing from one side and cells from the other. Rows are named by page ID and slot ID. A growing row goes into free space or a hole, and only its pointer changes; defragment when scattered space adds up.",
+     "pros": "Compact, handles any size, references survive moving rows within the page.",
+     "cons": "More code: availability list, defragmentation, overflow pages for large cells.",
+     "seen_in": "PostgreSQL heap pages, SQLite pages"
+    },
+    {
+     "name": "Append-only log with compaction",
+     "how": "Never edit in place. Each change is appended as a new version and an index maps the key to its latest position. A background job rewrites segments to drop dead versions.",
+     "pros": "Sequential writes; simple crash behaviour.",
+     "cons": "Reads need an index lookup; compaction adds background I/O; space is temporarily higher.",
+     "seen_in": "LSM-based stores such as RocksDB and Cassandra"
+    }
+   ],
+   "recommended": "With rows from 80 bytes to 3 KB and frequent growth, fixed slots waste about seven-eighths of the space, so drop them. Slotted pages fit when other tables must reference rows and reads dominate: about 20 rows per page, small pointer overhead, stable slot IDs. If the workload were mostly appends with few point reads, a log-structured design could win. Cells near or above a page should spill to overflow pages.",
+   "follow_ups": [
+    {
+     "q": "A row grows from 400 B to 5 KB. What happens?",
+     "a": "No page-local hole can hold it, and defragmenting cannot help since the page is 8 KB with other rows. The main cell keeps a small prefix and a pointer to an overflow page, so the slot ID stays valid. Reading becomes two page reads, which is why very large values are often stored separately."
+    },
+    {
+     "q": "How do you know defragmentation is worth doing?",
+     "a": "Keep total free bytes in the header, as SQLite does. If total free covers the new cell but no single hole does, defragment; otherwise do not waste a rewrite. The counter makes the decision a cheap comparison."
+    }
+   ]
+  },
+  {
+   "title": "Catching corrupt pages before they spread",
+   "concept": "Checksums and CRCs",
+   "page": 108,
+   "situation": "A 200 GB data file is split into 8 KB pages, about 25 million of them, and is replicated to two other servers. A faulty disk controller occasionally flips bits. Nightly backups copy the file without reading its meaning.",
+   "question": "Where do you put integrity checks so a damaged page is caught early, and what do you do on a mismatch?",
+   "approaches": [
+    {
+     "name": "CRC in every page header",
+     "how": "Compute a CRC32 over the page body on write and store it in the header. Every read recomputes and compares. A mismatch refuses the page and triggers repair from a replica or backup, for that page only.",
+     "pros": "Early, cheap, isolates damage to one page; catches burst errors.",
+     "cons": "Does not detect tampering; checks only pages actually read; adds a few bytes per page.",
+     "seen_in": "PostgreSQL optional data checksums, InnoDB page checksums, SQLite WAL frames"
+    },
+    {
+     "name": "Whole-file checksum",
+     "how": "After a backup or copy, compute one hash of the full 200 GB file and compare with the source. It runs at copy time or in a nightly job and says whether the copy matches.",
+     "pros": "Simple; good at proving a copy equals its source.",
+     "cons": "Reads everything to verify; one flipped bit condemns the whole file; says nothing about corruption that existed before the copy.",
+     "seen_in": "Backup tools, download verification (common practice)"
+    },
+    {
+     "name": "Storage-layer checksums",
+     "how": "A checksumming filesystem or block service verifies every block and heals from mirrored copies, independent of the database file format.",
+     "pros": "No format change; also protects non-database files.",
+     "cons": "Does not protect memory or network corruption above that layer; depends on redundancy being configured.",
+     "seen_in": "ZFS and Btrfs; managed cloud block stores (illustrative)"
+    },
+    {
+     "name": "Cryptographic hash manifest",
+     "how": "Hash each archived page range with SHA-256 and sign the manifest. Used for evidence, not for routine reads.",
+     "pros": "Detects deliberate changes.",
+     "cons": "Slower; key management; overkill for hot reads.",
+     "seen_in": "Audit archives, software release manifests"
+    }
+   ],
+   "recommended": "Use per-page CRC32 in headers as the first line, because 25 million CRCs per full scan cost seconds of CPU and the failure is isolated to one 8 KB page. Add a scheduled scrub that reads every page, since cold pages otherwise stay unchecked: 200 GB at about 500 MB/s is roughly 7 minutes. Keep whole-file hashes for verifying copies and a signed SHA-256 manifest only for audit archives needing tamper evidence.",
+   "follow_ups": [
+    {
+     "q": "A page fails its CRC. What exactly do you do?",
+     "a": "Never serve or replicate it. Fetch a good copy of that page from a replica or restore it from backup plus log replay, verify its CRC, then write it back. Record the event, because repeated failures on one disk mean replace the disk."
+    },
+    {
+     "q": "Why not just rely on the disk's own error correction?",
+     "a": "Disks and controllers correct many errors but not all, and corruption can also happen in memory, buses and software bugs after the disk has returned the data. An end-to-end check in the page header covers the whole path."
+    }
+   ]
+  },
+  {
+   "title": "Event format between mixed servers",
+   "concept": "Binary encoding and endianness",
+   "page": 90,
+   "situation": "At launch, a government learning portal expects about 3,000 progress events per second, nearly 26 crore a day, flowing from partner gateways to a reporting store. Gateways are a mix of old and new machines and written in different languages. A JSON event is about 200 bytes; a packed binary one would be about 60.",
+   "question": "What wire or file format do you choose for these events, and how do you avoid silent misreads?",
+   "approaches": [
+    {
+     "name": "Text such as JSON",
+     "how": "Each event is a JSON object with named fields. Any language can read it, numbers are written as decimal text so byte order never matters, and humans can inspect it. Compress batches to recover some size.",
+     "pros": "Portable, debuggable, tolerant of added fields.",
+     "cons": "About 52 GB a day before compression; slower parse; types such as dates need conventions.",
+     "seen_in": "Most web APIs and webhook payloads"
+    },
+    {
+     "name": "Hand-rolled fixed binary",
+     "how": "A written spec fixes field order, sizes and byte order, for example big-endian, with length-prefixed strings and a flags byte. Both sides encode and decode with the same documented layout.",
+     "pros": "Compact, about 16 GB a day; very fast.",
+     "cons": "Every change needs a new version and care; bugs hide as wrong numbers; hard to debug by eye.",
+     "seen_in": "Network protocols, database page formats, financial wire protocols"
+    },
+    {
+     "name": "Schema-driven binary",
+     "how": "Describe the event in a schema file and generate encoders and decoders for each language. Field tags or schema versions let old and new producers coexist, and byte order is handled by the library.",
+     "pros": "Compact, typed, evolvable, no hand-written byte code.",
+     "cons": "Needs schema distribution and tooling; less readable on the wire.",
+     "seen_in": "Protocol Buffers, Avro, Thrift in many large systems"
+    }
+   ],
+   "recommended": "At 3,000 per second the volume is real but not extreme, so correctness across many gateway types matters more than the last byte. A schema-driven format gives a third of the JSON size, generated code that fixes byte order once, and clean evolution. Use JSON with compression if partners must integrate with minimal tooling, and hand-rolled binary only when you own both ends and measured a need. Always add a version and a checksum to batch files.",
+   "follow_ups": [
+    {
+     "q": "How would you detect an endianness mismatch in testing?",
+     "a": "Include a known test event in every build with a number such as 0x0102030405060708 and assert the exact bytes, then decode it on each platform in CI. A reversed result shows up as an obviously wrong value instead of a quiet error in a dashboard."
+    },
+    {
+     "q": "Is it safe to dump an in-memory struct straight to the wire?",
+     "a": "No. Compilers add padding and platforms differ in byte order and field sizes, so the same struct has different bytes on different machines. Serialize field by field into a documented layout instead."
+    }
+   ]
+  }
+ ],
+ "field_notes": [
+  {
+   "title": "A length field that was trusted too much",
+   "concept": "Strings and variable-size data",
+   "page": 92,
+   "source": "Well-known public vulnerability, 2014 (details recalled from memory)",
+   "what_happened": "A widely used secure-connection library answered a small keep-alive message by echoing back a number of bytes that the sender declared. Attackers declared a size far larger than the data they actually sent. Servers returned chunks of their own memory, which could include private keys and user data.",
+   "why": "The record was length-then-data, but the reader trusted the length field without checking it against the bytes really present in the message. A length prefix tells you how much to slice; it does not prove that much data exists.",
+   "fix": "The library added a bounds check that discards messages whose declared length exceeds what arrived. Format readers should validate every length against the remaining buffer.",
+   "lesson": "Treat a length prefix as untrusted input: check it against the bytes actually available before slicing."
+  },
+  {
+   "title": "A number too large for its field",
+   "concept": "Primitive types and fixed sizes",
+   "page": 91,
+   "source": "Well-known public failure of a launch vehicle, 1996 (details recalled from memory)",
+   "what_happened": "On its first flight, a rocket's guidance software veered off and the vehicle was destroyed shortly after launch. Inquiry reports traced it to one conversion in the navigation code.",
+   "why": "A value held as a wide floating-point number was converted into a narrow 16-bit integer. On the new, faster rocket the value grew beyond what 16 bits could hold, the conversion failed, and the error was not handled. It is the same family of mistake as a length field that is too small.",
+   "fix": "Later software checked ranges and removed the unneeded computation. In format design, choose field sizes from the maximum possible value, not the typical one.",
+   "lesson": "Size every on-disk field for the worst case you can imagine, and check ranges when narrowing a type."
+  },
+  {
+   "title": "Silent corruption inside healthy-looking fleets",
+   "concept": "Checksums and CRCs",
+   "page": 108,
+   "source": "Public engineering papers from large operators on silent data corruption (details recalled from memory, kept generic)",
+   "what_happened": "Large operators have published that, across very big server fleets, a small number of machines silently produce wrong data: flipped bits on disks, bad memory, or processor cores that miscompute. Nothing crashed. Wrong values were written and later found when results disagreed.",
+   "why": "Without an end-to-end check, a wrong block looks like any other block, and replication copies it faithfully to other nodes. Checks that live only in one layer cannot catch faults introduced above or below it.",
+   "fix": "Operators add checksums that travel with the data, verify them on read and before replication, scrub cold data on a schedule, and quarantine suspect machines.",
+   "lesson": "Plan for corruption at scale: checksum with the data, verify on read, and scrub on a schedule."
+  },
+  {
+   "title": "Old reader opens a newer file",
+   "concept": "Versioning file formats",
+   "page": 107,
+   "source": "Common production pattern (illustrative)",
+   "what_happened": "After a rolling upgrade, one node of a cluster wrote files in the new format and was then rolled back. The older software opened those files, found no version it understood, and in one case parsed them as if they were old format, returning garbage values to a few users before an alert fired on failing checksums.",
+   "why": "The format had no version marker at a fixed position, so the reader could not tell. Rollback was not planned as part of the upgrade, and the new writer started before every reader could handle the new files.",
+   "fix": "Add a magic number and version in a frozen header, ship readers for the new version first, switch writers later, and make unknown versions fail loudly.",
+   "lesson": "Ship readers before writers, and make unknown versions fail closed, not guess."
+  },
+  {
+   "title": "A struct dumped to disk, read on another build",
+   "concept": "Primitive types and endianness",
+   "page": 90,
+   "source": "Common production pattern (illustrative)",
+   "what_happened": "A small tool wrote its records by copying an in-memory structure straight to a file. Months later, a build with a different compiler and a different machine type read those files and showed shifted fields: names cut off and counts wildly wrong, with no error message.",
+   "why": "The in-memory layout included padding and the platform's byte order, neither of which was written down. The file format was an accident of one build, not a specification.",
+   "fix": "Define the layout in writing: field order, sizes, byte order and string encoding, then encode and decode field by field. Add a golden file test that reads a stored sample on every platform.",
+   "lesson": "A file format must be a written spec, not whatever the compiler happened to lay out."
+  }
+ ],
+ "qa": [
+  {
+   "level": "basic",
+   "q": "Why can't a database just rely on the operating system for data layout on disk?",
+   "a": "The filesystem gives you files, blocks and offsets, nothing more. It does not know your records, how big they are, or which need to be found quickly. So the engine decides what bytes go where, how free space is tracked and how fragmentation is handled. Memory hides these jobs behind an allocator; disk does not.",
+   "page": 87
+  },
+  {
+   "level": "basic",
+   "q": "What is endianness, and when does it bite?",
+   "a": "It is the order in which the bytes of a multi-byte number are stored. Big-endian puts the most significant byte first, little-endian the least significant. It bites when one machine writes and another reads, or a file moves between platforms. Nothing crashes; numbers are just wrong, so the format must fix one order.",
+   "page": 90
+  },
+  {
+   "level": "basic",
+   "q": "How do you store a string whose length varies?",
+   "a": "Write the length first, then exactly that many bytes. The reader reads the length, slices the bytes and is done. Getting the length is instant and no terminator is needed. The one thing to watch is the length field's width: two bytes cap you at about 65,000 bytes, so pick it for the largest value.",
+   "page": 92
+  },
+  {
+   "level": "basic",
+   "q": "What is the difference between an enum and flags?",
+   "a": "An enum picks one value from a small set, like node type root, internal or leaf, so the options exclude each other. Flags are independent yes-or-no options, one per bit, so several can be on at once. Flags need power-of-two masks so that each flag owns its own bit.",
+   "page": 93
+  },
+  {
+   "level": "basic",
+   "q": "In one minute, what is a slotted page?",
+   "a": "A fixed-size page with a header, an array of pointers at one end and the actual records, called cells, filling from the other end. New cells go wherever free space is. To keep keys in order you only reorder the small pointers. Outside code refers to a slot number, so cells can move inside the page without breaking references.",
+   "page": 98
+  },
+  {
+   "level": "basic",
+   "q": "What is a checksum for, and what does it not do?",
+   "a": "It is a small number computed from data when writing and recomputed when reading. If the two differ, the data got damaged and must not be trusted. It detects accidental corruption. It does not repair data and, for CRC or simple sums, it does not prove nobody tampered with it.",
+   "page": 108
+  },
+  {
+   "level": "deeper",
+   "q": "Why put fixed-size fields first and store offsets for the variable ones?",
+   "a": "Fixed fields sit at known positions, so reading them needs no calculation. If variable fields follow and the fixed area stores each one's offset and length, you can jump to any of them directly. Otherwise to find the last name you would have to add up the length of everything before it.",
+   "page": 95
+  },
+  {
+   "level": "deeper",
+   "q": "Why not simply chop a page into fixed-size segments to handle variable records?",
+   "a": "It makes allocation easy but wastes space. A record that is not an exact multiple of the segment size leaves the last segment partly empty, so with 64-byte segments a 70-byte record burns 128. Slotted pages avoid this by letting each cell take exactly the bytes it needs, paying only a pointer.",
+   "page": 98
+  },
+  {
+   "level": "deeper",
+   "q": "Why do cells store a page ID for children but only small offsets inside a page?",
+   "a": "A page ID is file-level: a lookup table turns it into a file offset, so pages can be relocated without rewriting every reference. An offset inside a page is relative to the page start and the page is only a few KB, so a small integer is enough. That keeps cells compact.",
+   "page": 101
+  },
+  {
+   "level": "deeper",
+   "q": "Why does binary search still work on a slotted page when cells are in insertion order?",
+   "a": "Because the search runs over the pointer array, not the cells. The pointers are kept in key order. You pick the middle pointer, follow it to a cell, compare the key, and continue. Insertion shifts a few small pointers but never moves the larger cells, which is the whole point of the design.",
+   "page": 103
+  },
+  {
+   "level": "deeper",
+   "q": "How does first fit differ from best fit, and when would you pick each?",
+   "a": "First fit takes the first free hole that is big enough. It is quick but can leave tiny leftovers nobody can use. Best fit looks for the hole leaving the smallest remainder, so it wastes less but must inspect more holes. Use first fit when insert speed matters, best fit when pages are tight.",
+   "page": 105
+  },
+  {
+   "level": "deeper",
+   "q": "Why is a CRC better than a simple sum for pages?",
+   "a": "A sum or XOR can miss damage that cancels out, such as two bytes swapped or paired bit flips. A CRC treats data as a polynomial and divides, so it detects bursts of consecutive damaged bits and reordering. Real disks and networks often fail in bursts, so that is the failure to catch.",
+   "page": 108
+  },
+  {
+   "level": "deeper",
+   "q": "When is an overflow page the right answer?",
+   "a": "When a single cell is too large for even a freshly defragmented page, or storing it inline would leave the page nearly empty for other cells. The main page keeps a prefix or pointer, and the rest lives in linked pages. The cost is extra reads for large values, so keep them rare or store big blobs outside the table.",
+   "page": 106
+  },
+  {
+   "level": "senior",
+   "q": "Rows grow after insertion and pages keep filling. How does slot indirection help, and where does it not?",
+   "a": "Indirection lets a row grow inside its page, using free space or defragmentation, with other tables still pointing to the same page and slot. It does not help when the page is truly full; then the row must overflow or the page must split, and anything holding raw positions needs fixing. Design references as page and slot, never raw offsets.",
+   "page": 98
+  },
+  {
+   "level": "senior",
+   "q": "How would you plan a format change for files already on millions of disks?",
+   "a": "First make the version discoverable in a frozen header or file name. Release readers that understand both versions, then, once they are everywhere, enable the new writer. Convert old files lazily on rewrite or in a throttled background job, verifying checksums before and after. Keep a corpus of old files in tests and keep the old reader until counts reach zero.",
+   "page": 107
+  },
+  {
+   "level": "senior",
+   "q": "Where would you verify checksums, and what are the cost trade-offs?",
+   "a": "Verify at the page level when a page is read from disk into memory, and again before sending pages to replicas or backups. A full-file check is too coarse and too slow for routine reads. CRCs cost little CPU, so verify always; add a periodic scrub for cold data, since unread pages otherwise go unchecked until the day you need them.",
+   "page": 108
+  },
+  {
+   "level": "senior",
+   "q": "Your security team asks you to use the page CRC as tamper protection. What do you say?",
+   "a": "No, a CRC only detects accidental damage. Anyone who can edit a page can recompute the CRC to match. For tamper evidence you need a keyed MAC or signed cryptographic hash, with keys kept outside the storage layer. You can keep the CRC for fast corruption checks and add a separate MAC for tamper evidence.",
+   "page": 108
+  },
+  {
+   "level": "senior",
+   "q": "Hand-rolled binary, schema-driven binary or JSON for service-to-service data: how do you choose?",
+   "a": "Start from who controls both ends and how much volume there is. JSON is portable and debuggable and fine for moderate volume. Schema-driven binary gives compact size and safe evolution with generated code, good for many languages and high volume. Hand-rolled binary is for when you own both ends and measured a need, as in a storage engine, because every bug hides as a wrong number.",
+   "page": 90
+  },
+  {
+   "level": "senior",
+   "q": "How would you design the header so a format can survive ten years of change?",
+   "a": "Reserve a magic number, a version and a header length at fixed offsets that never change encoding. Add feature flags and reserved bytes for later use, and put a checksum over the header itself. Add an offset table for sections so new sections can be added without moving old ones. Readers must reject versions they do not know instead of guessing.",
+   "page": 95
   }
  ]
 }
