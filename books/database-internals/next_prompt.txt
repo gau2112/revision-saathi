@@ -1,9 +1,9 @@
 Write the full study pack for one chapter.
-- Chapter text: F:\newVentures\revision-saathi\books\database-internals\text\ch04.md (5108 words; read all of it, in parts if long)
-- Output: F:\newVentures\revision-saathi\books\database-internals\content\ch04.json
+- Chapter text: F:\newVentures\revision-saathi\books\database-internals\text\ch05.md (11082 words; read all of it, in parts if long)
+- Output: F:\newVentures\revision-saathi\books\database-internals\content\ch05.json
 - Schema: F:\newVentures\revision-saathi\references\schema.md (read it, including the Modes section). MODE: technical.
-- Document: Database Internals, unit "4. Implementing B-Trees". Learner goal: know it end to end; senior digital-platform consultant (India). Edit this line if the goal differs.
+- Document: Database Internals, unit "5. Transaction Processing and Recovery". Learner goal: know it end to end; senior digital-platform consultant (India). Edit this line if the goal differs.
 - Mode extras: 3 hands-on stdlib-Python programs (run each), real_world 5-8 items across >= 4 dimensions; "Large government portal" items take inspiration from F:\newVentures\revision-saathi\books\database-internals\case-brief.md (generic; never name a real project, organisation or vendor).
 - Pages: use the [p. N] markers.
 - Keep cloze cards to about one third; walkthrough 5-14 steps; counts scale down for short units.
-When done run: python F:\newVentures\revision-saathi\engine\validate.py F:\newVentures\revision-saathi\books\database-internals --only ch04 --run-code  and fix until 0 errors (warnings are printed; fix the easy ones).
+When done run: python F:\newVentures\revision-saathi\engine\validate.py F:\newVentures\revision-saathi\books\database-internals --only ch05 --run-code  and fix until 0 errors (warnings are printed; fix the easy ones).
