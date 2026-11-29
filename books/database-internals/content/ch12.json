@@ -1,0 +1,947 @@
+{
+ "id": "ch12",
+ "title": "Anti-Entropy and Dissemination",
+ "pages": [
+  381,
+  402
+ ],
+ "minutes": 40,
+ "big_idea": "Replicas drift apart, so systems layer repair tools: read repair, hints, Merkle trees, version vectors. Gossip spreads cluster metadata with random peer exchange and no single sender, trading redundant messages for robustness.",
+ "why_it_matters": "Every eventually consistent store (Cassandra, Riak, Dynamo-style) relies on these mechanisms, and gossip underlies membership and failure detection. System-design interviews often ask how replicas heal and how a 1,000-node cluster learns about changes.",
+ "eli5": "Imagine a school notice that the head teacher tells to a few students. Those students tell friends, who tell more friends, so soon everyone knows without the teacher visiting every class: that is gossip. Meanwhile, class monitors sometimes compare notebooks to find missing homework. They first compare page totals, then only the pages that differ: that is a Merkle tree. A friend who was absent gets a note saved for them, which is hinted handoff.",
+ "walkthrough": [
+  {
+   "concept": "Why metadata needs fast spreading",
+   "section": "Introduction",
+   "page": 381,
+   "explain": "Most traffic between nodes is one-to-one or coordinator-to-replicas. That is fine for data records, but it caps throughput at one machine and needs that machine to be up and to know everyone. The harder job is spreading small, rare but urgent cluster facts: who has joined or left, which node is sick, a schema change. Three families of approach exist: a single sender notifies everybody (broadcast), pairs of nodes periodically compare notes (anti-entropy), or receivers become senders themselves (gossip). Broadcast is simple and works for small clusters, but it relies on one process, which may not even know every peer, and sender and receiver must both be alive at the same moment.",
+   "example": "For example, a 3-node cluster can just have the leader announce a new node to the other two. In a 500-node cluster, one announcer and a missed message leave some nodes with a stale member list.",
+   "diagram": "broadcast:    A -> B, C, D, E          (one sender)\nanti-entropy: A <-> B ,  C <-> D       (pairs compare)\ngossip:       A -> B ; then A,B -> C,D  (spreaders multiply)",
+   "pitfall": "Assuming broadcast is wrong; it is merely fragile and expensive at scale, not incorrect.",
+   "remember": "Cluster metadata is small but urgent, so it needs reliable, shared propagation, not one broadcaster."
+  },
+  {
+   "concept": "Anti-entropy: delivery plus sync",
+   "section": "Introduction",
+   "page": 382,
+   "explain": "Entropy here means disorder: how far replica states have drifted apart. Instead of demanding perfect delivery, the design accepts that some updates will be lost. Step one is primary delivery: the coordinator does its best to reach every available node. Step two is periodic sync: nodes compare and repair what is missing or conflicting. Responsibility is therefore shared by all nodes, so the system keeps working even if the coordinator dies mid-way. Anti-entropy tightens the time bound on convergence in eventually consistent systems. It runs in two styles. Background processes use helper structures such as Merkle trees and update logs. Foreground ones piggyback on normal reads and writes: read repair and hinted handoff. The catch is cost, since comparing whole datasets pairwise means reading everything on both sides.",
+   "example": "For example, a write reaches 2 of 3 replicas because the third was rebooting. Primary delivery fell short, and a later sync (or the next read) fixes the third.",
+   "pitfall": "Anti-entropy does not replace the first delivery attempt; it repairs the gaps it leaves.",
+   "remember": "Anti-entropy is a safety net: best-effort delivery first, then repair divergence in the background or on access."
+  },
+  {
+   "concept": "Read repair and digest reads",
+   "section": "Read Repair",
+   "page": 384,
+   "explain": "On a read, the coordinator asks several replicas, compares answers and, if they differ, sends the missing updates to the stale ones. It only touches the data the client asked for, so it is cheap but blind to data nobody reads. Dynamo-style stores contact only as many replicas as the consistency level needs, so some replicas may still lag. Repair can be blocking (the client waits for repair acks) or asynchronous (scheduled after the reply). Blocking repair gives read monotonicity for quorum reads: once you saw a value, later reads are at least as fresh. The price is availability, since the read waits for the repaired replicas. To save bandwidth, only one replica returns the full data; the others return a hash digest. If all digests match, replicas agree. If not, the coordinator does not know who is ahead and must fetch full copies, reconcile, then push updates.",
+   "example": "For example, replicas R1, R2, R3 hold balance 500, 500, 450. A digest read gets full data from R1 and hashes from R2 (match) and R3 (mismatch). The coordinator then fetches R3's data, sees 450 is stale, and repairs it.",
+   "diagram": "read(k): R1 -> full data\n         R2 -> hash H2\n         R3 -> hash H3\nhash(R1) == H2 ?  yes -> in sync\nhash(R1) == H3 ?  no  -> full read R3, reconcile,\n                         send fix to the laggard",
+   "pitfall": "Digest mismatch only says replicas differ; it does not say which side is newer.",
+   "remember": "Read repair fixes only what is read; digests make the happy-path comparison cheap."
+  },
+  {
+   "concept": "Hinted handoff and sloppy quorum",
+   "section": "Hinted Handoff",
+   "page": 387,
+   "explain": "Hinted handoff is write-side repair. When a target replica does not acknowledge a write, the coordinator or another node stores a hint, a note carrying the write, and replays it when the target returns. In Cassandra, hints are not counted toward the replication factor (except at consistency level ANY) because the hint log is not readable. Some stores such as Riak combine hints with sloppy quorums: if a designated replica is down, the write may go to any healthy node, which tags the record with whom it was meant for. When that replica recovers, the stand-in forwards the data and then deletes it, so the replica count is restored. The cost is consistency: a stand-in node is outside the normal replica set, so a read that goes to the normal replicas may miss the new write.",
+   "example": "For example, nodes A-E, replicas {A, B, C}, B is down. A writes to A, C and to D with a hint 'for B'. When B returns, D forwards the record and drops it. A read on {B, C} during a partition, while the write sits on {A, D, E}, would miss it.",
+   "pitfall": "Do not count hints as normal replicas; sloppy quorums trade consistency for availability.",
+   "remember": "Hinted handoff parks missed writes on a stand-in node and replays them after recovery."
+  },
+  {
+   "concept": "Merkle trees find divergent ranges",
+   "section": "Merkle Trees",
+   "page": 388,
+   "explain": "Read repair cannot fix data nobody reads, and comparing every row across replicas is far too costly. A Merkle tree summarises a replica as a tree of hashes. The leaves are hashes of record ranges. Each parent is the hash of its children's hashes, up to a single root. Two replicas compare roots: equal roots mean identical data. If the roots differ, compare the children, and descend only into subtrees whose hashes differ, until the small bad ranges are found; only those ranges are then exchanged. Trade-offs: a data change forces recomputing the hashes on the path up to the root, and a bigger tree is more precise (smaller ranges to repair) but costs more to build and send.",
+   "example": "Take 16 ranges; replica Y differs from X in range 11 only. Roots differ, so compare both halves: left equal, right differs. Keep descending: 1 root + 2 + 2 + 2 + 2 = 9 hash comparisons find range 11, versus reading all 16 ranges. At millions of ranges, the saving is huge.",
+   "diagram": "          root(X) vs root(Y)  differ\n          /                  \\\n     L: equal            R: differ\n                        /        \\\n                   equal          differ\n                                 /      \\\n                            equal       differ ...\n(leaf level) -> range 11 is the only one to repair",
+   "pitfall": "A mismatched root only narrows the search; it does not repair anything by itself.",
+   "remember": "Compare Merkle roots first, then descend only where hashes differ."
+  },
+  {
+   "concept": "Bitmap version vectors track gaps",
+   "section": "Bitmap Version Vectors",
+   "page": 390,
+   "explain": "Instead of hashing data, each node keeps a compact log of which writes it has seen. A write coordinated by node n is a dot (i, n), where i is a per-node counter starting at 1. A node's logical clock is the set of dots it has seen, directly or through replication. Its own dots have no gaps; dots from others may. Two nodes exchange clocks, spot the missing dots, and replicate just those records. A dotted causal container maps each dot to causal information for the key, so conflict resolution keeps cause and effect. To compress the clock, store per peer a pair: the highest number up to which writes are consecutive, and a bitmap for later ones seen. Once every node has seen up to i, the log can be cut at i. Downside: a long-dead node stops everyone truncating.",
+   "example": "The clock entry (3, 01101) for a peer means writes 1, 2, 3 are all seen, plus writes at offsets 2, 3 and 5 after 3, which are 5, 6 and 8. Missing: 4 and 7, so only those two are requested.",
+   "pitfall": "Bitmap vectors are small for short outages, but a long-absent node stops log truncation.",
+   "remember": "Version vectors say precisely which writes are missing, at the cost of keeping logs."
+  },
+  {
+   "concept": "Gossip: rumor and epidemic model",
+   "section": "Gossip Dissemination",
+   "page": 392,
+   "explain": "Gossip borrows from rumors and diseases to give the reach of a broadcast with the reliability of anti-entropy. Every process is in one of three states. Susceptible: has not heard the update. Infective: holds it and actively spreads it to random peers. Removed: has lost interest and no longer spreads it. All start susceptible; hearing the update makes a node infective; once it is fairly sure the news has spread, it becomes removed. There is no global recipient list and no single coordinator, because completeness is modelled by the loss-of-interest rule. Efficiency means infecting as many nodes as fast as possible with few redundant messages. Because peers are chosen randomly and the system has no fixed topology, gossip suits clusters where nodes join and leave often, and it routes around failed links.",
+   "example": "For example, a new node joins a 200-node cluster and tells one peer. That peer gossips it on, and within a few rounds nearly all nodes know, without any node holding the full list of recipients.",
+   "pitfall": "A removed node is not dead; it has only stopped spreading that particular update.",
+   "remember": "Gossip spreads like an epidemic: infected nodes tell random peers until interest fades."
+  },
+  {
+   "concept": "Fanout, redundancy, convergence",
+   "section": "Gossip Mechanics",
+   "page": 394,
+   "explain": "Each round, a node picks f random peers (the fanout) and sends them its currently hot news. Anyone who learns something new passes it on. Random choice means overlap, so some deliveries are duplicates; message redundancy measures that overhead, and a little of it is what makes gossip robust. Latency is the time until convergence. A bigger cluster needs a bigger fanout to keep latency steady, or you accept slower spread. Nodes stop relaying when interest runs out, decided either probabilistically (a chance to stop each round) or by threshold (stop after hearing too many duplicates). Counting duplicates can cut both latency and redundancy. The resulting consistency is convergent: the older an event, the likelier all nodes agree on it. Spread is about log N rounds, but the overhead of duplicates must be watched.",
+   "example": "For example, with 1,000 nodes and fanout 2, each infective node roughly triples the informed set per round early on (1, 3, 9, 27, 81, 243, 729), so about 7 to 8 rounds reach almost everyone; the tail takes longer. Hands-on 2 simulates it.",
+   "pitfall": "Stopping too early (low duplicate threshold) can leave a few nodes never informed.",
+   "remember": "Gossip trades redundant messages for robustness; fanout and stop rule tune the trade."
+  },
+  {
+   "concept": "Overlay networks and spanning trees",
+   "section": "Overlay Networks",
+   "page": 395,
+   "explain": "Pure random gossip is robust but not message-optimal. Non-epidemic approaches can deliver with certainty, less redundancy and a more optimal route. A middle path is to build an overlay: nodes sample peers and pick good contacts, usually by lowest latency, forming a temporary fixed topology. A spanning tree is a loop-free graph that links every node using only some of the available edges, so a message reaches everyone in a fixed number of steps with few duplicates. Weaknesses: one broken link can cut off a whole subtree, and nodes with strong mutual preferences can form isolated islands. So a sound design uses the tree while the system is stable and falls back to gossip for failover and recovery.",
+   "example": "For example, 100 nodes in a tree need only 99 links used for a broadcast, whereas random gossip with fanout 3 sends hundreds of messages. But if the link to a subtree of 30 nodes breaks, those 30 hear nothing until gossip repairs it.",
+   "pitfall": "Do not assume a tree is better than gossip; it is cheaper but brittle.",
+   "remember": "Trees save messages but break easily; gossip is wasteful but heals itself."
+  },
+  {
+   "concept": "Plumtree: eager tree, lazy gossip",
+   "section": "Hybrid Gossip",
+   "page": 397,
+   "explain": "Plumtree (push/lazy-push multicast tree) combines both worlds. Nodes build a spanning tree over which full messages are pushed eagerly to a small set of peers supplied by a peer sampling service, giving the smallest overhead. To everyone else a node sends only the message ID, lazily. If a node receives an ID it has never seen, it asks a peer for the message, which tells it that the tree is missing a branch, so it can repair the tree. This lazy layer is the gossip fallback when a node or link fails. Under steady load the tree also tends to favour the quickest responders, so it drifts toward minimum latency.",
+   "example": "For example, node P sends the full payload to Q and R (tree children) and only 'msg #812' to S. If Q has crashed, S does not have #812, asks P for it, and P's link to S can be promoted into the tree.",
+   "diagram": "solid  A ==== B ==== C    (eager: full message)\n        \\\n         D ==== E\ndotted A .... C .... E    (lazy: message id only)\n\nB crashes: C sees id from A, never got payload\n-> asks A, tree is repaired through that link",
+   "pitfall": "Lazy push sends IDs, not payloads; it is cheap insurance, not a second full broadcast.",
+   "remember": "Plumtree sends full messages along a tree and message IDs along a lazy gossip layer."
+  },
+  {
+   "concept": "Partial views and HyParView",
+   "section": "Partial Views",
+   "page": 399,
+   "explain": "Keeping a full member list on every node is costly and impractical when churn (nodes joining and leaving) is high. A peer sampling service gives each node only a partial view of the cluster, refreshed by gossip. Views overlap a bit for redundancy; too much overlap is wasted work. HyParView keeps a small active view (the overlay used for dissemination) and a larger passive view (spare nodes ready to replace failed ones). Nodes periodically shuffle, exchanging views and dropping the oldest passive entries to keep the list capped. If P1 suspects active peer P2 has failed, it drops P2 and tries a passive node P3 as replacement; if P3 is unreachable, it leaves the passive list. A newcomer with an empty view gets priority, which speeds bootstrap.",
+   "example": "For example, a node has an active view of 4 and a passive view of 30. When one active peer disappears, it promotes a passive peer after a connection check. Only 4 links carry traffic, yet 30 backups stand ready.",
+   "pitfall": "Partial view does not mean partial reach; the union of views still covers the cluster.",
+   "remember": "Small active views carry traffic; larger passive views are the spare parts."
+  },
+  {
+   "concept": "Choosing a mechanism: scope, recency, completeness",
+   "section": "Summary",
+   "page": 401,
+   "explain": "The chapter closes by grouping the repair tools by what they optimise. Read repair and hinted handoff narrow the scope: they fix only queried data or individual missed writes. Bitmap version vectors optimise for recency: if most failures are short, a log of recent divergent events tells you exactly what to resync. Merkle trees optimise for completeness: they can compare whole datasets cheaply by comparing hashes. Gossip, and especially hybrid gossip, spreads information across large clusters reliably with fewer messages while surviving partitions. Real systems layer several mechanisms, which is also why an improbable digest collision gets caught elsewhere. Gossip is widely used for membership and failure detection.",
+   "example": "For example, a store might use hints for short outages, read repair for hot keys, and a nightly Merkle repair for cold data left behind.",
+   "pitfall": "Treating one mechanism as sufficient; production systems combine several, each covering the others' blind spots.",
+   "remember": "Pick repair tools by scope, recency or completeness, and layer them."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Blocking vs asynchronous read repair",
+   "page": 384,
+   "options": [
+    {
+     "name": "Blocking",
+     "good": "Read monotonicity on quorum reads",
+     "bad": "Read waits for repair acks, lower availability",
+     "use_when": "Users must never see values go backwards"
+    },
+    {
+     "name": "Asynchronous",
+     "good": "Fast replies, higher availability",
+     "bad": "No monotonicity; next read may be stale",
+     "use_when": "Latency matters more than strict freshness"
+    }
+   ]
+  },
+  {
+   "topic": "Broadcast vs anti-entropy vs gossip",
+   "page": 382,
+   "options": [
+    {
+     "name": "Broadcast",
+     "good": "Simple, quick in small clusters",
+     "bad": "Single-sender dependency, costly at scale",
+     "use_when": "Few nodes, all known and up"
+    },
+    {
+     "name": "Anti-entropy",
+     "good": "Repairs missed updates reliably",
+     "bad": "Comparison cost, slow to converge",
+     "use_when": "Backstop after best-effort delivery"
+    },
+    {
+     "name": "Gossip",
+     "good": "Robust, decentralised, fast spread",
+     "bad": "Redundant messages, probabilistic",
+     "use_when": "Large clusters with churn"
+    }
+   ]
+  },
+  {
+   "topic": "Random gossip vs spanning tree vs Plumtree",
+   "page": 397,
+   "options": [
+    {
+     "name": "Random gossip",
+     "good": "Resilient to failures and partitions",
+     "bad": "Many duplicates",
+     "use_when": "Unstable or flexible membership"
+    },
+    {
+     "name": "Spanning tree",
+     "good": "Minimal messages, fixed steps",
+     "bad": "One broken link cuts a subtree",
+     "use_when": "Stable network"
+    },
+    {
+     "name": "Plumtree",
+     "good": "Tree efficiency with gossip repair",
+     "bad": "Needs peer sampling and two layers",
+     "use_when": "Large clusters needing low cost and reliability"
+    }
+   ]
+  },
+  {
+   "topic": "Merkle trees vs bitmap version vectors",
+   "page": 401,
+   "options": [
+    {
+     "name": "Merkle trees",
+     "good": "Compare entire datasets cheaply",
+     "bad": "Recompute on change; size vs precision",
+     "use_when": "Cold data, full audits"
+    },
+    {
+     "name": "Bitmap version vectors",
+     "good": "Exact missing writes, causality captured",
+     "bad": "Logs cannot truncate while a node is down",
+     "use_when": "Short outages, recent divergence"
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Entropy",
+   "meaning": "Degree of state divergence between nodes in a distributed system.",
+   "page": 382
+  },
+  {
+   "term": "Anti-entropy",
+   "meaning": "Mechanisms that find and repair divergence between replicas, in background or on access.",
+   "page": 382
+  },
+  {
+   "term": "Read repair",
+   "meaning": "Fixing stale replicas using differences found when comparing read responses.",
+   "page": 384
+  },
+  {
+   "term": "Digest read",
+   "meaning": "A read returning a hash of local data instead of the data itself.",
+   "page": 386
+  },
+  {
+   "term": "Hinted handoff",
+   "meaning": "Storing a missed write as a hint and replaying it when the target returns.",
+   "page": 387
+  },
+  {
+   "term": "Sloppy quorum",
+   "meaning": "Quorum that may use healthy nodes outside the designated replica set.",
+   "page": 387
+  },
+  {
+   "term": "Merkle tree",
+   "meaning": "Tree of hashes over record ranges used to locate divergent data quickly.",
+   "page": 388
+  },
+  {
+   "term": "Dot",
+   "meaning": "A pair (i, n): the i-th write coordinated by node n.",
+   "page": 390
+  },
+  {
+   "term": "Bitmap version vector",
+   "meaning": "Compact per-node record of seen writes: consecutive prefix plus a bitmap of later ones.",
+   "page": 391
+  },
+  {
+   "term": "Dotted causal container",
+   "meaning": "Structure mapping dots to causal information for a key.",
+   "page": 390
+  },
+  {
+   "term": "Gossip protocol",
+   "meaning": "Probabilistic spreading of information through random peer exchanges, like rumors.",
+   "page": 392
+  },
+  {
+   "term": "Fanout",
+   "meaning": "Number of random peers a node contacts per gossip round.",
+   "page": 394
+  },
+  {
+   "term": "Message redundancy",
+   "meaning": "Overhead from repeated delivery of the same message.",
+   "page": 394
+  },
+  {
+   "term": "Convergent consistency",
+   "meaning": "Older events are more likely to be seen identically by all nodes.",
+   "page": 394
+  },
+  {
+   "term": "Spanning tree",
+   "meaning": "Loop-free graph linking all nodes using a subset of edges.",
+   "page": 395
+  },
+  {
+   "term": "Plumtree",
+   "meaning": "Hybrid broadcast: eager tree push of messages plus lazy gossip of message IDs.",
+   "page": 397
+  },
+  {
+   "term": "Churn",
+   "meaning": "Rate at which nodes join and leave the cluster.",
+   "page": 399
+  },
+  {
+   "term": "HyParView",
+   "meaning": "Partial-view protocol with a small active and a larger passive view.",
+   "page": 399
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "Why is plain broadcast a poor way to spread cluster metadata in large clusters?",
+   "back": "It costs a lot, depends on one sender, which may not know every node, and needs sender and receiver up at the same time.",
+   "page": 382,
+   "tag": "broadcast"
+  },
+  {
+   "type": "basic",
+   "front": "What two steps make up the delivery split in anti-entropy designs?",
+   "back": "Primary delivery (best effort by the coordinator) and periodic sync (nodes compare and repair gaps), so all nodes share responsibility.",
+   "page": 382,
+   "tag": "anti-entropy"
+  },
+  {
+   "type": "cloze",
+   "text": "In a distributed system, {{c1::entropy}} measures how far node states have diverged.",
+   "page": 382,
+   "tag": "anti-entropy"
+  },
+  {
+   "type": "basic",
+   "front": "Background vs foreground anti-entropy?",
+   "back": "Background uses helper structures (Merkle trees, update logs) on a schedule. Foreground piggybacks on live requests: read repair, hinted handoff.",
+   "page": 382,
+   "tag": "anti-entropy"
+  },
+  {
+   "type": "basic",
+   "front": "Why is pairwise comparison of replicas expensive?",
+   "back": "You must read the whole dataset on both nodes to find missing or newer records, which scales with data size.",
+   "page": 383,
+   "tag": "anti-entropy"
+  },
+  {
+   "type": "basic",
+   "front": "What is read repair?",
+   "back": "During a read, the coordinator compares replica responses and sends missing updates to replicas that lag, for the requested data only.",
+   "page": 384,
+   "tag": "read repair"
+  },
+  {
+   "type": "cloze",
+   "text": "Read repair only fixes {{c1::the data that was queried}}, so cold data stays unrepaired.",
+   "page": 384,
+   "tag": "read repair"
+  },
+  {
+   "type": "basic",
+   "front": "Blocking vs asynchronous read repair?",
+   "back": "Blocking makes the client wait for repair acks, giving read monotonicity on quorum reads but lower availability. Asynchronous repairs after replying, so no monotonicity.",
+   "page": 384,
+   "tag": "read repair"
+  },
+  {
+   "type": "basic",
+   "front": "Why does blocking read repair cost availability?",
+   "back": "The read cannot return until the target replicas acknowledge the repair, so an unresponsive replica stalls the read.",
+   "page": 384,
+   "tag": "read repair"
+  },
+  {
+   "type": "cloze",
+   "text": "Blocking read repair on quorum reads guarantees {{c1::read monotonicity}}: later reads are at least as recent as earlier ones.",
+   "page": 384,
+   "tag": "read repair"
+  },
+  {
+   "type": "basic",
+   "front": "What is a digest read?",
+   "back": "One replica returns full data; the others return only a hash of their local data, so the coordinator can cheaply check agreement.",
+   "page": 386,
+   "tag": "digest"
+  },
+  {
+   "type": "basic",
+   "front": "If digests mismatch, why is a further step needed?",
+   "back": "A hash shows difference, not direction. The coordinator must fetch full data from mismatched replicas, reconcile, and send updates.",
+   "page": 386,
+   "tag": "digest"
+  },
+  {
+   "type": "cloze",
+   "text": "Digests use a fast {{c1::non-cryptographic}} hash, because they sit on the happy path.",
+   "page": 386,
+   "tag": "digest"
+  },
+  {
+   "type": "basic",
+   "front": "Why is a digest hash collision tolerable?",
+   "back": "The chance is negligible, and databases layer several anti-entropy mechanisms, so another one would likely reconcile the data later.",
+   "page": 386,
+   "tag": "digest"
+  },
+  {
+   "type": "basic",
+   "front": "What is hinted handoff?",
+   "back": "A write-side repair: if a target replica misses a write, a stand-in stores a hint and replays it to the target after it recovers.",
+   "page": 387,
+   "tag": "hinted handoff"
+  },
+  {
+   "type": "cloze",
+   "text": "A stored note of a missed write, replayed when the target returns, is called a {{c1::hint}}.",
+   "page": 387,
+   "tag": "hinted handoff"
+  },
+  {
+   "type": "basic",
+   "front": "In Cassandra, do hints count toward the replication factor?",
+   "back": "No (except at consistency level ANY), because the hint log cannot be read by queries; it only helps lagging nodes catch up.",
+   "page": 387,
+   "tag": "hinted handoff"
+  },
+  {
+   "type": "basic",
+   "front": "What is a sloppy quorum?",
+   "back": "When designated replicas are down, a write goes to other healthy nodes to keep availability and durability, with hints marking the intended owner.",
+   "page": 387,
+   "tag": "sloppy quorum"
+  },
+  {
+   "type": "cloze",
+   "text": "Sloppy quorums improve {{c1::availability}} at the cost of {{c2::consistency}}.",
+   "page": 387,
+   "tag": "sloppy quorum"
+  },
+  {
+   "type": "basic",
+   "front": "Hinted handoff, replicas {A,B,C}, B down: where does the write go and what then?",
+   "back": "To A, C and a stand-in such as D with a hint for B. When B returns, D forwards it and deletes the hint.",
+   "page": 387,
+   "tag": "hinted handoff"
+  },
+  {
+   "type": "basic",
+   "front": "Why do we need something beyond read repair?",
+   "back": "Read repair only covers data being queried. Rarely read data can stay divergent and needs a background mechanism such as Merkle trees.",
+   "page": 388,
+   "tag": "merkle"
+  },
+  {
+   "type": "basic",
+   "front": "How is a Merkle tree built?",
+   "back": "Leaves are hashes of record ranges; each parent hashes its children's hashes, recursively up to one root hash.",
+   "page": 388,
+   "tag": "merkle"
+  },
+  {
+   "type": "cloze",
+   "text": "Equal {{c1::root}} hashes of two Merkle trees mean the replicas hold identical data.",
+   "page": 389,
+   "tag": "merkle"
+  },
+  {
+   "type": "basic",
+   "front": "How do you locate divergent ranges with Merkle trees?",
+   "back": "Compare roots; if different, compare children and descend only into mismatched subtrees until leaf ranges are found, then repair those.",
+   "page": 389,
+   "tag": "merkle"
+  },
+  {
+   "type": "basic",
+   "front": "What trade-off does Merkle tree size involve?",
+   "back": "Bigger trees give finer, more precise ranges but cost more to build and transmit; and any data change recomputes hashes up its path.",
+   "page": 389,
+   "tag": "merkle"
+  },
+  {
+   "type": "basic",
+   "front": "In a bitmap version vector, what is a dot (i, n)?",
+   "back": "The i-th write coordinated by node n; i is a node-local counter starting at 1 and increasing with every write.",
+   "page": 390,
+   "tag": "version vector"
+  },
+  {
+   "type": "cloze",
+   "text": "Gaps in a node's {{c1::logical clock}} show writes it has not yet received from other nodes.",
+   "page": 390,
+   "tag": "version vector"
+  },
+  {
+   "type": "basic",
+   "front": "Read the clock entry (3, 01101): which writes were seen?",
+   "back": "Writes 1-3 consecutively, plus 5, 6 and 8 (offsets 2, 3, 5 after 3). Writes 4 and 7 are missing.",
+   "page": 391,
+   "tag": "version vector"
+  },
+  {
+   "type": "basic",
+   "front": "When can a version-vector log be truncated, and what blocks it?",
+   "back": "Once all nodes have seen consecutive writes up to index i. A node down for long blocks truncation because it still needs the data.",
+   "page": 391,
+   "tag": "version vector"
+  },
+  {
+   "type": "cloze",
+   "text": "A {{c1::dotted causal container}} maps each dot to causal information for a key, so conflict resolution can reflect cause and effect.",
+   "page": 390,
+   "tag": "version vector"
+  },
+  {
+   "type": "basic",
+   "front": "Name the three process states in gossip.",
+   "back": "Susceptible (not yet heard), infective (holds and spreads the update), removed (no longer spreading it).",
+   "page": 392,
+   "tag": "gossip"
+  },
+  {
+   "type": "cloze",
+   "text": "Gossip protocols are {{c1::probabilistic}}, modelled on rumors and disease spread.",
+   "page": 392,
+   "tag": "gossip"
+  },
+  {
+   "type": "basic",
+   "front": "Why does gossip need no global recipient list?",
+   "back": "Completeness is modelled by a loss-of-interest rule, so no coordinator tracks who has the update.",
+   "page": 392,
+   "tag": "gossip"
+  },
+  {
+   "type": "basic",
+   "front": "What is fanout?",
+   "back": "The number f of random peers each node contacts per gossip round to share its current news.",
+   "page": 394,
+   "tag": "gossip"
+  },
+  {
+   "type": "basic",
+   "front": "Why is some redundancy in gossip a feature, not a bug?",
+   "back": "Random peer choice causes duplicate deliveries, but those overlaps are what let messages find alternate paths around failures.",
+   "page": 394,
+   "tag": "gossip"
+  },
+  {
+   "type": "basic",
+   "front": "Two ways nodes decide to stop relaying a message?",
+   "back": "Probabilistic (a chance to stop each step) or threshold (stop after receiving too many duplicates); both consider cluster size and fanout.",
+   "page": 394,
+   "tag": "gossip"
+  },
+  {
+   "type": "cloze",
+   "text": "Gossip reaches the whole cluster in about {{c1::log N}} rounds for N nodes.",
+   "page": 395,
+   "tag": "gossip"
+  },
+  {
+   "type": "basic",
+   "front": "Spanning tree overlay vs random gossip?",
+   "back": "Tree: few messages, fixed steps, but one broken link isolates a subtree. Random gossip: more redundancy, but robust since there are many paths.",
+   "page": 395,
+   "tag": "overlay"
+  },
+  {
+   "type": "basic",
+   "front": "How does Plumtree combine tree and gossip?",
+   "back": "Full messages go along a spanning tree; other peers get only message IDs lazily, which triggers fetches and tree repair after failures.",
+   "page": 397,
+   "tag": "plumtree"
+  },
+  {
+   "type": "cloze",
+   "text": "In a Plumtree, a peer that sees an unknown {{c1::message ID}} asks for the payload and helps repair the tree.",
+   "page": 397,
+   "tag": "plumtree"
+  },
+  {
+   "type": "basic",
+   "front": "In HyParView, what are the active and passive views?",
+   "back": "Active: small set forming the dissemination overlay. Passive: larger backup list used to replace failed active peers.",
+   "page": 399,
+   "tag": "hyparview"
+  },
+  {
+   "type": "basic",
+   "front": "What does the HyParView shuffle do?",
+   "back": "Nodes exchange active and passive views, adding received members to passive views and evicting the oldest to cap size.",
+   "page": 399,
+   "tag": "hyparview"
+  },
+  {
+   "type": "cloze",
+   "text": "Gossip nodes keep a {{c1::partial view}} instead of full membership, because maintaining full lists is costly under high churn.",
+   "page": 399,
+   "tag": "hyparview"
+  },
+  {
+   "type": "basic",
+   "front": "Which repair tools optimise scope, recency, completeness?",
+   "back": "Scope: read repair, hinted handoff. Recency: bitmap version vectors. Completeness: Merkle trees.",
+   "page": 401,
+   "tag": "summary"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "Explain read repair, and why blocking read repair can hurt availability.",
+   "hint": "Think about what the read waits for.",
+   "answer": "The coordinator reads from several replicas, compares responses, and sends missing updates to stale replicas, for the requested data only. In blocking mode the client's read does not return until the repaired replicas acknowledge, which guarantees monotonic quorum reads. If a replica is slow or down, the read stalls, so availability is sacrificed. Asynchronous repair replies first and repairs later, giving faster reads but no monotonicity guarantee.",
+   "page": 384
+  },
+  {
+   "level": "recall",
+   "q": "Trace a Merkle comparison of two replicas that differ in exactly one range out of 8.",
+   "hint": "Start at the roots, then descend.",
+   "answer": "Compare roots: they differ. Compare the two children: one equal, one different. Descend into the different one: again one equal, one different. At the leaf level one range is mismatched. So you make 1 + 2 + 2 + 2 = 7 hash comparisons, and only that one range of records is exchanged and repaired, instead of reading all 8 ranges on both nodes. With millions of ranges the saving is far larger.",
+   "page": 389
+  },
+  {
+   "level": "apply",
+   "q": "Replicas {A,B,C}, nodes A-E, B is down. Describe a sloppy-quorum write coordinated by A and the recovery.",
+   "hint": "Who holds the hint?",
+   "answer": "A writes locally and to C, and because B is unreachable also to a healthy outsider such as D, tagging the record 'intended for B'. The write is acknowledged with 3 copies, so availability is preserved. Reads on {B, C} may not see it until recovery, so consistency is weaker. When B returns, D forwards the hinted record, B applies it, and D deletes its copy, restoring exactly three replicas.",
+   "page": 387
+  },
+  {
+   "level": "apply",
+   "q": "Decode a clock entry (4, 0101) for a peer: which writes were seen and which are missing up to write 8?",
+   "hint": "Leftmost bit is offset 1 after 4.",
+   "answer": "Consecutive writes 1-4 are seen. Reading 0101 from the left as offsets 1-4 after 4: offset 1 unset (write 5 missing), offset 2 set (write 6 seen), offset 3 unset (write 7 missing), offset 4 set (write 8 seen). So seen: 1,2,3,4,6,8; missing: 5 and 7. During anti-entropy only those two writes are fetched. This follows the book's own reading, where 01101 after 3 means 5, 6 and 8.",
+   "page": 391
+  },
+  {
+   "level": "apply",
+   "q": "1,000 nodes gossip with fanout 2 and stop after 3 duplicates. A few nodes never hear the update. Why, and what are your options?",
+   "hint": "Look at the stop rule.",
+   "answer": "Infective nodes lose interest after seeing a few duplicates, which can happen before the update reaches isolated corners, so a small fraction stays susceptible. Options: raise the duplicate threshold or fanout (more messages, lower miss rate), use probabilistic stopping, or add periodic anti-entropy (pairwise sync or Merkle comparison) as a backstop that catches the stragglers.",
+   "page": 394
+  },
+  {
+   "level": "design",
+   "q": "Design propagation of the member list and a catalogue version number for a nationwide learning platform with 300 nodes across regions. Which mechanisms and why?",
+   "hint": "Small urgent metadata, churn, partitions across regions.",
+   "answer": "Use gossip with partial views (HyParView-like) for membership and catalogue version numbers: small messages, high churn tolerance, no single broadcaster. Layer a Plumtree-style tree for cheap steady-state broadcast, with lazy IDs for failover. For the catalogue data itself, use hinted handoff for short outages, read repair for popular courses, and scheduled Merkle comparison per region for cold data. Expect briefly stale views: acceptable for convergent metadata, which is not linearizable.",
+   "page": 401
+  },
+  {
+   "level": "design",
+   "q": "A reporting store keeps 3 replicas of 50 crore progress rows. Counts differ between replicas after a partition. Design the repair strategy.",
+   "hint": "Scope, recency, completeness.",
+   "answer": "Layer by purpose. Keep a hint log or version-vector style log of recent writes for short outages so only the exact missing events replay. Add read repair with digest reads on hot dashboard queries. For a full audit, run a periodic Merkle comparison over key ranges (say a few lakh ranges per replica), rate-limited to protect production, and repair only mismatched ranges. Track convergence time as a metric. Tune tree depth: finer ranges move less data but send more hashes.",
+   "page": 401
+  },
+  {
+   "level": "design",
+   "q": "Choose between pure random gossip, a spanning tree and Plumtree for pushing a revoked-certificate list to 5,000 nodes. Justify the choice and failure plan.",
+   "hint": "Message cost versus robustness.",
+   "answer": "Choose a Plumtree-like hybrid: the list is small but must arrive reliably. Eager push along a spanning tree keeps messages near N, so cost is low and latency short. Lazy ID gossip to the rest detects missed delivery, triggers a fetch, and repairs the tree after node crashes. Pure gossip wastes messages with duplicates; a pure tree loses whole subtrees on one link failure. Add a periodic anti-entropy check comparing list versions so any node still behind catches up.",
+   "page": 397
+  }
+ ],
+ "quiz": [
+  {
+   "q": "What is the main difference between anti-entropy and gossip as described in the chapter?",
+   "options": [
+    "Anti-entropy uses pairwise periodic exchange; gossip makes recipients spread the update too",
+    "Anti-entropy is only for clients; gossip is only for servers",
+    "Gossip needs a single coordinator; anti-entropy does not",
+    "Anti-entropy guarantees strong consistency; gossip does not"
+   ],
+   "answer": 0,
+   "why": "Anti-entropy is periodic peer-to-peer comparison. Gossip is cooperative: recipients become broadcasters. Neither gives strong consistency.",
+   "page": 381
+  },
+  {
+   "q": "A read touches only key K and replicas disagree on it. What does read repair fix?",
+   "options": [
+    "All keys on the lagging replica",
+    "Only key K on the lagging replica",
+    "The Merkle tree of the cluster",
+    "Every replica's hint log"
+   ],
+   "answer": 1,
+   "why": "Read repair is limited to the data that was requested, which is why other mechanisms are needed for cold data.",
+   "page": 384
+  },
+  {
+   "q": "A coordinator issues one full read and two digest reads, and one digest does not match. What must it do?",
+   "options": [
+    "Accept the full read, ignore the mismatch",
+    "Overwrite the mismatching replica with the full read's data",
+    "Compare the digest to a Merkle root",
+    "Fetch full data from the mismatching replica, reconcile, then send updates"
+   ],
+   "answer": 3,
+   "why": "A digest mismatch does not show which replica is newer, so full data is required to reconcile.",
+   "page": 386
+  },
+  {
+   "q": "Why do Cassandra hints normally not count towards the replication factor?",
+   "options": [
+    "Hints are deleted immediately",
+    "Hints are stored in a different region",
+    "The hint log is not readable by queries, so it cannot serve reads",
+    "Hints are always encrypted"
+   ],
+   "answer": 2,
+   "why": "Data in the hint log cannot be read; it only helps lagging nodes catch up (except at level ANY).",
+   "page": 387
+  },
+  {
+   "q": "Replicas {A,B,C}, B down, and a sloppy quorum write goes to {A, C, D}. What is the main consequence?",
+   "options": [
+    "Writes are rejected",
+    "Availability is kept but a read of the normal replicas may miss the write",
+    "Consistency is guaranteed since 3 nodes acknowledged",
+    "D permanently becomes a replica"
+   ],
+   "answer": 1,
+   "why": "Sloppy quorums trade consistency for availability; D is outside the normal replica set and forwards the hint later.",
+   "page": 387
+  },
+  {
+   "q": "Two Merkle trees have different roots. What next?",
+   "options": [
+    "Copy the entire dataset",
+    "Wait for the next write",
+    "Compare children and descend only into subtrees with differing hashes",
+    "Discard the trees and rebuild"
+   ],
+   "answer": 2,
+   "why": "The tree is searched top-down, narrowing to the mismatched ranges.",
+   "page": 389
+  },
+  {
+   "q": "Which is a real downside of bitmap version vectors?",
+   "options": [
+    "They cannot detect missing writes",
+    "A node that is down a long time prevents log truncation",
+    "They need cryptographic hashing of all data",
+    "They only work with a single leader"
+   ],
+   "answer": 1,
+   "why": "Peers must keep logs until the lagging node catches up, so truncation is blocked.",
+   "page": 391
+  },
+  {
+   "q": "In gossip, what does an 'infective' process do?",
+   "options": [
+    "Holds the update and spreads it to random peers",
+    "Has not heard the update",
+    "Has stopped spreading it",
+    "Is declared failed"
+   ],
+   "answer": 0,
+   "why": "Susceptible means not heard; removed means lost interest; infective means actively spreading.",
+   "page": 392
+  },
+  {
+   "q": "Fanout in a gossip protocol is...",
+   "options": [
+    "The total number of nodes",
+    "The number of duplicate messages tolerated",
+    "How many random peers a node contacts per round",
+    "The depth of the spanning tree"
+   ],
+   "answer": 2,
+   "why": "Fanout f is a configurable count of random peers contacted in each round.",
+   "page": 394
+  },
+  {
+   "q": "What does Plumtree send to peers outside the eager tree links?",
+   "options": [
+    "The full message again",
+    "Nothing",
+    "A Merkle root",
+    "Only the message ID, lazily"
+   ],
+   "answer": 3,
+   "why": "Lazy push sends IDs; an unknown ID triggers a fetch and lets the tree be repaired.",
+   "page": 397
+  },
+  {
+   "q": "In HyParView, what is the passive view for?",
+   "options": [
+    "Carrying all broadcast traffic",
+    "Storing client sessions",
+    "Providing spare nodes to replace failed members of the active view",
+    "Computing digests"
+   ],
+   "answer": 2,
+   "why": "The active view forms the dissemination overlay; the passive view is the pool of replacements.",
+   "page": 399
+  }
+ ],
+ "quick_revision": [
+  "Cluster metadata is small but urgent: membership, failures, schema changes need quick, reliable spread.",
+  "Three approaches: broadcast from one sender, pairwise anti-entropy, cooperative gossip.",
+  "Broadcast is simple but costly and fragile at scale; sender and receiver must be up together.",
+  "Anti-entropy: best-effort primary delivery first, then periodic sync repairs divergence.",
+  "Entropy equals divergence between node states; anti-entropy bounds convergence time.",
+  "Background repair uses Merkle trees and logs; foreground repair rides on reads and writes.",
+  "Read repair compares replica answers on a read and fixes laggards, for queried data only.",
+  "Blocking read repair gives monotonic quorum reads but hurts availability; asynchronous does not.",
+  "Digest reads: one full read plus hashes; mismatches force full reads to find the newer data.",
+  "Hinted handoff stores a hint for a down replica and replays it after recovery.",
+  "Sloppy quorum uses stand-in nodes: more availability, weaker consistency.",
+  "Merkle trees hash record ranges upward; equal roots mean in sync, else descend into mismatches.",
+  "Merkle trade-off: tree size versus precision; data changes recompute the path to the root.",
+  "Bitmap version vectors track dots (i, n) per node, exposing gaps so only missing writes are sent.",
+  "Version-vector logs can be cut once all nodes saw index i; a long-dead node blocks that.",
+  "Gossip states: susceptible, infective, removed; stopping is by loss of interest, not coordination.",
+  "Fanout, redundancy and latency are linked; bigger clusters need more fanout or accept delay.",
+  "Spanning-tree overlays save messages but break on single links; Plumtree adds lazy gossip to repair.",
+  "HyParView: small active view for traffic, larger passive view as spares, with periodic shuffles.",
+  "Choose by scope (read repair, hints), recency (version vectors), completeness (Merkle trees)."
+ ],
+ "handson": [
+  {
+   "title": "Find a divergent range with a Merkle tree",
+   "concept": "Merkle trees find divergent ranges",
+   "page": 389,
+   "goal": "See that comparing hashes top-down locates one bad range among 16 with few comparisons.",
+   "lang": "python",
+   "code": "import hashlib\n\ndef h(s):\n    return hashlib.md5(s.encode()).hexdigest()[:6]\n\ndef build(ranges):\n    levels = [[h(r) for r in ranges]]\n    while len(levels[-1]) > 1:\n        p = levels[-1]\n        levels.append([h(p[i] + p[i + 1]) for i in range(0, len(p), 2)])\n    return levels\n\na = [\"range%d:v1\" % i for i in range(16)]\nb = list(a)\nb[11] = \"range11:v2\"          # one replica missed an update\nta, tb = build(a), build(b)\ncompared = 0\n\ndef find(level, idx):\n    global compared\n    compared += 1\n    if ta[level][idx] == tb[level][idx]:\n        return []\n    if level == 0:\n        return [idx]\n    return find(level - 1, 2 * idx) + find(level - 1, 2 * idx + 1)\n\nprint(\"roots equal?\", ta[-1] == tb[-1])\nbad = find(len(ta) - 1, 0)\nprint(\"differing ranges:\", bad)\nprint(\"hash comparisons:\", compared, \"instead of\", len(a), \"range reads\")",
+   "run": "python handson.py",
+   "expect": "Roots equal False, differing ranges [11], and 9 hash comparisons instead of 16 range reads.",
+   "try_next": "Change two ranges (say 3 and 12) or use 64 ranges; watch how comparisons grow slowly compared with range count."
+  },
+  {
+   "title": "Gossip spread and the cost of stopping early",
+   "concept": "Fanout, redundancy, convergence",
+   "page": 394,
+   "goal": "Observe how fanout changes rounds and messages, and that a duplicate-based stop rule can leave nodes uninformed.",
+   "lang": "python",
+   "code": "import random\n\ndef gossip(n, fanout, stop_after, seed):\n    rnd = random.Random(seed)\n    state = [0] * n            # 0 susceptible, 1 infective, 2 removed\n    dups = [0] * n\n    state[0] = 1\n    rounds = msgs = 0\n    while 1 in state:\n        rounds += 1\n        newly = set()\n        for i in [x for x in range(n) if state[x] == 1]:\n            for _ in range(fanout):\n                t = rnd.randrange(n)\n                while t == i:\n                    t = rnd.randrange(n)\n                msgs += 1\n                if state[t] == 0:\n                    newly.add(t)\n                else:\n                    dups[i] += 1\n                    if dups[i] >= stop_after:\n                        state[i] = 2\n                        break\n        for t in newly:\n            state[t] = 1\n    reached = n - state.count(0)\n    return rounds, reached, msgs\n\nfor f in (1, 2, 3):\n    r, reached, m = gossip(1000, f, 3, seed=7)\n    print(\"fanout\", f, \"rounds\", r, \"reached\", reached, \"of 1000, messages\", m)",
+   "run": "python handson.py",
+   "expect": "Three lines for fanout 1, 2, 3: more fanout means fewer rounds (about 20, 13, 10), but a few of the 1,000 nodes stay uninformed (about 980 to 990 reached).",
+   "try_next": "Raise stop_after from 3 to 8 and watch reached approach 1000 while messages rise."
+  },
+  {
+   "title": "Hinted handoff with a sloppy quorum",
+   "concept": "Hinted handoff and sloppy quorum",
+   "page": 387,
+   "goal": "Follow a write around a down replica, then watch the hint replayed and removed after recovery.",
+   "lang": "python",
+   "code": "NODES = [\"A\", \"B\", \"C\", \"D\", \"E\"]\nREPLICAS = [\"A\", \"B\", \"C\"]\nstore = {n: {} for n in NODES}       # node -> key -> (value, hint_for)\ndown = {\"B\"}\n\ndef write(key, val):\n    spares = [n for n in NODES if n not in REPLICAS and n not in down]\n    acks = 0\n    for r in REPLICAS:\n        if r not in down:\n            store[r][key] = (val, None)\n        elif spares:\n            spare = spares.pop(0)\n            store[spare][key] = (val, r)     # hint: meant for r\n        else:\n            continue\n        acks += 1\n    return acks\n\ndef recover(node):\n    down.discard(node)\n    for n in NODES:\n        for k, (v, target) in list(store[n].items()):\n            if target == node:\n                store[node][k] = (v, None)    # replay the hint\n                del store[n][k]               # safe to drop it\n\nprint(\"acks for write:\", write(\"cart:42\", \"2 items\"), \"of 3 (B is down)\")\nprint(\"D holds:\", store[\"D\"])\nprint(\"B holds:\", store[\"B\"])\nrecover(\"B\")\nprint(\"after recovery B:\", store[\"B\"], \"| D:\", store[\"D\"])",
+   "run": "python handson.py",
+   "expect": "3 of 3 acks while B is down, D holds the record with hint B, B is empty. After recovery B holds it and D is empty.",
+   "try_next": "Mark D as down too (down = {'B','D'}) and see the write reach only 2 acks, then add a node F as spare."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Global tech",
+   "system": "Dynamo-style stores (Cassandra, Riak)",
+   "concept": "Hinted handoff and sloppy quorum",
+   "page": 387,
+   "how": "Cassandra stores hints for unreachable replicas; Riak combines hints with sloppy quorums so writes stay available during failures.",
+   "lesson": "Availability-first stores repair missed writes later with hints, accepting temporary stale reads."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Riak core cluster metadata",
+   "concept": "Plumtree: eager tree, lazy gossip",
+   "page": 402,
+   "how": "The chapter notes Plumtree was used in Riak core to spread cluster-wide information, and HyParView in a distributed-computing framework.",
+   "lesson": "Hybrid gossip suits cluster-wide metadata at scale."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Office notice board plus word of mouth",
+   "concept": "Gossip: rumor and epidemic model",
+   "page": 392,
+   "how": "A holiday announcement goes on a board (broadcast), yet staff who missed it hear it from colleagues (gossip), and a Friday huddle catches the rest (anti-entropy).",
+   "lesson": "Layering direct notice with peer spreading covers each channel's gaps."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Regional catalogue replicas on a national learning portal",
+   "concept": "Merkle trees find divergent ranges",
+   "page": 388,
+   "how": "After a regional partition, course-catalogue replicas differ for a few thousand of millions of rows. A nightly Merkle comparison finds the bad key ranges and repairs only those (illustrative).",
+   "lesson": "Hash comparison beats full scans for large, mostly identical datasets."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Learner sees stale enrolment on dashboard",
+   "concept": "Read repair and digest reads",
+   "page": 384,
+   "how": "On a quorum read of enrolment status, a digest mismatch reveals one stale replica, and blocking repair makes later reads consistent, at a small latency cost (illustrative).",
+   "lesson": "Read repair heals hot data automatically; use blocking mode when monotonic reads matter."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "Nationwide ticketing or payments cluster membership (illustrative)",
+   "concept": "Partial views and HyParView",
+   "page": 399,
+   "how": "A large booking platform with hundreds of nodes cannot keep every node's full member list fresh during launch-day scaling, so each node tracks a few neighbours and spares (illustrative).",
+   "lesson": "Partial membership views keep overhead flat as the cluster grows or churns."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Silent replica drift on a long-lived cluster",
+   "concept": "Anti-entropy: delivery plus sync",
+   "page": 382,
+   "how": "A cluster relied only on read repair; cold records on a replica that missed writes stayed stale for months, until an audit found totals mismatching (illustrative).",
+   "lesson": "Run background repair too; read-driven repair never visits data nobody reads."
+  }
+ ],
+ "connections": [
+  "Ch 9 Failure Detection: gossip-style detection and SWIM use the same random peer exchange described here.",
+  "Ch 11 Replication and Consistency: quorums, sloppy quorums and eventual consistency are why anti-entropy is needed.",
+  "Ch 11 CRDTs and vector clocks: version vectors and dots extend the causality tracking introduced there.",
+  "Ch 13 Distributed Transactions: strict atomic commit contrasts with this eventually consistent repair.",
+  "Ch 14 Consensus: where strong agreement is needed, consensus replaces gossip's probabilistic convergence."
+ ],
+ "interview": [
+  {
+   "q": "How does a Dynamo-style database keep replicas in sync after failures?",
+   "points": [
+    "Hinted handoff replays missed writes",
+    "Read repair, with digest reads for cheap comparison",
+    "Merkle trees for periodic full comparison of cold data",
+    "Version vectors or logs for short outages",
+    "Layering: each mechanism covers others' blind spots"
+   ]
+  },
+  {
+   "q": "Design a cluster membership protocol for 2,000 nodes with frequent joins and leaves.",
+   "points": [
+    "Gossip with partial views, not full lists",
+    "Fanout and loss-of-interest tuning",
+    "Active and passive views as in HyParView",
+    "Hybrid tree plus lazy gossip for low overhead",
+    "Expect convergent, not instant, consistency"
+   ]
+  },
+  {
+   "q": "Compare a Merkle tree to a full table scan for replica comparison.",
+   "points": [
+    "Hash ranges bottom-up to one root",
+    "Equal roots end the check immediately",
+    "Descend only into mismatched subtrees",
+    "Cost proportional to differences, not data size",
+    "Tree size versus precision, recompute on change"
+   ]
+  }
+ ]
+}
