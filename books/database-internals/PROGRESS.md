@@ -16,7 +16,7 @@ ch09 | 9. Failure Detection | pp. 314-326 | 2770 words | status: done 2026-11-29
 ch10 | 10. Leader Election | pp. 327-339 | 2854 words | status: done 2026-11-29 (9 steps, 30 cards, 3 hands-on)
 ch11 | 11. Replication and Consistency | pp. 340-380 | 10136 words | status: done 2026-11-29 (12 steps, 43 cards, 3 hands-on)
 ch12 | 12. Anti-Entropy and Dissemination | pp. 381-402 | 4796 words | status: done 2026-11-29 (12 steps, 44 cards, 3 hands-on)
-ch13 | 13. Distributed Transactions | pp. 403-434 | 7203 words | status: todo
+ch13 | 13. Distributed Transactions | pp. 403-434 | 7203 words | status: done 2026-11-29 (14 steps, 43 cards, 3 hands-on)
 ch14 | 14. Consensus (part 1) | pp. 435-475 | 9669 words | status: todo
 ch15 | 14. Consensus (part 2) | pp. 476-590 | 15455 words | status: todo
 

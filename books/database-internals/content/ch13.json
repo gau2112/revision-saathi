@@ -1,0 +1,1029 @@
+{
+ "id": "ch13",
+ "title": "Distributed Transactions",
+ "pages": [
+  403,
+  434
+ ],
+ "minutes": 50,
+ "big_idea": "Making several partitions change together needs an atomic commitment protocol: 2PC is simple but blocks when its coordinator dies, and 3PC can split under partitions. Modern systems either replicate the participants with consensus (Spanner), agree on order before executing (Calvin), or cut coordination where the guarantees allow (Percolator-style snapshot isolation, RAMP).",
+ "why_it_matters": "Any design with money, seats or certificates spread across shards or services faces this choice, and senior design discussions probe it: why not 2PC across microservices, what happens when the coordinator dies, why Spanner waits, why consistent hashing. Knowing how each protocol fails is what separates a safe design from a hopeful one.",
+ "eli5": "Think of a wedding: the officiant asks each partner 'do you?' and only if both say yes declares them married. That is two-phase commit. If the officiant faints after hearing both yeses but before the declaration, nobody knows if they are married, and everyone waits for him to wake up: that is blocking. Spanner is like a panel of officiants sharing one notebook, so one fainting changes nothing. Calvin is like printing the order of all ceremonies in the morning so every hall follows the same list without phoning each other.",
+ "walkthrough": [
+  {
+   "concept": "All or nothing, across machines",
+   "section": "Introduction / Making Operations Appear Atomic",
+   "page": 403,
+   "explain": "A transaction is a group of operations treated as one unit: either every change becomes visible, or none does. Even a tiny transfer is really dozens of small steps (read balance, compute, write, acknowledge), so a database must run the whole thing first and only then reveal the result. If it cannot finish, it must undo everything, as if it never started. On one node, Chapter 5 tools (WAL, locks, MVCC) handle this. Once the data sits on several partitions, local concurrency control is not enough: the nodes fail and recover independently, so they need a protocol that makes all of them durably apply the change or all of them skip it. That family of protocols is called atomic commitment. It only lets participants vote yes or no on a proposed transaction; they cannot edit it or offer an alternative.",
+   "example": "For example, moving Rs 500 from an account on partition P1 to one on P2 must never leave the debit applied on P1 while the credit on P2 is lost.",
+   "diagram": "single node : WAL + locks/MVCC  -> atomic locally\nmulti-node  : P1 debit ... P2 credit\n              need ALL apply or NONE apply\n              => atomic commitment protocol\n                 (participants only vote yes/no)",
+   "pitfall": "Thinking atomic commitment can survive a lying node; it needs honest unanimity, so Byzantine faults break it.",
+   "remember": "A distributed transaction commits on every involved node or on none."
+  },
+  {
+   "concept": "Two-phase commit: vote, then decide",
+   "section": "Two-Phase Commit",
+   "page": 407,
+   "explain": "Two-phase commit (2PC) has one coordinator and several cohorts, usually partitions holding disjoint data. Phase one (propose or prepare): the coordinator sends the transaction to every cohort. Each cohort runs its part locally, leaves it in a precommitted state, writes its vote to its own durable log and replies yes or no. A cohort may say no, for instance when a conflicting transaction already won. Phase two (commit or abort): if every vote is yes, the coordinator durably logs Commit and tells everyone; if even one is no, it sends Abort to all. Because the data is already durable on every cohort before the decision, phase two is just flipping a switch to make results visible. The coordinator can be the node that got the request, an elected leader, or a fixed node; the protocol does not care, as long as both sides log every step.",
+   "example": "For example, coordinator C runs transaction T7 (Rs 500 from A to B): A and B both vote yes, C logs COMMIT, sends Commit, and both apply and release locks.",
+   "diagram": "C = coordinator, A and B = cohorts, txn T7\n\nC --Propose T7--> A, B    phase 1\nA: run, log YES, keep locks\nB: run, log YES, keep locks\nA, B --YES--> C\nC: log COMMIT(T7)          decision point\nC --Commit--> A, B          phase 2\nA, B: make visible, unlock",
+   "pitfall": "Believing phase two does heavy work; the real work and durability already happened in phase one.",
+   "remember": "2PC collects unanimous yes votes, then makes the already-prepared results visible."
+  },
+  {
+   "concept": "2PC when a cohort fails",
+   "section": "Cohort Failures in 2PC",
+   "page": 410,
+   "explain": "The heart of 2PC is a promise: once a cohort votes yes, it may never change its mind, so only the coordinator can abort. Failures play out differently by timing. If a cohort is down or silent during the vote, the coordinator cannot get a unanimous yes; it times out and aborts. That is safe but costly for availability, since one sick node stops every transaction that touches it. If a cohort crashes after voting yes, it cannot just serve its old data on recovery: the outcome might have been commit or abort depending on the other votes. It must first learn the final decision, usually from the coordinator's durable decision log, and until then it stays unavailable for that data. Lost messages make any participant wait, so timeouts are needed wherever someone waits for votes.",
+   "example": "For example, B crashes before voting on T7: C waits, times out, sends Abort to A. If B crashes after voting yes, on restart it asks C and learns COMMIT before serving reads.",
+   "diagram": "B fails BEFORE voting:\n  C waits for B's vote -> timeout -> Abort to A, B\nB fails AFTER voting YES:\n  B restarts, sees YES(T7) in its log, no outcome\n  B asks C (or peers) -> learns COMMIT -> applies\n  until then B must not serve T7's rows",
+   "pitfall": "Assuming a recovered cohort can roll back on its own after voting yes; that breaks its promise.",
+   "remember": "After voting yes, a cohort must wait to learn the coordinator's decision."
+  },
+  {
+   "concept": "Coordinator crash: why 2PC blocks",
+   "section": "Coordinator Failures in 2PC",
+   "page": 412,
+   "explain": "The dangerous moment is when the coordinator has collected yes votes and then dies before telling anyone the result. Every cohort has promised to wait for an explicit verdict, holds its locks, and cannot tell whether the coordinator chose commit or abort, or whether some unreachable peer already heard the answer. If any cohort did receive a decision, the others can safely copy it from that peer or a backup coordinator, because the decision is always the same for everyone. But if nobody heard it, the cluster sits undecided until the coordinator returns. If it never returns, a replacement must gather votes again. This waiting is why 2PC is called a blocking protocol. It remains widely used (MySQL, PostgreSQL and others) because it is simple and needs few messages, so real systems add backup coordinators and careful recovery.",
+   "example": "For example, C logs COMMIT(T7) and crashes before sending it: A and B both hold locks on the account rows, and every other transfer touching those rows queues behind them.",
+   "diagram": "time  event                     if C crashes here\nt1    C sends Propose           cohorts unvoted: abort\nt2    A, B vote YES, lock rows  A, B blocked (in doubt)\nt3    C logs COMMIT             A, B blocked (in doubt)\nt4    C -> A: Commit            B copies COMMIT from A\nt5    C -> B: Commit            nothing lost: done",
+   "pitfall": "Letting in-doubt cohorts time out and abort on their own; the coordinator may already have committed elsewhere.",
+   "remember": "If the coordinator dies after votes but before any verdict, cohorts are stuck."
+  },
+  {
+   "concept": "Three-phase commit adds a prepare step",
+   "section": "Three-Phase Commit",
+   "page": 414,
+   "explain": "Three-phase commit (3PC) tries to remove 2PC's blocking. It splits the end into two steps and adds timeouts on the cohort side. Propose: the coordinator collects votes, as before. Prepare: if all said yes, it sends Prepare so every cohort knows the vote passed; otherwise it sends Abort. Commit: it tells cohorts to commit. The trick is that a cohort's timeout action depends on how far it got. A cohort that never reached the prepared state aborts on timeout, because the group may not have agreed. Once every cohort is prepared and the coordinator has their acknowledgements, everyone shares the same view, so if anyone fails from then on, the rest commit. This works only under strong assumptions: a synchronous system where messages are never lost. In return for avoiding blocking, it pays an extra round trip on every transaction.",
+   "example": "For example, C crashes after A, B and X have all acknowledged Prepare: each times out and commits, with no need to wait for C.",
+   "diagram": "phase    message        if C crashes here\nPropose  C -> all: vote  cohorts time out -> ABORT\nPrepare  C -> all: prep  unprepared ones -> ABORT\n                         (some prepared? see split brain)\nall acks received        everyone times out -> COMMIT\nCommit   C -> all: done  finished",
+   "pitfall": "Thinking 3PC is safe in real networks; it assumes no message loss or partitions.",
+   "remember": "3PC lets cohorts decide by timeout, based on whether they reached prepared."
+  },
+  {
+   "concept": "3PC split brain under partition",
+   "section": "Coordinator Failures in 3PC",
+   "page": 416,
+   "explain": "3PC's timeouts are exactly what make it fragile. Imagine the coordinator sends Prepare, but a network partition stops it reaching one cohort, and then the coordinator dies. Cohorts that got Prepare wait, time out and, following the rules, commit. The cohort on the other side of the partition never left the voted state, times out and, also following the rules, aborts. Now part of the transaction is committed and part is rolled back: a split brain, with no step of the protocol violated. Add the extra messages per transaction and it becomes clear why 3PC is mostly a textbook protocol. Modern systems instead make the coordinator itself fault tolerant by replicating its state with a consensus algorithm (covered next with Spanner and Calvin, and in Chapter 14).",
+   "example": "For example, A and B receive Prepare, X is cut off: A and B commit the Rs 500 transfer while X rolls back its share, so the books no longer balance.",
+   "diagram": "        C --Prepare--> A   prepared\n        C --Prepare--> B   prepared\n        C --X (partition) ... X still 'voted'\n        C crashes\ntimeout: A -> COMMIT, B -> COMMIT, X -> ABORT\n=> contradictory outcome: split brain",
+   "pitfall": "Equating non-blocking with safe; 3PC trades blocking for possible disagreement.",
+   "remember": "Under a network partition, 3PC can commit on some nodes and abort on others."
+  },
+  {
+   "concept": "Calvin: agree on order first",
+   "section": "Distributed Transactions with Calvin",
+   "page": 417,
+   "explain": "Calvin takes a different route: instead of coordinating while transactions run, replicas agree on the order of transactions before anyone takes locks. A sequencer is the front door for all transactions. It groups them into short epochs (the original paper used 10 ms batches), and the batch itself is what gets replicated, using Paxos or a leader with asynchronous replication. Once a batch is agreed, a scheduler on each replica runs it with a deterministic algorithm: work can run in parallel, but the result always equals the sequencer's serial order. Because every replica gets the same input in the same order and transactions are deterministic, all replicas produce the same output with no further chatter. A failed node does not force aborts; it rebuilds by replaying the same input. The catch: each transaction must declare its read and write sets up front.",
+   "example": "For example, epoch 41 holds T1, T2, T3; once Paxos agrees on it, each replica executes T1 then T2 then T3, and a crashed replica simply replays epoch 41 when it returns.",
+   "diagram": "clients -> sequencer: epoch 41 = [T1, T2, T3] (10 ms)\n        | Paxos agrees on batch 41 (or leader replicates)\n        v\nscheduler on every replica: run T1 < T2 < T3\nT1 reads x@P1, y@P2; writes y@P2\n  P1 worker: read x, send to P2 (active participant)\n  P2 worker: get x, read y, write y locally\nreplica crashes mid-batch -> replay batch 41, no abort\nsequencer dies before agreement -> batch not in log",
+   "pitfall": "Assuming Calvin handles interactive transactions; a read that decides what to write later is not natively supported.",
+   "remember": "Calvin fixes a global input order first, so replicas execute deterministically without coordination."
+  },
+  {
+   "concept": "Calvin's four worker steps",
+   "section": "Distributed Transactions with Calvin",
+   "page": 418,
+   "explain": "Each Calvin transaction has a read set (records it depends on) and a write set (records it changes). A worker thread run by the scheduler handles a transaction in four steps. First, it inspects both sets, finds which read-set records are local, and lists the active participants: the nodes that own write-set records. Second, it reads its local share of the read set and forwards those records to every active participant. Third, if its own node is an active participant, it receives the records sent by the other nodes. Fourth, it executes and persists the result locally. Nobody ships results around, because each active node computes the same outcome from the same inputs. Sequencer, scheduler, worker and storage usually live together on each node. A leader-based sequencer cuts latency but makes recovery slower, since a new leader must rebuild the old one's state.",
+   "example": "For example, for 'credit y with x's value' with x on P1 and y on P2, only P2 is active: P1 sends x to P2, and P2 writes y.",
+   "diagram": "step 1  classify: x local to P1, y local to P2\n        active participants = owners of writes = {P2}\nstep 2  P1 reads x -> forwards x to P2\nstep 3  P2 receives x\nstep 4  P2 executes, writes y to local storage\n        (no results sent anywhere)",
+   "pitfall": "Forgetting that passive nodes still read and forward their records; they just do not write.",
+   "remember": "Calvin workers ship inputs to writers, never results, since execution is deterministic."
+  },
+  {
+   "concept": "Spanner: 2PC over Paxos groups",
+   "section": "Distributed Transactions with Spanner",
+   "page": 420,
+   "explain": "Spanner (with derivatives such as CockroachDB and YugabyteDB) keeps 2PC but fixes its weakest link. Data is split into tablets held by spanservers; the replicas of a shard form a Paxos group with a long-lived leader. Every write goes through that leader, which holds a lock table for two-phase locking and a transaction manager. For a transaction touching several shards, the group leaders run 2PC among themselves. Since each cohort is now a whole Paxos group rather than one machine, losing a single replica no longer stalls the commit, and the coordinator's own state is replicated by Paxos too, so its crash does not leave cohorts in doubt forever. Single-shard transactions skip 2PC entirely: the group's lock table and Paxos log are enough. Read-only transactions take no locks and can run on any up-to-date replica.",
+   "example": "For example, a transfer touching shards S1 and S2 runs 2PC between the S1 leader and the S2 leader; if one S1 follower dies mid-commit, the S1 group still has a majority and continues.",
+   "diagram": "      coordinator = leader of group S1\n   [S1 leader]<--2PC-->[S2 leader]\n    |  Paxos  |          |  Paxos  |\n   f1        f2         f1        f2\nlocks (2PL) and txn manager live on leaders\nf2 of S1 dies -> majority left, 2PC continues\nS1 leader dies -> new leader from Paxos log resumes",
+   "pitfall": "Thinking Spanner abandoned 2PC; it uses 2PC, but each participant is a replicated group.",
+   "remember": "Spanner runs 2PC between Paxos group leaders, so one dead machine does not block."
+  },
+  {
+   "concept": "TrueTime and commit wait",
+   "section": "Distributed Transactions with Spanner",
+   "page": 421,
+   "explain": "To order transactions across the world, Spanner uses TrueTime, a clock API that returns not one time but an interval: the true time lies somewhere inside it. Each participant leader takes write locks, picks a prepare timestamp larger than any earlier transaction's, and logs a prepare record through Paxos. The coordinator then picks a commit timestamp larger than all prepare timestamps, logs it through Paxos and, crucially, waits until that timestamp is certainly in the past. Only then does it tell the client and the leaders, which log the commit and release locks. This deliberate pause, commit wait, is what makes timestamps match real time: if T1 commits before T2 starts, T1's timestamp is smaller. That guarantee is called external consistency, the transactional equivalent of linearizability. The price is that cross-shard writes pay an extra 2PC round and the wait.",
+   "example": "For example, with an uncertainty of about 4 ms, the coordinator picks commit time 105, then sleeps roughly 8 ms until every clock agrees 105 has passed (illustrative numbers).",
+   "diagram": "TT.now() -> [earliest, latest]   (e.g. eps = 4 ms)\nS1 leader: lock, prepare ts = 100 (Paxos log)\nS2 leader: lock, prepare ts = 103 (Paxos log)\ncoordinator: commit s = 105 > 100, 103\n             log commit via Paxos\n             wait until TT.now().earliest > 105\n             (~2*eps = 8 ms commit wait)\nreply to client; leaders log commit, unlock\nlater txns get ts > 105: external consistency",
+   "pitfall": "Thinking TrueTime gives exact clocks; it gives bounded uncertainty, which Spanner waits out.",
+   "remember": "Commit wait makes Spanner's timestamps respect real-time order, giving external consistency."
+  },
+  {
+   "concept": "Partitioning: ranges, hashes, modulo",
+   "section": "Database Partitioning",
+   "page": 423,
+   "explain": "Partitioning splits data into smaller pieces so no single node must hold everything. The simplest scheme gives each replica set a key range; clients or query coordinators route every read and write by the routing key. This is sharding: each replica set is the sole owner of its slice. Ranges should be sized by load and data density, so busy or crowded ranges are split further. When nodes join or leave, data must be moved before cluster metadata and routing change, or requests land on nodes that do not yet have the data. Hashing the key spreads neighbouring keys apart and so reduces hot ranges. The naive mapping is hash(key) modulo N. Its flaw: when N changes, most keys map to a different node, so most of the data has to move.",
+   "example": "For example, routing by PIN code range puts a dense metro range on one shard; hashing the PIN code spreads those rows across shards.",
+   "diagram": "range:  [0-299]->S1 [300-599]->S2 [600-999]->S3\n        dense range? split it\nhash mod N, N = 4:  h=17 -> node 1\n       add node, N = 5:  h=17 -> node 2\n=> roughly 4 of every 5 keys change owner",
+   "pitfall": "Updating routing before the data has moved; reads then hit a node that lacks the rows.",
+   "remember": "Hash modulo N spreads load, but resizing the cluster moves most of the data."
+  },
+  {
+   "concept": "Consistent hashing ring",
+   "section": "Consistent Hashing",
+   "page": 425,
+   "explain": "Consistent hashing fixes the mass reshuffle. Hash values are laid out on a ring that wraps from the largest value back to the smallest. Each node takes a position on the ring and owns the arc between its predecessor's position and its own. A key is stored on the first node at or after the key's hash, going round. When a node joins, it takes over part of one neighbour's arc; when it leaves, its arc goes to its successor. Nobody else is touched. With K keys and n nodes, a resize moves only about K/n keys on average, instead of nearly all of them. Cassandra and Riak use this scheme. In practice systems also give each node many positions (virtual nodes) to even out arc sizes, which the hands-on program shows.",
+   "example": "For example, on a ring of 0-99 with nodes at 10, 40 and 70, a new node at 55 takes only keys 41-55 from the node at 70.",
+   "diagram": "ring 0..99 (wraps)  N1@10  N2@40  N3@70\nN3 owns 41..70, N1 owns 71..99 and 0..10\nkey h=55 -> N3 ;  key h=85 -> wraps -> N1\nadd N4@55   : only keys 41..55 move N3 -> N4\nremove N2   : only keys 11..40 move N2 -> N3",
+   "pitfall": "Expecting perfectly even load from a few ring positions; uneven arcs need virtual nodes.",
+   "remember": "On a hash ring, adding or removing a node only moves its neighbours' keys."
+  },
+  {
+   "concept": "Snapshot isolation and Percolator",
+   "section": "Distributed Transactions with Percolator",
+   "page": 426,
+   "explain": "Snapshot isolation (SI) lets each transaction read a frozen snapshot of everything committed before its start timestamp. If two concurrent transactions write the same cell, only the first to commit wins. SI prevents read skew (seeing half of another transaction's update) and gives lock-free reads, but it is not serializable: write skew remains, where two transactions update different records and jointly break a rule. Percolator builds SI transactions on top of Bigtable. Each cell has data, lock and write-record columns, updated with Bigtable's single-call conditional mutation. A transaction gets a start timestamp from a timestamp oracle, buffers writes, then runs a client-driven 2PC. Prewrite: lock every written cell, one lock marked primary, and abort on any newer write or existing lock. Commit: get a commit timestamp, replace the primary lock with a write record, then the rest. TiDB follows this model.",
+   "example": "For example, a transfer locks acct2 as primary and acct1 as secondary; if the client crashes after the primary commits, a later reader sees the primary's write record and rolls acct1 forward.",
+   "diagram": "txn: 150 from acct2 to acct1\n1 oracle -> start = 10, read snapshot @10\n2 prewrite: lock acct2 (PRIMARY), acct1 (-> acct2)\n  newer write or any lock found? -> abort\n3 oracle -> commit = 11\n4 acct2: lock -> write record @11   COMMIT POINT\n5 acct1: lock -> write record @11\nclient dies before 4: primary locked -> roll back\nclient dies after 4 : primary done  -> roll forward",
+   "pitfall": "Assuming snapshot isolation is serializable; write skew still slips through.",
+   "remember": "Percolator's primary lock is the single switch deciding whether a crashed transaction committed."
+  },
+  {
+   "concept": "Coordination avoidance and RAMP",
+   "section": "Coordination Avoidance",
+   "page": 430,
+   "explain": "Coordination avoidance asks: which operations need no coordination at all? If operations are invariant confluent (I-Confluent), any two valid but diverged states can be merged into a valid state, so nodes may commit locally on snapshots and merge later using a defined merge function. Such a system must keep invariants valid everywhere, still reach commit or abort when nodes are reachable, converge when updates stop, and run each node's transactions independently. RAMP (Read-Atomic Multi-Partition) transactions apply this. They offer read atomic isolation: a reader sees all or none of another transaction's writes, so no fractured reads. Writes use a 2PC-style prepare (place invisible versions) then commit (make them visible). Readers use per-write metadata to spot a missing sibling version and fetch it in a second round, so nobody locks or waits on anyone else.",
+   "example": "For example, a writer sets x and y in transaction 7; a reader gets x@7 but an older y@5, sees in x's metadata that 7 also wrote y, and fetches y@7 by version.",
+   "diagram": "txn 7 writes x (P1) and y (P2)\nprepare: x@7 on P1, y@7 on P2   (invisible)\ncommit : mark x@7, y@7 visible\nreader : gets x@7 (meta: txn 7 also wrote y)\n         gets y@5 from P2         -> fractured!\nround 2: ask P2 for y@7 by version -> x, y both @7\nwriter crashes after prepare: nothing visible,\n         readers keep using x@5, y@5",
+   "pitfall": "Confusing RAMP with serializability; it guarantees atomic visibility, not protection from every anomaly.",
+   "remember": "Coordinate only when invariants demand it; RAMP gives atomic visibility without locks."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "2PC vs 3PC",
+   "page": 414,
+   "options": [
+    {
+     "name": "Two-phase commit",
+     "good": "Simple to build and debug; few messages and round trips; under partitions it waits rather than diverges.",
+     "bad": "Blocks if the coordinator dies after votes; one failed cohort aborts everything.",
+     "use_when": "Default choice, ideally with a replicated or backup coordinator."
+    },
+    {
+     "name": "Three-phase commit",
+     "good": "Cohorts can finish by timeout after a coordinator crash, so no indefinite blocking.",
+     "bad": "Extra round trip; assumes a synchronous network; partitions cause split brain.",
+     "use_when": "Rarely in practice; mainly a teaching contrast."
+    }
+   ]
+  },
+  {
+   "topic": "Calvin vs Spanner",
+   "page": 420,
+   "options": [
+    {
+     "name": "Calvin (order first, deterministic execution)",
+     "good": "No 2PC round during execution; failed nodes replay inputs instead of aborting; low contention.",
+     "bad": "Read and write sets must be known up front; all traffic enters via sequencers; epoch batching adds latency.",
+     "use_when": "Short, predeclared transactions with high contention (FaunaDB is a known user)."
+    },
+    {
+     "name": "Spanner (2PC over Paxos groups + TrueTime)",
+     "good": "Interactive transactions; external consistency; lock-free snapshot and read-only queries; tolerates replica loss.",
+     "bad": "Cross-shard writes pay an extra 2PC round plus commit wait; needs tight clock uncertainty.",
+     "use_when": "Global relational data needing strict real-time ordering; single-shard work stays cheap."
+    }
+   ]
+  },
+  {
+   "topic": "Placement: hash modulo N vs consistent hashing",
+   "page": 424,
+   "options": [
+    {
+     "name": "hash(key) mod N",
+     "good": "Trivial to compute; even spread; no range hotspots.",
+     "bad": "Changing N remaps most keys, so most data moves.",
+     "use_when": "Fixed cluster size, or data that is cheap to rebuild."
+    },
+    {
+     "name": "Consistent hashing ring",
+     "good": "A resize moves only about K/n keys, all to or from neighbours.",
+     "bad": "Uneven arcs without virtual nodes; range scans lose locality.",
+     "use_when": "Clusters that grow and shrink, e.g. Dynamo-style stores."
+    }
+   ]
+  },
+  {
+   "topic": "Serializable locking vs snapshot isolation / read atomic",
+   "page": 426,
+   "options": [
+    {
+     "name": "Serializable (2PL across shards)",
+     "good": "No anomalies, including write skew.",
+     "bad": "Locks, waiting, and more coordination as the system grows.",
+     "use_when": "Invariants span records written by different transactions."
+    },
+    {
+     "name": "Snapshot isolation (Percolator) or read atomic (RAMP)",
+     "good": "Lock-free reads, high concurrency; no read skew or fractured reads.",
+     "bad": "Write skew possible; the application must guard cross-record invariants.",
+     "use_when": "Read-heavy workloads whose invariants are per record or I-Confluent."
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Atomic commitment",
+   "meaning": "Class of protocols in which all participants unanimously commit or abort a proposed transaction; participants only vote.",
+   "page": 405
+  },
+  {
+   "term": "Transaction manager",
+   "meaning": "Subsystem that schedules, coordinates, runs and tracks transactions, keeping local visibility in step with the distributed outcome.",
+   "page": 405
+  },
+  {
+   "term": "Coordinator",
+   "meaning": "The 2PC/3PC leader that proposes the transaction, collects votes, logs and announces the decision.",
+   "page": 407
+  },
+  {
+   "term": "Cohort",
+   "meaning": "A 2PC/3PC participant, usually a partition owning part of the data, that votes and then obeys the decision.",
+   "page": 407
+  },
+  {
+   "term": "Precommitted state",
+   "meaning": "Transaction executed and durably stored on a cohort but not yet visible, awaiting commit or abort.",
+   "page": 409
+  },
+  {
+   "term": "Blocking protocol",
+   "meaning": "One where participants may wait indefinitely for a failed process; 2PC blocks on coordinator loss.",
+   "page": 413
+  },
+  {
+   "term": "Three-phase commit (3PC)",
+   "meaning": "2PC plus a Prepare phase and cohort timeouts; non-blocking under synchronous assumptions, split-brain prone under partitions.",
+   "page": 414
+  },
+  {
+   "term": "Split brain",
+   "meaning": "Participants reach contradictory outcomes, for example some commit and some abort the same transaction.",
+   "page": 416
+  },
+  {
+   "term": "Sequencer (Calvin)",
+   "meaning": "Entry point that orders all transactions into epochs and replicates each batch as the global input log.",
+   "page": 417
+  },
+  {
+   "term": "Epoch",
+   "meaning": "Short time window (about 10 ms in the Calvin paper) whose transactions are batched and replicated together.",
+   "page": 417
+  },
+  {
+   "term": "Read set / write set",
+   "meaning": "Records a transaction depends on, and records it changes; Calvin needs both known before execution.",
+   "page": 418
+  },
+  {
+   "term": "Paxos group",
+   "meaning": "Replica set of a shard kept consistent with Paxos and led by a long-lived leader; Spanner's unit of placement.",
+   "page": 420
+  },
+  {
+   "term": "TrueTime",
+   "meaning": "Spanner clock API returning an interval with bounded uncertainty, letting nodes wait until a timestamp is surely past.",
+   "page": 420
+  },
+  {
+   "term": "Commit wait",
+   "meaning": "Spanner coordinator pause after choosing a commit timestamp, until that timestamp is certainly in the past.",
+   "page": 422
+  },
+  {
+   "term": "External consistency",
+   "meaning": "If T1 commits before T2 starts, T1 gets the smaller timestamp; real-time order, like linearizability.",
+   "page": 422
+  },
+  {
+   "term": "Sharding",
+   "meaning": "Partitioning where each replica set is the single source for a subset of data, routed by key.",
+   "page": 423
+  },
+  {
+   "term": "Consistent hashing",
+   "meaning": "Hash-ring placement; each node owns the arc up to its position, so resizing moves about K/n keys.",
+   "page": 425
+  },
+  {
+   "term": "Snapshot isolation",
+   "meaning": "Reads see data committed before the transaction's start; of concurrent writes to one cell, the first committer wins.",
+   "page": 426
+  },
+  {
+   "term": "Write skew",
+   "meaning": "Two transactions write different records, each valid alone, but together break an invariant; SI allows it.",
+   "page": 427
+  },
+  {
+   "term": "Timestamp oracle",
+   "meaning": "Percolator service giving cluster-wide, monotonically increasing timestamps for transaction start and commit.",
+   "page": 427
+  },
+  {
+   "term": "Primary lock",
+   "meaning": "The one Percolator lock whose release marks the commit point and guides recovery of crashed transactions.",
+   "page": 427
+  },
+  {
+   "term": "I-Confluence",
+   "meaning": "Property that any two invariant-valid diverged states can merge into a valid state, so no coordination is needed.",
+   "page": 430
+  },
+  {
+   "term": "Read atomic isolation",
+   "meaning": "RAMP's level: readers see all or none of a transaction's writes; no fractured reads.",
+   "page": 431
+  },
+  {
+   "term": "Fractured read",
+   "meaning": "Observing only some of the writes made by another transaction.",
+   "page": 431
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "What question does an atomic commitment protocol answer?",
+   "back": "Whether to execute one proposed transaction everywhere. Participants can only vote yes or no; they cannot change it or propose an alternative.",
+   "page": 405,
+   "tag": "atomic-commit"
+  },
+  {
+   "type": "basic",
+   "front": "Why do atomic commitment algorithms fail with Byzantine participants?",
+   "back": "They depend on unanimity. A node that lies about its vote or state can make others commit or abort wrongly, so all-or-nothing is lost.",
+   "page": 405,
+   "tag": "atomic-commit"
+  },
+  {
+   "type": "basic",
+   "front": "What is the transaction manager responsible for in a distributed database?",
+   "back": "Scheduling, coordinating, executing and tracking transactions, and making each node's local visibility match the distributed outcome: commit on all partitions and all replicas.",
+   "page": 405,
+   "tag": "atomic-commit"
+  },
+  {
+   "type": "cloze",
+   "text": "2PC phase one {{c1::collects votes on the proposed transaction}}; phase two {{c2::commits or aborts it on every cohort}}.",
+   "page": 407,
+   "tag": "2pc"
+  },
+  {
+   "type": "cloze",
+   "text": "In 2PC, if even {{c1::one cohort votes no (or is unreachable)}}, the coordinator sends Abort to all.",
+   "page": 408,
+   "tag": "2pc"
+  },
+  {
+   "type": "cloze",
+   "text": "After phase one, a 2PC cohort holds the transaction in a {{c1::precommitted (partially committed)}} state, durable but invisible.",
+   "page": 409,
+   "tag": "2pc"
+  },
+  {
+   "type": "basic",
+   "front": "What promise does a 2PC cohort make when it votes yes?",
+   "back": "It will never reverse that vote: it keeps the work durable and locks held, and only the coordinator may abort from then on.",
+   "page": 410,
+   "tag": "2pc"
+  },
+  {
+   "type": "basic",
+   "front": "A cohort crashed after voting yes. What must it do on recovery, and why?",
+   "back": "Learn the final decision (from the coordinator's log or peers) before serving that data, because the coordinator may have aborted due to other cohorts.",
+   "page": 410,
+   "tag": "2pc"
+  },
+  {
+   "type": "basic",
+   "front": "Why may an in-doubt cohort copy the decision from a peer?",
+   "back": "2PC decisions are unanimous: if any cohort committed, all must commit; if any aborted, all must abort. A peer's outcome is therefore the outcome.",
+   "page": 412,
+   "tag": "2pc"
+  },
+  {
+   "type": "basic",
+   "front": "Exactly when does 2PC block?",
+   "back": "When the coordinator fails after collecting votes but before any cohort learns the decision. Cohorts hold locks and cannot safely commit or abort until it returns or votes are recollected.",
+   "page": 412,
+   "tag": "2pc"
+  },
+  {
+   "type": "basic",
+   "front": "Why does a cohort failure hurt 2PC availability?",
+   "back": "Commit needs every vote. One down cohort forces the coordinator to time out and abort, so one node can stop all transactions that touch it.",
+   "page": 410,
+   "tag": "2pc"
+  },
+  {
+   "type": "basic",
+   "front": "Why is 2PC still widely used despite blocking?",
+   "back": "It is easy to reason about, implement and debug, and has low message and round-trip cost. Backup coordinators and good recovery reduce the blocking risk.",
+   "page": 413,
+   "tag": "2pc"
+  },
+  {
+   "type": "cloze",
+   "text": "3PC adds a {{c1::Prepare}} phase between voting and commit, plus {{c2::timeouts on the cohort side}}.",
+   "page": 414,
+   "tag": "3pc"
+  },
+  {
+   "type": "basic",
+   "front": "What assumptions does 3PC make?",
+   "back": "A synchronous system model in which communication failures (lost messages, partitions) do not happen.",
+   "page": 414,
+   "tag": "3pc"
+  },
+  {
+   "type": "basic",
+   "front": "In 3PC, what does a cohort do on timeout before vs after reaching the prepared state?",
+   "back": "Before prepared: abort, since agreement is not certain. After all cohorts acknowledged Prepare: commit, since everyone shares the same view.",
+   "page": 415,
+   "tag": "3pc"
+  },
+  {
+   "type": "cloze",
+   "text": "Under a network partition, 3PC can end in {{c1::split brain}}: prepared cohorts commit while cut-off cohorts abort.",
+   "page": 416,
+   "tag": "3pc"
+  },
+  {
+   "type": "basic",
+   "front": "2PC vs 3PC under a coordinator crash plus partition: which is safer?",
+   "back": "2PC: it blocks but never diverges. 3PC avoids blocking but may commit on some nodes and abort on others, which is worse for correctness.",
+   "page": 416,
+   "tag": "3pc"
+  },
+  {
+   "type": "basic",
+   "front": "What is Calvin's core idea?",
+   "back": "Agree on the order of transactions (and their boundaries) before taking locks or executing; then every replica runs the same inputs deterministically and gets the same result.",
+   "page": 417,
+   "tag": "calvin"
+  },
+  {
+   "type": "cloze",
+   "text": "Calvin's {{c1::sequencer}} batches transactions into {{c2::epochs (about 10 ms)}}, and each batch is the unit of replication.",
+   "page": 417,
+   "tag": "calvin"
+  },
+  {
+   "type": "basic",
+   "front": "Why does a node failure not abort a Calvin transaction?",
+   "back": "The input order is already agreed and execution is deterministic, so other replicas run the same transaction and the failed node can rebuild by replaying the input log.",
+   "page": 417,
+   "tag": "calvin"
+  },
+  {
+   "type": "basic",
+   "front": "What kind of transaction does Calvin not natively support?",
+   "back": "One that must read data to decide its read or write set, because both sets must be known before execution.",
+   "page": 418,
+   "tag": "calvin"
+  },
+  {
+   "type": "basic",
+   "front": "In Calvin, why don't workers send execution results to other nodes?",
+   "back": "Every active participant receives the same inputs and runs the same deterministic logic, so each computes and persists the result itself.",
+   "page": 418,
+   "tag": "calvin"
+  },
+  {
+   "type": "basic",
+   "front": "Calvin sequencer agreement: Paxos vs a leader with async replication?",
+   "back": "A leader lowers latency, but recovery costs more: nodes must reconstruct the failed leader's state before continuing.",
+   "page": 418,
+   "tag": "calvin"
+  },
+  {
+   "type": "cloze",
+   "text": "Spanner uses {{c1::Paxos}} to replicate each shard's log, {{c2::two-phase commit}} across shards, and {{c3::two-phase locking}} for isolation.",
+   "page": 421,
+   "tag": "spanner"
+  },
+  {
+   "type": "basic",
+   "front": "How does Spanner stop 2PC from blocking on one failed machine?",
+   "back": "Each 2PC participant is a Paxos group, contacted through its leader, so the commit proceeds while a majority of the group is alive.",
+   "page": 421,
+   "tag": "spanner"
+  },
+  {
+   "type": "cloze",
+   "text": "Spanner's {{c1::TrueTime}} API returns time with an explicit {{c2::uncertainty bound}}.",
+   "page": 420,
+   "tag": "spanner"
+  },
+  {
+   "type": "basic",
+   "front": "Why does the Spanner coordinator wait after picking a commit timestamp?",
+   "back": "So the timestamp is surely in the past before anyone sees the result; that keeps timestamp order consistent with real time (external consistency).",
+   "page": 422,
+   "tag": "spanner"
+  },
+  {
+   "type": "basic",
+   "front": "What is external consistency?",
+   "back": "Transaction timestamps reflect serialization order in real time: if T1 commits before T2 starts, T1's timestamp is smaller. It is linearizability for transactions.",
+   "page": 422,
+   "tag": "spanner"
+  },
+  {
+   "type": "basic",
+   "front": "Do Spanner single-shard transactions use the transaction manager and 2PC?",
+   "back": "No. The shard's Paxos group and lock table already guarantee order and consistency within it.",
+   "page": 422,
+   "tag": "spanner"
+  },
+  {
+   "type": "basic",
+   "front": "Spanner read-only transactions: do they lock, and where can they run?",
+   "back": "They are lock-free and can run on any up-to-date replica; only reads at the latest timestamp need the Paxos leader.",
+   "page": 420,
+   "tag": "spanner"
+  },
+  {
+   "type": "basic",
+   "front": "Calvin vs Spanner: which pays more for a multi-partition transaction, and why?",
+   "back": "Spanner, because it adds a 2PC round (plus commit wait); Calvin agrees on order once per epoch and then executes without a cross-node commit.",
+   "page": 422,
+   "tag": "spanner"
+  },
+  {
+   "type": "basic",
+   "front": "When rebalancing partitions, what must happen before routing changes?",
+   "back": "The data must be moved to the new targets first; only then update cluster metadata and send requests there.",
+   "page": 423,
+   "tag": "partitioning"
+  },
+  {
+   "type": "basic",
+   "front": "Why hash the routing key instead of using its raw value?",
+   "back": "Hashes do not sort like the original keys, so neighbouring keys land on different nodes, reducing hot ranges.",
+   "page": 423,
+   "tag": "partitioning"
+  },
+  {
+   "type": "basic",
+   "front": "What goes wrong with hash(key) mod N when N changes?",
+   "back": "Most keys get a new remainder, so most data must move between nodes.",
+   "page": 424,
+   "tag": "partitioning"
+  },
+  {
+   "type": "cloze",
+   "text": "On a consistent hashing ring, each node owns the range between {{c1::its predecessor's position}} and {{c2::its own position}}.",
+   "page": 425,
+   "tag": "consistent-hashing"
+  },
+  {
+   "type": "cloze",
+   "text": "With K keys and n nodes, consistent hashing moves only about {{c1::K/n}} keys when the cluster is resized.",
+   "page": 425,
+   "tag": "consistent-hashing"
+  },
+  {
+   "type": "cloze",
+   "text": "Under snapshot isolation, of two concurrent writes to the same cell, {{c1::the first committer wins}}.",
+   "page": 426,
+   "tag": "snapshot-isolation"
+  },
+  {
+   "type": "cloze",
+   "text": "Snapshot isolation prevents {{c1::read skew}} but still allows {{c2::write skew}}.",
+   "page": 427,
+   "tag": "snapshot-isolation"
+  },
+  {
+   "type": "basic",
+   "front": "What is the role of Percolator's primary lock?",
+   "back": "It is the commit point: once the primary lock becomes a write record, the transaction is committed. Recovering readers check it to roll other locks forward or back.",
+   "page": 427,
+   "tag": "percolator"
+  },
+  {
+   "type": "cloze",
+   "text": "Percolator consults the timestamp oracle {{c1::twice}}: for the {{c2::start}} timestamp and at {{c3::commit}}.",
+   "page": 427,
+   "tag": "percolator"
+  },
+  {
+   "type": "basic",
+   "front": "What does I-Confluence let a system do?",
+   "back": "Run operations without coordination, because any two valid diverged states can be merged by a merge function into a valid state.",
+   "page": 430,
+   "tag": "coordination-avoidance"
+  },
+  {
+   "type": "cloze",
+   "text": "RAMP provides {{c1::read atomic}} isolation, which rules out {{c2::fractured reads}}.",
+   "page": 431,
+   "tag": "ramp"
+  },
+  {
+   "type": "basic",
+   "front": "Consensus vs atomic commitment: the key difference?",
+   "back": "Consensus tolerates failures better and lets participants decide on a value; atomic commitment only accepts or rejects one proposed value and needs every participant.",
+   "page": 433,
+   "tag": "summary"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "List the moments in 2PC when a crash causes blocking and when it does not.",
+   "hint": "Separate 'before any vote', 'after votes, before any verdict', and 'after at least one cohort heard the verdict'.",
+   "answer": "Coordinator crash before collecting all votes: cohorts that have not voted can abort safely, and the coordinator aborts on restart; a cohort that already voted yes should check with peers. Cohort crash before voting: the coordinator times out and aborts. Cohort crash after voting yes: it must fetch the decision on recovery. Coordinator crash after logging the decision but before telling anyone: every cohort is in doubt and blocked, holding locks, until the coordinator recovers or a replacement recollects votes. Coordinator crash after telling at least one cohort: others copy the decision from that peer, since decisions are unanimous.",
+   "page": 412
+  },
+  {
+   "level": "recall",
+   "q": "Explain why 3PC avoids blocking in theory but is rarely used in practice.",
+   "hint": "Timeouts plus the prepared state; then think about partitions and cost.",
+   "answer": "3PC adds a Prepare phase so every cohort learns the vote passed before commit, and cohorts act on timeouts: abort if not yet prepared, commit once all are prepared. So a coordinator crash no longer leaves cohorts waiting forever. But this assumes a synchronous network with no lost messages. Under a partition, prepared cohorts commit while cut-off ones abort, a split brain, all within the rules. It also costs an extra round trip per transaction. Real systems prefer 2PC with a replicated coordinator or consensus.",
+   "page": 416
+  },
+  {
+   "level": "apply",
+   "q": "A Spanner-like system has shards S1 and S2. Prepare timestamps are 200 (S1) and 207 (S2), and TrueTime uncertainty is 3 ms. Walk through the commit and say when the client may be told.",
+   "hint": "The commit timestamp must exceed every prepare timestamp; then commit wait.",
+   "answer": "Both leaders have taken write locks and logged prepare entries through their Paxos groups. The coordinator picks a commit timestamp greater than 207 (and not earlier than its own TrueTime latest bound), say 210, and logs the commit through Paxos. It then waits until TrueTime's earliest bound exceeds 210, roughly twice the uncertainty, about 6 ms. Only then does it reply to the client and tell both leaders, which log commit at 210 in their groups and release locks. Any transaction that starts after the client hears success gets a timestamp above 210 (illustrative numbers).",
+   "page": 421
+  },
+  {
+   "level": "apply",
+   "q": "A Percolator-style client prewrites cells A (primary) and B, gets commit timestamp 51, converts A's lock into a write record, and crashes. Reader R (start 60) then reads B. What happens, and what if the crash had come one step earlier?",
+   "hint": "The primary lock decides.",
+   "answer": "R finds a lock on B pointing to primary A. It checks A: A's lock is gone and a write record at 51 exists, so the transaction committed. R rolls B forward by writing B's write record at 51, removes B's lock, and reads the new value. If the crash had happened before A's lock was replaced, A would still be locked by a dead client; R (after deciding the owner is gone) cleans up and rolls the transaction back, removing both locks, so neither change becomes visible. Because the primary is a single cell changed by an atomic conditional mutation, the outcome is never ambiguous.",
+   "page": 428
+  },
+  {
+   "level": "apply",
+   "q": "A 4-node cluster places 1 crore keys by hash mod 4. You add a fifth node. Roughly how many keys move? How many with a consistent hashing ring?",
+   "hint": "A key stays only if h mod 4 equals h mod 5.",
+   "answer": "With modulo, a key stays put only when its remainder is the same for 4 and 5, which happens for about 1 in 5 hash values, so roughly 80 lakh keys (80%) move, many between old nodes. With consistent hashing, the new node takes over only parts of existing arcs, about K/n, around 20 lakh keys (20%), and every moved key goes to the new node. Virtual nodes keep that share close to the ideal (the hands-on program shows about 17-20%).",
+   "page": 424
+  },
+  {
+   "level": "design",
+   "q": "A national learning portal must, on course completion, mark the enrolment complete (learner service DB) and issue a certificate exactly once (certificate service DB). An architect proposes 2PC across the two services. Evaluate it and propose a design.",
+   "hint": "Think about coordinator failure, lock holding, independent deploys, and whether atomic visibility is really needed.",
+   "answer": "2PC would work in principle, but the coordinator becomes a blocking point: if it dies after votes, both databases hold locks on the learner's rows while launch-day traffic piles up, and both services must support prepared transactions and recovery. Separately owned services rarely share a transaction manager. Better: make completion the source of truth in the learner DB and write an outbox event in the same local transaction. The certificate service consumes it idempotently, keyed by enrolment ID, so retries cannot issue twice. Atomic visibility relaxes to 'certificate appears shortly after', which users accept. If true atomicity were essential, put both tables in one partitioned database whose 2PC runs over replicated groups, Spanner style.",
+   "page": 412
+  },
+  {
+   "level": "design",
+   "q": "Design seat booking for limited-capacity live workshops across 30 regional shards, where a booking decrements a seat counter (one shard) and creates a booking record (the learner's shard). Compare Calvin-style and Spanner-style approaches.",
+   "hint": "Hot counters, predeclared read/write sets, latency, interactive logic.",
+   "answer": "Each booking touches two shards, so it is multi-partition. Calvin style: requests enter a sequencer, are batched per epoch, and every replica applies them in the agreed order; the hot counter sees no lock contention or 2PC, failures replay instead of abort, and read/write sets are known (counter key, learner key). Cost: epoch latency and no interactive logic. Spanner style: leaders of the two Paxos groups run 2PC with 2PL; the counter's lock serialises bookings and each pays 2PC plus commit wait, but interactive checks such as eligibility queries are easy. For a flash sale on few counters, Calvin-style ordering fits better; for general business logic, Spanner style. Either way, co-locating counter and booking on one shard avoids 2PC entirely.",
+   "page": 417
+  },
+  {
+   "level": "design",
+   "q": "A dashboard reads 'enrolments' and 'completions' counters, updated together by one transaction, from two partitions. Users sometimes see completions greater than enrolments. Which guarantee is missing and how would you fix it without global locks?",
+   "hint": "Fractured reads; RAMP or snapshot reads.",
+   "answer": "The reader sees part of a transaction's writes: completions after the update, enrolments before it. That is a fractured read, so read atomic isolation is missing. Fix without locks: RAMP-style writes that prepare invisible versions on both partitions and then make them visible, with metadata listing sibling keys; a reader that sees completions@v1 but an older enrolments version fetches enrolments@v1 in a second round. Or serve the dashboard from one snapshot timestamp (MVCC snapshot reads) so both counters come from the same point. Both avoid blocking writers, which matters on launch days.",
+   "page": 431
+  }
+ ],
+ "quiz": [
+  {
+   "q": "In 2PC, the coordinator logs COMMIT and crashes before sending it to anyone. What do cohorts do?",
+   "options": [
+    "Time out and abort, since no Commit arrived",
+    "Wait, holding locks, because they cannot know the decision",
+    "Commit, since they all voted yes",
+    "Elect a new coordinator who commits immediately"
+   ],
+   "answer": 1,
+   "why": "Cohorts that voted yes cannot decide alone: aborting may contradict a commit, and committing may contradict an abort. This is 2PC blocking.",
+   "page": 412
+  },
+  {
+   "q": "Why is it safe for an in-doubt 2PC cohort to adopt a peer's outcome?",
+   "options": [
+    "Peers always have newer logs than the coordinator",
+    "Decisions are made by majority vote",
+    "The outcome is unanimous, so any cohort's decision is everyone's decision",
+    "The cohort re-executes the transaction to check"
+   ],
+   "answer": 2,
+   "why": "2PC commits on all or aborts on all, so one cohort's known outcome is the global outcome.",
+   "page": 412
+  },
+  {
+   "q": "What extra assumption does 3PC rely on?",
+   "options": [
+    "Byzantine fault tolerance",
+    "Loosely synchronized clocks with known uncertainty",
+    "Deterministic transactions",
+    "A synchronous network without communication failures"
+   ],
+   "answer": 3,
+   "why": "3PC assumes a synchronous model with no message loss; partitions lead to split brain.",
+   "page": 414
+  },
+  {
+   "q": "In 3PC, a cohort that never received Prepare times out after the coordinator crashes. It:",
+   "options": [
+    "Aborts",
+    "Commits",
+    "Blocks as in 2PC",
+    "Asks a majority and follows them"
+   ],
+   "answer": 0,
+   "why": "Before the prepared state, a timeout leads to abort; this is why a partition can cause split brain.",
+   "page": 415
+  },
+  {
+   "q": "Why can Calvin avoid aborting transactions when a replica fails?",
+   "options": [
+    "It uses 3PC between replicas",
+    "Replicas agreed on input order, so others run the same transaction and the failed one replays",
+    "It holds locks for longer",
+    "It runs every transaction on the leader only"
+   ],
+   "answer": 1,
+   "why": "Deterministic execution of an agreed input sequence turns failures into a recovery problem, not an abort.",
+   "page": 417
+  },
+  {
+   "q": "Which transaction is hard for Calvin?",
+   "options": [
+    "One touching two partitions",
+    "A read-only query",
+    "One that must read a row to decide which rows to write",
+    "One with many writes in the same epoch"
+   ],
+   "answer": 2,
+   "why": "Calvin needs read and write sets known up front; dependent reads are not natively supported.",
+   "page": 418
+  },
+  {
+   "q": "How does Spanner reduce 2PC's availability problem?",
+   "options": [
+    "Its cohorts are Paxos groups, so one dead replica does not stop commit",
+    "It replaces 2PC with 3PC",
+    "It lets any replica coordinate without locks",
+    "It commits after a majority of shards vote yes"
+   ],
+   "answer": 0,
+   "why": "2PC still needs every participant, but each participant is a replicated group that survives member failures.",
+   "page": 421
+  },
+  {
+   "q": "What is commit wait in Spanner for?",
+   "options": [
+    "Waiting for every replica to acknowledge",
+    "Letting conflicting transactions finish first",
+    "Batching commits into epochs",
+    "Ensuring the commit timestamp is surely past before results are visible"
+   ],
+   "answer": 3,
+   "why": "Waiting out TrueTime uncertainty keeps timestamp order consistent with real time (external consistency).",
+   "page": 422
+  },
+  {
+   "q": "A cluster using hash(key) mod N grows from 4 to 5 nodes. What happens?",
+   "options": [
+    "Only keys of the new node's neighbours move",
+    "Most keys change owner, so most data moves",
+    "No keys move until compaction",
+    "Exactly K/n keys move"
+   ],
+   "answer": 1,
+   "why": "Remainders change for most keys when N changes; consistent hashing is the fix.",
+   "page": 424
+  },
+  {
+   "q": "Two doctors each check 'at least one on call' in a snapshot and each goes off call in separate rows. Both commit under snapshot isolation. This is:",
+   "options": [
+    "Read skew",
+    "A fractured read",
+    "Write skew",
+    "A lost update blocked by first committer wins"
+   ],
+   "answer": 2,
+   "why": "Disjoint writes, each valid alone, jointly break an invariant: write skew, which SI allows (a fresh example).",
+   "page": 427
+  },
+  {
+   "q": "In Percolator, what marks the moment a transaction is committed?",
+   "options": [
+    "Prewrite succeeding on all cells",
+    "Getting the commit timestamp from the oracle",
+    "Releasing the last secondary lock",
+    "Replacing the primary lock with a write record"
+   ],
+   "answer": 3,
+   "why": "The primary cell is the single switch; secondaries can be rolled forward later by any reader.",
+   "page": 427
+  },
+  {
+   "q": "RAMP's read atomic isolation guarantees that a reader:",
+   "options": [
+    "Sees all or none of another transaction's writes",
+    "Sees a serializable history",
+    "Never needs a second round trip",
+    "Blocks writers on the same keys"
+   ],
+   "answer": 0,
+   "why": "Read atomic forbids fractured reads without locks; it may need a second round to fetch missing versions.",
+   "page": 431
+  }
+ ],
+ "quick_revision": [
+  "Distributed transaction: all involved nodes durably apply the change, or none do; local WAL and locks are not enough.",
+  "Atomic commitment: participants only vote yes or no on one proposal; needs unanimity, so no Byzantine tolerance.",
+  "2PC phase 1: coordinator proposes, cohorts execute, log a vote and precommit; phase 2: commit if all yes, else abort.",
+  "A yes vote is a promise: the cohort cannot back out; only the coordinator can abort.",
+  "Cohort down during voting: coordinator times out and aborts; one node can stall every transaction it touches.",
+  "Coordinator dies after votes, before any verdict: cohorts are in doubt and hold locks. 2PC is blocking.",
+  "If any cohort heard the verdict, others copy it safely, because decisions are unanimous.",
+  "2PC remains popular: simple, few messages; add backup coordinators and solid recovery.",
+  "3PC: Propose, Prepare, Commit plus cohort timeouts; unprepared abort, all-prepared commit; assumes no message loss.",
+  "3PC under partition: some commit, some abort, i.e. split brain; extra round trip; rarely used.",
+  "Calvin: sequencer orders transactions into ~10 ms epochs replicated by Paxos; deterministic execution, no 2PC.",
+  "Calvin needs read and write sets up front; workers forward reads to writers, never results.",
+  "Spanner: Paxos per shard, 2PC between group leaders, 2PL on leaders; single-shard transactions skip 2PC.",
+  "TrueTime gives a time interval; commit wait until the timestamp is surely past yields external consistency.",
+  "Spanner read-only and snapshot reads are lock-free and can use any up-to-date replica.",
+  "Partitioning: ranges sized by load; move data before changing routing; hashing reduces hot ranges.",
+  "hash mod N reshuffles most keys on resize; consistent hashing moves about K/n, only to neighbours.",
+  "Snapshot isolation: reads from start snapshot, first committer wins; stops read skew, permits write skew.",
+  "Percolator: oracle start and commit timestamps, prewrite locks with a primary; primary release is the commit point.",
+  "Coordination avoidance: I-Confluent operations merge safely; RAMP gives read atomic visibility without locks."
+ ],
+ "handson": [
+  {
+   "title": "Crash the 2PC coordinator at each step",
+   "concept": "Coordinator crash: why 2PC blocks",
+   "page": 412,
+   "goal": "See which crash points abort, which block, which recover from a peer, and how 3PC splits under a partition.",
+   "lang": "python",
+   "code": "# Two-phase commit vs three-phase commit: where does a coordinator crash leave cohorts?\nCOHORTS = [\"A\", \"B\", \"C\"]\n\ndef two_pc(crash_at):\n    state = {c: \"init\" for c in COHORTS}\n    log = []\n    for c in COHORTS:                      # phase 1: Propose, cohorts vote yes\n        if crash_at == \"propose\" and c == \"B\":\n            return state, \"died mid-propose: B,C never voted, so may ABORT; A asks them and aborts too\"\n        state[c] = \"voted-yes (locks held)\"\n    log.append(\"decision=COMMIT\")          # decision durably logged by coordinator\n    if crash_at == \"after-decision\":\n        return state, \"decision only in dead coordinator's log: cohorts BLOCKED, holding locks\"\n    for i, c in enumerate(COHORTS):        # phase 2: Commit\n        if crash_at == \"mid-commit\" and i == 1:\n            return state, \"A committed, so B and C can learn COMMIT from A's log (peers)\"\n        state[c] = \"committed\"\n    return state, \"all committed\"\n\ndef three_pc(partitioned):\n    state = {c: \"voted-yes\" for c in COHORTS}\n    for c in COHORTS:                      # phase 2: Prepare\n        if c in partitioned:\n            continue                       # Prepare message never arrives\n        state[c] = \"prepared\"\n    # coordinator now dies; every cohort waits for its timeout\n    return {c: (\"COMMIT\" if s == \"prepared\" else \"ABORT\") for c, s in state.items()}\n\nfor point in [\"propose\", \"after-decision\", \"mid-commit\", None]:\n    st, note = two_pc(point)\n    print(f\"2PC crash={str(point):15} -> {note}\")\n    print(\"   \", st)\nprint()\nprint(\"3PC, no partition    :\", three_pc(set()))\nprint(\"3PC, C cut off       :\", three_pc({\"C\"}), \"<- split brain\")\n",
+   "run": "python handson.py",
+   "expect": "A crash mid-propose ends in abort; a crash after the logged decision leaves all cohorts blocked holding locks; a crash mid-commit is recoverable from cohort A. The 3PC run commits on A and B but aborts on cut-off C: split brain.",
+   "try_next": "Add a backup coordinator that copies the decision log before phase two, and watch the 'after-decision' case stop blocking."
+  },
+  {
+   "title": "Count keys moved: modulo vs ring",
+   "concept": "Consistent hashing ring",
+   "page": 425,
+   "goal": "Measure how many keys change owner when a fifth node joins under hash mod N and under consistent hashing.",
+   "lang": "python",
+   "code": "# Modulo placement vs consistent hashing: how many keys move when a node joins?\nimport hashlib, bisect\n\ndef h(s):\n    return int(hashlib.md5(s.encode()).hexdigest(), 16) % (2**32)\n\nkeys = [f\"learner:{i}\" for i in range(20000)]\n\ndef modulo_owner(k, n):\n    return h(k) % n\n\nclass Ring:\n    def __init__(self, nodes, vnodes=50):\n        self.points = sorted((h(f\"{n}#{v}\"), n) for n in nodes for v in range(vnodes))\n        self.hashes = [p for p, _ in self.points]\n    def owner(self, k):\n        # first node clockwise at or after the key's hash; wrap past the top\n        i = bisect.bisect_left(self.hashes, h(k)) % len(self.points)\n        return self.points[i][1]\n\nbefore = {k: modulo_owner(k, 4) for k in keys}\nafter = {k: modulo_owner(k, 5) for k in keys}\nmoved = sum(before[k] != after[k] for k in keys)\nprint(f\"modulo   4->5 nodes: {moved} of {len(keys)} keys moved ({moved/len(keys):.0%})\")\n\nr4 = Ring([\"n0\", \"n1\", \"n2\", \"n3\"])\nr5 = Ring([\"n0\", \"n1\", \"n2\", \"n3\", \"n4\"])\nmoved = [k for k in keys if r4.owner(k) != r5.owner(k)]\nprint(f\"ring     4->5 nodes: {len(moved)} of {len(keys)} keys moved ({len(moved)/len(keys):.0%})\")\nprint(\"ideal K/n share     :\", f\"{1/5:.0%}\")\nprint(\"every moved key went to the new node:\", all(r5.owner(k) == \"n4\" for k in moved))\n",
+   "run": "python handson.py",
+   "expect": "About 80% of keys move with modulo; about 17-20% with the ring (near the ideal K/n of 20%), and every moved key goes to the new node.",
+   "try_next": "Set vnodes=1 and rerun: the moved share swings far from 20% because arcs are uneven."
+  },
+  {
+   "title": "Percolator commit, crash and roll forward",
+   "concept": "Snapshot isolation and Percolator",
+   "page": 427,
+   "goal": "See how a primary lock lets a later reader finish a transaction whose client crashed mid-commit, while old snapshots stay unchanged.",
+   "lang": "python",
+   "code": "# Percolator-style transaction: prewrite locks, commit primary first, crash, then roll forward.\nimport itertools\noracle = itertools.count(10)            # timestamp oracle: monotonically increasing\ndata, lock, write = {}, {}, {}          # three \"columns\" per cell (like Bigtable columns)\n\ndef put(cell, ts, value):               # seed committed value\n    data[(cell, ts)] = value; write.setdefault(cell, []).append((ts + 1, ts))\n\nput(\"acct1\", 1, 100); put(\"acct2\", 1, 500)\n\ndef read(cell, start_ts):\n    if cell in lock:\n        resolve(cell)                   # found a stale lock: try to finish the txn\n    commits = [(cts, dts) for cts, dts in write[cell] if cts <= start_ts]\n    return data[(cell, max(commits)[1])]\n\ndef resolve(cell):\n    primary, start = lock[cell]\n    if primary in lock:                 # primary still locked -> txn never committed\n        print(f\"  resolve {cell}: primary still locked -> roll back\"); lock.pop(cell)\n    else:                               # primary released -> txn committed; roll forward\n        cts = next(c for c, d in write[primary] if d == start)\n        write[cell].append((cts, start)); lock.pop(cell)\n        print(f\"  resolve {cell}: primary committed at ts {cts} -> roll forward\")\n\nstart = next(oracle)                                  # 1st oracle call\nt = read(\"acct2\", start)\nwrites = {\"acct2\": t - 150, \"acct1\": read(\"acct1\", start) + 150}\nprimary = \"acct2\"\nfor cell, v in writes.items():                        # phase 1: prewrite\n    assert cell not in lock and max(write[cell])[0] < start, \"conflict -> abort\"\n    data[(cell, start)] = v; lock[cell] = (primary, start)\ncommit = next(oracle)                                 # 2nd oracle call\nwrite[primary].append((commit, start)); lock.pop(primary)   # commit point!\nprint(f\"start={start} commit={commit}; client crashes before releasing acct1 lock\")\n\nreader = next(oracle)\nprint(\"later reader sees acct1 =\", read(\"acct1\", reader), \"acct2 =\", read(\"acct2\", reader))\nprint(\"old snapshot (ts 5) sees acct1 =\", read(\"acct1\", 5), \"acct2 =\", read(\"acct2\", 5))\n",
+   "run": "python handson.py",
+   "expect": "The client commits the primary (acct2) at timestamp 11 and crashes. The later reader rolls acct1 forward and sees 250 and 350 (sum still 600); a snapshot at timestamp 5 still sees 100 and 500.",
+   "try_next": "Delete the line that commits the primary: the reader should report 'roll back' and still see the old balances."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "India public platform",
+   "system": "UPI payments",
+   "concept": "Atomicity across organisations",
+   "page": 404,
+   "how": "A UPI transfer debits the payer's bank and credits the payee's bank through a central switch. Banks share no 2PC coordinator; when a debit succeeds but the credit fails, the debit is reversed through reconciliation within regulator-set timelines.",
+   "lesson": "Across independent organisations, compensation and reconciliation replace blocking 2PC."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "Railway ticket booking with payment",
+   "concept": "In-doubt outcomes",
+   "page": 412,
+   "how": "Sometimes money is debited but no ticket is booked, and a refund follows days later. Payment and seat allocation sit in different systems; the 'pending' state is a user-visible in-doubt transaction resolved later (illustrative).",
+   "lesson": "In-doubt outcomes need a durable decision record and an automatic resolver."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Google Spanner and CockroachDB",
+   "concept": "TrueTime and commit wait",
+   "page": 421,
+   "how": "Spanner's published design runs 2PC over Paxos groups and waits out TrueTime uncertainty. CockroachDB follows the same 2PC-over-consensus idea but, without atomic clocks, uses hybrid clocks and an uncertainty window that can force read restarts.",
+   "lesson": "Clock uncertainty is paid for somewhere: commit wait, or read retries."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "TiDB",
+   "concept": "Percolator-style transactions",
+   "page": 429,
+   "how": "TiDB, a MySQL-compatible distributed database, uses the Percolator model: a central timestamp oracle, prewrite with a primary lock, then commit, on top of a replicated key-value layer.",
+   "lesson": "A transactional API can be layered on a non-transactional distributed store."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Course completion and certificate issue",
+   "concept": "Avoiding cross-service 2PC",
+   "page": 413,
+   "how": "A learning portal's learner and certificate services each own a database. Instead of 2PC, completion is committed with an outbox event in one local transaction, and the certificate service consumes it idempotently so certificates are issued exactly once (illustrative).",
+   "lesson": "Keep atomicity local; make cross-service steps idempotent and retryable."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Growing enrolment-event tables",
+   "concept": "Partitioning and rebalancing",
+   "page": 423,
+   "how": "Monthly progress events from many partners grow into crores of rows. Hash-partitioning by learner ID spreads launch-day load, and data is copied to new partitions before routing switches over (illustrative).",
+   "lesson": "Move data before routing; choose placement that tolerates growth."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "A wedding ceremony",
+   "concept": "Two-phase commit",
+   "page": 407,
+   "how": "The officiant asks each partner for consent (votes), and only after both say yes declares the marriage (commit). One refusal ends the ceremony for both.",
+   "lesson": "Unanimous yes, then a single announced decision: that is 2PC."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "In-doubt XA transactions after a coordinator crash",
+   "concept": "2PC blocking",
+   "page": 413,
+   "how": "A common operations incident: an application server acting as transaction coordinator crashes mid-commit, and database rows stay locked as 'prepared' transactions until an operator resolves them by hand (illustrative).",
+   "lesson": "Replicate the coordinator's decision log, or someone ends up committing by hand."
+  }
+ ],
+ "connections": [
+  "Ch 5 Transaction Processing and Recovery: local WAL, 2PL, MVCC and isolation anomalies are what each cohort uses inside 2PC.",
+  "Ch 8 Introduction and Overview: FLP and failure models explain why non-blocking commit cannot be guaranteed in asynchronous networks.",
+  "Ch 10 Leader Election: picking a replacement coordinator, and the long-lived Paxos leaders Spanner relies on.",
+  "Ch 11 Replication and Consistency: external consistency is linearizability lifted to transactions.",
+  "Ch 14 Consensus: Paxos replicates Calvin's sequencer input and Spanner's transaction state, fixing 2PC's coordinator weakness."
+ ],
+ "interview": [
+  {
+   "q": "What breaks if the 2PC coordinator dies after collecting votes? How would you design around it?",
+   "points": [
+    "Cohorts that voted yes are in doubt, hold locks, and cannot decide alone; hot rows stall other transactions.",
+    "If any cohort heard the verdict, peers can copy it: decisions are unanimous.",
+    "Fix: replicate the coordinator's decision log (Paxos/Raft) or keep a backup coordinator, as Spanner effectively does.",
+    "Timeouts may abort only before a yes vote; after voting, safety beats availability."
+   ]
+  },
+  {
+   "q": "Why not just use 3PC to remove blocking?",
+   "points": [
+    "3PC assumes a synchronous network with no message loss; real networks partition.",
+    "Under a partition, prepared cohorts commit and cut-off ones abort: split brain, which is worse than blocking.",
+    "It adds a round trip to every transaction.",
+    "Consensus-replicated coordinators solve blocking without giving up safety."
+   ]
+  },
+  {
+   "q": "Calvin vs Spanner: when would you choose each?",
+   "points": [
+    "Calvin orders inputs once per epoch and executes deterministically with no 2PC; strong under contention for predeclared transactions.",
+    "Calvin cannot natively handle reads that decide writes; epoch batching adds latency.",
+    "Spanner supports interactive transactions with 2PL, external consistency and lock-free snapshot reads.",
+    "Spanner pays 2PC plus commit wait for multi-shard writes; design keys so most transactions stay single-shard."
+   ]
+  },
+  {
+   "q": "Why does Spanner wait before acknowledging a commit, and what if clock uncertainty grows?",
+   "points": [
+    "TrueTime returns an interval; waiting until the commit timestamp is surely past makes timestamps respect real-time order.",
+    "This gives external consistency: if T1 commits before T2 starts, T1's timestamp is smaller.",
+    "Commit wait is about twice the uncertainty, so worse clocks mean slower writes, not wrong results.",
+    "Without bounded clocks, systems use hybrid clocks with read restarts instead."
+   ]
+  },
+  {
+   "q": "You add nodes to a hash-partitioned cluster and latency spikes for hours. What went wrong and what would you change?",
+   "points": [
+    "hash mod N remaps most keys, so most data streams across the network during the resize.",
+    "Consistent hashing (with virtual nodes) moves only about K/n keys, all to the new node.",
+    "Move data before switching routing metadata, or requests hit nodes without the data.",
+    "Size and split ranges by load; watch for single hot keys that hashing cannot spread."
+   ]
+  },
+  {
+   "q": "Is snapshot isolation enough for a bank or a seat inventory? What breaks?",
+   "points": [
+    "SI stops read skew and gives lock-free reads, with first committer wins on the same cell.",
+    "Write skew remains: two transactions write different rows and jointly break an invariant (e.g. total seats).",
+    "Fix by materialising the invariant in one row both must write, or by using serializable isolation.",
+    "If the invariant is I-Confluent, coordination may be avoidable entirely; RAMP gives atomic visibility without locks."
+   ]
+  }
+ ]
+}
