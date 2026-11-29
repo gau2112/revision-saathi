@@ -28,7 +28,11 @@
    "example": "For example, coordinator C runs transaction T7 (Rs 500 from A to B): A and B both vote yes, C logs COMMIT, sends Commit, and both apply and release locks.",
    "diagram": "C = coordinator, A and B = cohorts, txn T7\n\nC --Propose T7--> A, B    phase 1\nA: run, log YES, keep locks\nB: run, log YES, keep locks\nA, B --YES--> C\nC: log COMMIT(T7)          decision point\nC --Commit--> A, B          phase 2\nA, B: make visible, unlock",
    "pitfall": "Believing phase two does heavy work; the real work and durability already happened in phase one.",
-   "remember": "2PC collects unanimous yes votes, then makes the already-prepared results visible."
+   "remember": "2PC collects unanimous yes votes, then makes the already-prepared results visible.",
+   "more_examples": [
+    "Everyday angle: a group trip is booked only after every friend confirms leave; one 'no' cancels it for everyone, and the organiser sends a single final message.",
+    "For example, an order row on one shard and a stock row on another commit through 2PC, so an order never exists without its stock decrement."
+   ]
   },
   {
    "concept": "2PC when a cohort fails",
@@ -48,7 +52,10 @@
    "example": "For example, C logs COMMIT(T7) and crashes before sending it: A and B both hold locks on the account rows, and every other transfer touching those rows queues behind them.",
    "diagram": "time  event                     if C crashes here\nt1    C sends Propose           cohorts unvoted: abort\nt2    A, B vote YES, lock rows  A, B blocked (in doubt)\nt3    C logs COMMIT             A, B blocked (in doubt)\nt4    C -> A: Commit            B copies COMMIT from A\nt5    C -> B: Commit            nothing lost: done",
    "pitfall": "Letting in-doubt cohorts time out and abort on their own; the coordinator may already have committed elsewhere.",
-   "remember": "If the coordinator dies after votes but before any verdict, cohorts are stuck."
+   "remember": "If the coordinator dies after votes but before any verdict, cohorts are stuck.",
+   "more_examples": [
+    "Failure angle: when an application server coordinating XA transactions crashes mid-commit, the databases keep prepared transactions and their row locks until someone resolves them (illustrative)."
+   ]
   },
   {
    "concept": "Three-phase commit adds a prepare step",
@@ -78,7 +85,11 @@
    "example": "For example, epoch 41 holds T1, T2, T3; once Paxos agrees on it, each replica executes T1 then T2 then T3, and a crashed replica simply replays epoch 41 when it returns.",
    "diagram": "clients -> sequencer: epoch 41 = [T1, T2, T3] (10 ms)\n        | Paxos agrees on batch 41 (or leader replicates)\n        v\nscheduler on every replica: run T1 < T2 < T3\nT1 reads x@P1, y@P2; writes y@P2\n  P1 worker: read x, send to P2 (active participant)\n  P2 worker: get x, read y, write y locally\nreplica crashes mid-batch -> replay batch 41, no abort\nsequencer dies before agreement -> batch not in log",
    "pitfall": "Assuming Calvin handles interactive transactions; a read that decides what to write later is not natively supported.",
-   "remember": "Calvin fixes a global input order first, so replicas execute deterministically without coordination."
+   "remember": "Calvin fixes a global input order first, so replicas execute deterministically without coordination.",
+   "more_examples": [
+    "Everyday angle: a timetable published in advance lets every station act without phoning the others, because all hold the same order of trains.",
+    "For example, a ticket flash sale fits Calvin well: each request declares its seat-counter key up front, so the batch order alone decides who wins (illustrative)."
+   ]
   },
   {
    "concept": "Calvin's four worker steps",
@@ -105,10 +116,13 @@
    "section": "Distributed Transactions with Spanner",
    "page": 421,
    "explain": "To order transactions across the world, Spanner uses TrueTime, a clock API that returns not one time but an interval: the true time lies somewhere inside it. Each participant leader takes write locks, picks a prepare timestamp larger than any earlier transaction's, and logs a prepare record through Paxos. The coordinator then picks a commit timestamp larger than all prepare timestamps, logs it through Paxos and, crucially, waits until that timestamp is certainly in the past. Only then does it tell the client and the leaders, which log the commit and release locks. This deliberate pause, commit wait, is what makes timestamps match real time: if T1 commits before T2 starts, T1's timestamp is smaller. That guarantee is called external consistency, the transactional equivalent of linearizability. The price is that cross-shard writes pay an extra 2PC round and the wait.",
-   "example": "For example, with an uncertainty of about 4 ms, the coordinator picks commit time 105, then sleeps roughly 8 ms until every clock agrees 105 has passed (illustrative numbers).",
+   "example": "For example, with an uncertainty of about 4 ms, the coordinator picks commit time 105, then sleeps roughly 8 ms until every clock agrees 105 has passed (illustrative numbers; the roughly 2x-uncertainty wait comes from the Spanner paper, extra context).",
    "diagram": "TT.now() -> [earliest, latest]   (e.g. eps = 4 ms)\nS1 leader: lock, prepare ts = 100 (Paxos log)\nS2 leader: lock, prepare ts = 103 (Paxos log)\ncoordinator: commit s = 105 > 100, 103\n             log commit via Paxos\n             wait until TT.now().earliest > 105\n             (~2*eps = 8 ms commit wait)\nreply to client; leaders log commit, unlock\nlater txns get ts > 105: external consistency",
    "pitfall": "Thinking TrueTime gives exact clocks; it gives bounded uncertainty, which Spanner waits out.",
-   "remember": "Commit wait makes Spanner's timestamps respect real-time order, giving external consistency."
+   "remember": "Commit wait makes Spanner's timestamps respect real-time order, giving external consistency.",
+   "more_examples": [
+    "For example, a user tightens a privacy setting and then posts; external consistency means any snapshot that includes the post also includes the new setting (illustrative)."
+   ]
   },
   {
    "concept": "Partitioning: ranges, hashes, modulo",
@@ -118,13 +132,16 @@
    "example": "For example, routing by PIN code range puts a dense metro range on one shard; hashing the PIN code spreads those rows across shards.",
    "diagram": "range:  [0-299]->S1 [300-599]->S2 [600-999]->S3\n        dense range? split it\nhash mod N, N = 4:  h=17 -> node 1\n       add node, N = 5:  h=17 -> node 2\n=> roughly 4 of every 5 keys change owner",
    "pitfall": "Updating routing before the data has moved; reads then hit a node that lacks the rows.",
-   "remember": "Hash modulo N spreads load, but resizing the cluster moves most of the data."
+   "remember": "Hash modulo N spreads load, but resizing the cluster moves most of the data.",
+   "more_examples": [
+    "For example, range-partitioning orders by date sends every new insert to today's partition, a hot range that hashing the order ID would spread out."
+   ]
   },
   {
    "concept": "Consistent hashing ring",
    "section": "Consistent Hashing",
    "page": 425,
-   "explain": "Consistent hashing fixes the mass reshuffle. Hash values are laid out on a ring that wraps from the largest value back to the smallest. Each node takes a position on the ring and owns the arc between its predecessor's position and its own. A key is stored on the first node at or after the key's hash, going round. When a node joins, it takes over part of one neighbour's arc; when it leaves, its arc goes to its successor. Nobody else is touched. With K keys and n nodes, a resize moves only about K/n keys on average, instead of nearly all of them. Cassandra and Riak use this scheme. In practice systems also give each node many positions (virtual nodes) to even out arc sizes, which the hands-on program shows.",
+   "explain": "Consistent hashing fixes the mass reshuffle. Hash values are laid out on a ring that wraps from the largest value back to the smallest. Each node takes a position on the ring and owns the arc between its predecessor's position and its own. A key is stored on the first node at or after the key's hash, going round. When a node joins, it takes over part of one neighbour's arc; when it leaves, its arc goes to its successor. Nobody else is touched. With K keys and n nodes, a resize moves only about K/n keys on average, instead of nearly all of them. Cassandra and Riak use this scheme. In practice (extra context, not in the chapter) systems also give each node many positions, called virtual nodes, to even out arc sizes, which the hands-on program shows.",
    "example": "For example, on a ring of 0-99 with nodes at 10, 40 and 70, a new node at 55 takes only keys 41-55 from the node at 70.",
    "diagram": "ring 0..99 (wraps)  N1@10  N2@40  N3@70\nN3 owns 41..70, N1 owns 71..99 and 0..10\nkey h=55 -> N3 ;  key h=85 -> wraps -> N1\nadd N4@55   : only keys 41..55 move N3 -> N4\nremove N2   : only keys 11..40 move N2 -> N3",
    "pitfall": "Expecting perfectly even load from a few ring positions; uneven arcs need virtual nodes.",
@@ -148,7 +165,11 @@
    "example": "For example, a writer sets x and y in transaction 7; a reader gets x@7 but an older y@5, sees in x's metadata that 7 also wrote y, and fetches y@7 by version.",
    "diagram": "txn 7 writes x (P1) and y (P2)\nprepare: x@7 on P1, y@7 on P2   (invisible)\ncommit : mark x@7, y@7 visible\nreader : gets x@7 (meta: txn 7 also wrote y)\n         gets y@5 from P2         -> fractured!\nround 2: ask P2 for y@7 by version -> x, y both @7\nwriter crashes after prepare: nothing visible,\n         readers keep using x@5, y@5",
    "pitfall": "Confusing RAMP with serializability; it guarantees atomic visibility, not protection from every anomaly.",
-   "remember": "Coordinate only when invariants demand it; RAMP gives atomic visibility without locks."
+   "remember": "Coordinate only when invariants demand it; RAMP gives atomic visibility without locks.",
+   "more_examples": [
+    "For example, adding a friendship writes both users' friend lists on different partitions; read atomic visibility stops a viewer seeing A list B while B does not list A.",
+    "I-Confluence angle: 'add an enrolment' merges safely across replicas, but 'seats never below zero' does not, so only seat decrements need coordination (illustrative)."
+   ]
   }
  ],
  "tradeoffs": [
@@ -202,7 +223,7 @@
      "name": "Consistent hashing ring",
      "good": "A resize moves only about K/n keys, all to or from neighbours.",
      "bad": "Uneven arcs without virtual nodes; range scans lose locality.",
-     "use_when": "Clusters that grow and shrink, e.g. Dynamo-style stores."
+     "use_when": "Clusters that grow and shrink, e.g. Cassandra and Riak."
     }
    ]
   },
@@ -655,14 +676,14 @@
    "level": "apply",
    "q": "A Spanner-like system has shards S1 and S2. Prepare timestamps are 200 (S1) and 207 (S2), and TrueTime uncertainty is 3 ms. Walk through the commit and say when the client may be told.",
    "hint": "The commit timestamp must exceed every prepare timestamp; then commit wait.",
-   "answer": "Both leaders have taken write locks and logged prepare entries through their Paxos groups. The coordinator picks a commit timestamp greater than 207 (and not earlier than its own TrueTime latest bound), say 210, and logs the commit through Paxos. It then waits until TrueTime's earliest bound exceeds 210, roughly twice the uncertainty, about 6 ms. Only then does it reply to the client and tell both leaders, which log commit at 210 in their groups and release locks. Any transaction that starts after the client hears success gets a timestamp above 210 (illustrative numbers).",
+   "answer": "Both leaders have taken write locks and logged prepare entries through their Paxos groups. The coordinator picks a commit timestamp greater than 207 (and, per the Spanner paper, not below its own TrueTime latest bound: extra context), say 210, and logs the commit through Paxos. It then waits until TrueTime's earliest bound exceeds 210, roughly twice the uncertainty, about 6 ms (extra context from the Spanner paper). Only then does it reply to the client and tell both leaders, which log commit at 210 in their groups and release locks. Any transaction that starts after the client hears success gets a timestamp above 210 (illustrative numbers).",
    "page": 421
   },
   {
    "level": "apply",
    "q": "A Percolator-style client prewrites cells A (primary) and B, gets commit timestamp 51, converts A's lock into a write record, and crashes. Reader R (start 60) then reads B. What happens, and what if the crash had come one step earlier?",
    "hint": "The primary lock decides.",
-   "answer": "R finds a lock on B pointing to primary A. It checks A: A's lock is gone and a write record at 51 exists, so the transaction committed. R rolls B forward by writing B's write record at 51, removes B's lock, and reads the new value. If the crash had happened before A's lock was replaced, A would still be locked by a dead client; R (after deciding the owner is gone) cleans up and rolls the transaction back, removing both locks, so neither change becomes visible. Because the primary is a single cell changed by an atomic conditional mutation, the outcome is never ambiguous.",
+   "answer": "R finds a lock on B pointing to primary A. It checks A: A's lock is gone and a write record at 51 exists, so the transaction committed. R rolls B forward by writing B's write record at 51, removes B's lock, and reads the new value. If the crash had happened before A's lock was replaced, A would still be locked by a dead client; R (after deciding the owner is gone) cleans up and rolls the transaction back, removing both locks, so neither change becomes visible; this rollback rule comes from the Percolator paper (extra context), since the chapter describes only rolling forward. Because the primary is a single cell changed by an atomic conditional mutation, the outcome is never ambiguous.",
    "page": 428
   },
   {
@@ -676,7 +697,7 @@
    "level": "design",
    "q": "A national learning portal must, on course completion, mark the enrolment complete (learner service DB) and issue a certificate exactly once (certificate service DB). An architect proposes 2PC across the two services. Evaluate it and propose a design.",
    "hint": "Think about coordinator failure, lock holding, independent deploys, and whether atomic visibility is really needed.",
-   "answer": "2PC would work in principle, but the coordinator becomes a blocking point: if it dies after votes, both databases hold locks on the learner's rows while launch-day traffic piles up, and both services must support prepared transactions and recovery. Separately owned services rarely share a transaction manager. Better: make completion the source of truth in the learner DB and write an outbox event in the same local transaction. The certificate service consumes it idempotently, keyed by enrolment ID, so retries cannot issue twice. Atomic visibility relaxes to 'certificate appears shortly after', which users accept. If true atomicity were essential, put both tables in one partitioned database whose 2PC runs over replicated groups, Spanner style.",
+   "answer": "2PC would work in principle, but the coordinator becomes a blocking point: if it dies after votes, both databases hold locks on the learner's rows while launch-day traffic piles up, and both services must support prepared transactions and recovery. Separately owned services rarely share a transaction manager. Better (the outbox pattern is extra context, not from the chapter): make completion the source of truth in the learner DB and write an outbox event in the same local transaction. The certificate service consumes it idempotently, keyed by enrolment ID, so retries cannot issue twice. Atomic visibility relaxes to 'certificate appears shortly after', which users accept. If true atomicity were essential, put both tables in one partitioned database whose 2PC runs over replicated groups, Spanner style.",
    "page": 412
   },
   {
@@ -851,7 +872,7 @@
   "2PC remains popular: simple, few messages; add backup coordinators and solid recovery.",
   "3PC: Propose, Prepare, Commit plus cohort timeouts; unprepared abort, all-prepared commit; assumes no message loss.",
   "3PC under partition: some commit, some abort, i.e. split brain; extra round trip; rarely used.",
-  "Calvin: sequencer orders transactions into ~10 ms epochs replicated by Paxos; deterministic execution, no 2PC.",
+  "Calvin: sequencer orders transactions into ~10 ms epochs agreed by Paxos or a leader; deterministic execution, no 2PC.",
   "Calvin needs read and write sets up front; workers forward reads to writers, never results.",
   "Spanner: Paxos per shard, 2PC between group leaders, 2PL on leaders; single-shard transactions skip 2PC.",
   "TrueTime gives a time interval; commit wait until the timestamp is surely past yields external consistency.",
@@ -1003,8 +1024,8 @@
    "points": [
     "TrueTime returns an interval; waiting until the commit timestamp is surely past makes timestamps respect real-time order.",
     "This gives external consistency: if T1 commits before T2 starts, T1's timestamp is smaller.",
-    "Commit wait is about twice the uncertainty, so worse clocks mean slower writes, not wrong results.",
-    "Without bounded clocks, systems use hybrid clocks with read restarts instead."
+    "Commit wait is about twice the uncertainty (extra context: Spanner paper), so worse clocks mean slower writes, not wrong results.",
+    "Extra context: without bounded clocks, systems such as CockroachDB use hybrid clocks with read restarts instead."
    ]
   },
   {
@@ -1024,6 +1045,373 @@
     "Fix by materialising the invariant in one row both must write, or by using serializable isolation.",
     "If the invariant is I-Confluent, coordination may be avoidable entirely; RAMP gives atomic visibility without locks."
    ]
+  }
+ ],
+ "scenarios": [
+  {
+   "title": "Stipend payout across two services",
+   "concept": "Atomic commitment and 2PC blocking",
+   "page": 412,
+   "situation": "A national skilling portal pays a Rs 3,000 stipend when a learner completes a course. The scheme budget ledger lives in a finance service's PostgreSQL database; the payout instruction for the bank gateway lives in a separate disbursement service's database. About 2 lakh completions land in the last week of each quarter, peaking near 40 per second, and auditors require that a budget debit and a payout instruction never disagree.",
+   "question": "How do you keep the budget debit and the payout instruction consistent, with no double payment and no lost money?",
+   "approaches": [
+    {
+     "name": "XA two-phase commit across both",
+     "how": "An application-side transaction manager opens one distributed transaction, debits the budget row in the finance database, inserts the payout row in the disbursement database, sends prepare to both, logs the decision, then sends commit. Both databases must allow prepared transactions, and the coordinator needs a durable decision log plus tooling to resolve in-doubt branches after a crash.",
+     "pros": "True atomicity: both rows appear together or not at all, so auditors never see a gap, even briefly.",
+     "cons": "A coordinator crash leaves prepared rows holding budget locks; couples two teams' deploys and database settings; needs manual resolution runbooks.",
+     "seen_in": "Java EE / JTA application servers with XA-capable databases; older banking middleware"
+    },
+    {
+     "name": "Outbox plus saga with compensation",
+     "how": "Finance commits the debit and an outbox row ('pay learner L, reference R') in one local transaction. A relay publishes the event; the disbursement service inserts the payout keyed by R under a unique constraint, so redelivery is harmless. If the bank rejects the account, a compensating event credits the budget back, and a nightly job reconciles both sides by R.",
+     "pros": "No cross-service locks; each service deploys and fails independently; either side can be down for hours without losing intent.",
+     "cons": "Sides disagree for seconds to hours; compensation and reconciliation must be built and tested; screens must show a 'payment in process' state.",
+     "seen_in": "Widely used microservice pattern; payment networks reverse failed transfers through reconciliation"
+    },
+    {
+     "name": "Put both tables in one database",
+     "how": "Move the budget ledger and the payout-instruction table into the same database, owned by one payments module. The debit and the instruction become a single local ACID transaction. A separate worker picks up pending instructions, calls the bank with the instruction ID as idempotency key, and marks each one sent or failed.",
+     "pros": "Simplest correct design; no distributed protocol at all; 40 writes per second is trivial for one PostgreSQL server.",
+     "cons": "Blurs service ownership; one database becomes a shared dependency; the external bank call still needs idempotency and reconciliation.",
+     "seen_in": "Modular monoliths; ledger-centric payment systems that keep money movement in one database (illustrative)"
+    }
+   ],
+   "recommended": "At 40 writes per second one database copes easily, so the cleanest answer is to keep the debit and the payout instruction in one local transaction (approach 3), then deliver to the bank with an idempotency key. If the services must stay separate for organisational reasons, use the outbox saga with a unique reference and daily reconciliation, and tell learners the payment is in process. Choose XA 2PC only when one operations team runs both databases and a durable coordinator; a coordinator crash during the quarter-end peak would lock budget rows for every pending payout.",
+   "follow_ups": [
+    {
+     "q": "Why not just retry the second write until it succeeds?",
+     "a": "Retrying helps only if the intent survives a crash and the second write is idempotent. Without an outbox, a crash between the debit and the publish loses the intent entirely. With the outbox, the intent is durable in the same transaction as the debit, and the unique reference turns duplicate deliveries into no-ops."
+    },
+    {
+     "q": "The bank is not a 2PC participant. Where does it fit?",
+     "a": "No protocol makes an outside bank part of your atomic commit. Record the instruction first, call the bank with the reference as idempotency key, store the response, and reconcile against the bank's settlement file. It is the same in-doubt problem as 2PC, solved with a durable record and a resolver instead of blocking."
+    }
+   ]
+  },
+  {
+   "title": "Strongly consistent writes across three regions",
+   "concept": "Spanner, TrueTime and Calvin",
+   "page": 421,
+   "situation": "A SaaS invoicing product serves customers from Mumbai, Frankfurt and Virginia, with 110-200 ms round trips between regions. It handles 3,000 writes per second: 95% touch only one customer's own data, while 5% (about 150 per second) move credits between customers homed in different regions. Finance wants no double-spent credit, even during a full region outage.",
+   "question": "How would you offer strongly consistent writes, including cross-customer transfers, without making every write slow?",
+   "approaches": [
+    {
+     "name": "One home region for writes",
+     "how": "All writes go to a primary database in Mumbai, replicated synchronously to a second zone in the same region and asynchronously to Frankfurt and Virginia for reads. A transfer is then an ordinary local transaction. A region outage triggers failover to another region, accepting that the last few seconds of asynchronous writes may be lost.",
+     "pros": "Simplest model; no distributed commit; fast for users near Mumbai.",
+     "cons": "Overseas users pay 110-200 ms per write; failing over to another region can lose recent writes, which finance has ruled out.",
+     "seen_in": "Many SaaS products running one primary database with cross-region read replicas (illustrative)"
+    },
+    {
+     "name": "Spanner-style distributed SQL",
+     "how": "Each shard is a Paxos group with replicas in all three regions and a leader near its main users. Single-shard writes need a majority round trip; cross-shard transfers run 2PC between group leaders, with commit wait on TrueTime or hybrid-clock ordering. Losing a region leaves every group with a majority, so commits continue.",
+     "pros": "External consistency; survives a region loss with no data loss; supports interactive SQL transactions.",
+     "cons": "Majority quorums span regions, so even single-shard writes cost an inter-region round trip; transfers add a 2PC round; heavier to operate.",
+     "seen_in": "Google Spanner, CockroachDB, YugabyteDB"
+    },
+    {
+     "name": "Calvin-style deterministic ordering",
+     "how": "Clients send transactions with declared keys to a regional sequencer. Each short epoch's batch is agreed across regions with Paxos, then every region executes the batch in the same order. A transfer is just one entry in the agreed log, so no 2PC round is needed however many shards it touches.",
+     "pros": "One cross-region agreement per batch, not per transaction; replica failures replay instead of abort.",
+     "cons": "Every write waits for cross-region batch agreement; read and write sets must be known up front; fewer products to choose from.",
+     "seen_in": "Calvin research system; FaunaDB (named in the chapter)"
+    },
+    {
+     "name": "Geo-partition by customer home",
+     "how": "Pin each customer's rows, with their Paxos leader and a majority of replicas, to the customer's home region. The 95% of writes that touch one customer commit inside one region in a few milliseconds. Only the 5% of cross-region transfers run a distributed transaction between regions and pay the long round trips.",
+     "pros": "Fast local writes; easy data-residency compliance; the cost of distance is paid only by transfers.",
+     "cons": "Losing a whole home region pauses those customers unless replicas also live elsewhere; transfers stay slow; mobile customers break the locality assumption.",
+     "seen_in": "Geo-partitioning features in CockroachDB and YugabyteDB; regional cell architectures (illustrative)"
+    }
+   ],
+   "recommended": "With 95% of writes confined to one customer, geo-partitioning on a Spanner-style engine fits best: most commits stay in-region, and only about 150 transfers per second pay 2PC and inter-region latency. To survive a full region loss, keep a minority of each group's replicas in a nearby second region. If transfers were half the traffic, or most transactions touched many shards, Calvin-style ordering would win by paying one cross-region agreement per batch. If all customers were in one country, a single home region would be cheaper and simpler.",
+   "follow_ups": [
+    {
+     "q": "How much does commit wait add compared with the network?",
+     "a": "Commit wait tracks clock uncertainty, which the Spanner paper reports as a few milliseconds on average (extra context). That is small next to a 150 ms inter-region round trip, so the real cost is the 2PC round and cross-region quorums. If clocks degrade, writes slow down rather than become wrong."
+    },
+    {
+     "q": "Why not run 3PC between regions to avoid blocking?",
+     "a": "Inter-region links are exactly where partitions happen, and 3PC under a partition can commit in one region while aborting in another. Making each participant a Paxos group removes 2PC's blocking without that split-brain risk, which is the path Spanner-style systems took."
+    }
+   ]
+  },
+  {
+   "title": "Resharding a fast-growing records table",
+   "concept": "Partitioning and consistent hashing",
+   "page": 424,
+   "situation": "A health-records platform holds 60 crore visit rows (6 TB) on 8 database nodes, placed by hash(patient_id) mod 8. Disks are 80% full and growing 5% a month, so 4 nodes must be added. Background copying runs at about 200 MB/s without hurting live traffic, and the business accepts at most a 10-minute write freeze.",
+   "question": "How do you move from 8 to 12 nodes, and set up placement so the next growth step is easier?",
+   "approaches": [
+    {
+     "name": "Rehash everything with mod 12",
+     "how": "Compute hash mod 12 for every row, copy each row whose owner changes, catch up recent writes, then switch the routing function. A row stays put only when its remainder mod 8 equals its remainder mod 12, which holds for one third of hash values, so about 4 TB must move: roughly 5.5 hours of copying at 200 MB/s.",
+     "pros": "No new concepts; routing stays a one-line function in the application.",
+     "cons": "Two thirds of the data moves, much of it between old nodes; the next growth step repeats the same pain.",
+     "seen_in": "Home-grown application-level sharding (illustrative)"
+    },
+    {
+     "name": "Consistent hashing ring with vnodes",
+     "how": "Give each node many positions on a hash ring. Adding 4 nodes to 8 hands the newcomers about 4/12 of the ring, roughly 2 TB or under 3 hours of copying, and every moved row goes to a new node. Copy each affected arc, then update the ring metadata so the new owner takes over.",
+     "pros": "Moves close to the minimum; every future node addition moves only its own share.",
+     "cons": "Range scans by patient lose locality; ring metadata and rebalancing tooling must be built or adopted.",
+     "seen_in": "Apache Cassandra and Riak (named in the chapter); Amazon's Dynamo design"
+    },
+    {
+     "name": "Many fixed logical partitions",
+     "how": "Split the key space once into, say, 1,024 hash-based logical partitions and keep a small table mapping each partition to a node. Growing to 12 nodes means moving about 340 whole partitions (around 2 TB) to the new nodes, one at a time, flipping each map entry only after that partition is copied and caught up.",
+     "pros": "Small, resumable moves; the map is easy to inspect; future growth never needs a rehash.",
+     "cons": "Partition count is fixed up front; too few caps growth, too many adds per-partition overhead.",
+     "seen_in": "Redis Cluster's 16,384 hash slots; Elasticsearch's fixed primary shard count; Citus shard counts"
+    },
+    {
+     "name": "Range partitions with auto-split",
+     "how": "Store rows in key ranges that split automatically when they pass a size or load threshold, and let a placement service move ranges onto the new nodes using data size and read and write load, as the chapter describes for auto-sharding. Adding 4 nodes simply gives the balancer new targets.",
+     "pros": "Adapts to uneven growth and hot ranges; no manual resharding projects.",
+     "cons": "Sequential keys create a hot tail range; needs a mature distributed database rather than application code.",
+     "seen_in": "Bigtable tablets, HBase regions, CockroachDB ranges, TiDB regions"
+    }
+   ],
+   "recommended": "With 6 TB and a 200 MB/s copy budget, rehashing to mod 12 is the worst choice, moving twice the necessary data. If sharding lives in the application, fixed logical partitions are the most practical: about 2 TB moves in small resumable steps, and each cutover freezes writes to one partition for seconds, well inside the 10-minute limit. If the team is already considering a distributed database, auto-splitting ranges removes resharding projects entirely. A ring suits stores that already use one, such as Cassandra.",
+   "follow_ups": [
+    {
+     "q": "What order of steps keeps reads correct during each move?",
+     "a": "Copy the partition's rows to the new node, stream the changes made during the copy, briefly fence writes on the old owner, apply the last changes, then update the routing map and resume. Routing changes only after the data is in place; otherwise reads land on a node that lacks the rows."
+    },
+    {
+     "q": "Does hashing help with one patient or hospital that gets huge traffic?",
+     "a": "No. Hashing spreads different keys, but every row with the same key still lands on one partition. A key with outsized load needs a different routing key, a suffix that splits it into sub-keys, or caching in front. The chapter's advice to size partitions by load applies to that single key too."
+    }
+   ]
+  },
+  {
+   "title": "Consistent lookups through a global index",
+   "concept": "Read atomic isolation and RAMP",
+   "page": 431,
+   "situation": "A large government citizen-services portal stores 15 crore user profiles hash-partitioned by user_id over 40 partitions, plus a global index by mobile number held on other partitions. Writes run at about 1,000 per second and lookups by mobile at about 20,000 per second. Roughly 0.2% of lookups find an index entry whose profile row is missing or older, so citizens see 'account not found' right after signing up.",
+   "question": "How do you make the index entry and the profile row read consistently, without slowing every lookup?",
+   "approaches": [
+    {
+     "name": "Distributed transaction for both writes",
+     "how": "Write the profile row and its index entry in one cross-partition transaction, using 2PC over replicated partitions, and serve lookups from a single snapshot timestamp across both partitions. A reader then sees both writes or neither, and each of the 1,000 writes per second pays one extra commit round.",
+     "pros": "Strong, easy-to-explain guarantee; built into distributed SQL databases with global indexes.",
+     "cons": "Every sign-up and mobile change pays a 2PC round; reads must use snapshot timestamps on both partitions.",
+     "seen_in": "Global secondary indexes in Spanner, CockroachDB and YugabyteDB"
+    },
+    {
+     "name": "RAMP-style read atomic writes",
+     "how": "Each write places invisible new versions on both partitions, then makes them visible, attaching metadata that names the sibling key and version. A reader that finds index entry version 7 but profile version 5 learns from the metadata that version 7 also wrote the profile, and fetches profile version 7 directly in a second round.",
+     "pros": "No locks; readers and writers never wait on each other; the second round happens only during rare races.",
+     "cons": "Few off-the-shelf databases offer it; old versions must be kept while readers run; not serializable.",
+     "seen_in": "RAMP research prototypes; the chapter's coordination-avoidance example (illustrative for production)"
+    },
+    {
+     "name": "Async index with read-side check",
+     "how": "Write the profile first and update the index asynchronously from a change stream. On lookup, fetch the profile the index points to and check that its mobile number still matches; if the entry or the row is missing, retry briefly or fall back to a slower path before showing 'not found'.",
+     "pros": "Cheapest writes; works on almost any store; simple to reason about operationally.",
+     "cons": "Only eventual consistency; short 'not found' windows remain; retries add tail latency.",
+     "seen_in": "Eventually consistent global secondary indexes, such as DynamoDB global secondary indexes"
+    },
+    {
+     "name": "Partition-local index, scatter-gather",
+     "how": "Keep each index entry on the same partition as its profile, so both commit in one local transaction. A lookup by mobile number is sent to all 40 partitions in parallel and the answers are merged, so the expensive work moves from writes to reads.",
+     "pros": "Atomic writes with no distributed protocol; always consistent within a partition.",
+     "cons": "20,000 lookups become 8 lakh partition requests per second; tail latency is set by the slowest partition.",
+     "seen_in": "Local secondary indexes in Cassandra; per-shard indexes in Elasticsearch"
+    }
+   ],
+   "recommended": "Lookups outnumber writes 20 to 1, so scatter-gather multiplies the expensive side and is ruled out. If the store already supports cross-partition transactions, putting both writes in one transaction costs only 1,000 commit rounds per second and gives clean semantics. On a store without them, an async index with a verify-and-retry step removes nearly all visible errors cheaply, because the race window is short. RAMP is the elegant choice when you build your own storage layer and want atomic visibility without locks.",
+   "follow_ups": [
+    {
+     "q": "In the chapter's terms, what anomaly are citizens seeing?",
+     "a": "A fractured read: the reader observes one of a transaction's writes (the index entry) but not the other (the profile). Read atomic isolation forbids it. The fix is atomic visibility for both writes, or a read-side check that hides the half-applied state until it completes."
+    },
+    {
+     "q": "Would snapshot isolation alone fix it?",
+     "a": "Yes, if both writes commit in one transaction and both partitions are read at the same snapshot timestamp: the reader then sees both or neither. Reading each partition at its own latest time would not help, because the two reads could still straddle the write."
+    }
+   ]
+  }
+ ],
+ "field_notes": [
+  {
+   "title": "Orphaned prepared transactions holding row locks",
+   "concept": "Coordinator crash: why 2PC blocks",
+   "page": 413,
+   "source": "common production pattern (illustrative); the risk is described in PostgreSQL's public documentation",
+   "what_happened": "After the application-side transaction manager crashed, a database was left with several transactions in the prepared state. Updates to a handful of account rows hung, and routine cleanup could not reclaim dead rows in those tables. No client session looked active, so the locks seemed to have no owner.",
+   "why": "A prepared transaction is a cohort that has voted yes: it must keep its work and locks until the coordinator says commit or abort. With the coordinator's decision unavailable, the database cannot decide alone. That is 2PC blocking, seen from the operator's chair.",
+   "fix": "Operators listed prepared transactions (pg_prepared_xacts in PostgreSQL), checked the coordinator's log for each, and ran COMMIT PREPARED or ROLLBACK PREPARED. PostgreSQL's documentation advises keeping max_prepared_transactions at zero unless a real transaction manager uses it.",
+   "lesson": "Alert on old prepared transactions and keep a durable coordinator log; in-doubt work never resolves itself."
+  },
+  {
+   "title": "Nodes shut themselves down over clock drift",
+   "concept": "TrueTime and commit wait",
+   "page": 421,
+   "source": "documented behaviour of Spanner-derived open-source databases (public documentation); trigger illustrative",
+   "what_happened": "Operators of a distributed SQL cluster saw a node exit on its own, logging that its clock was too far from its peers. The cause was a virtual machine whose time-sync service had stopped, letting its clock drift by hundreds of milliseconds (illustrative trigger).",
+   "why": "Without atomic clocks, these databases assume a configured maximum clock offset (CockroachDB documents 500 ms by default) and depend on it to order transactions. A node outside that bound could hand out timestamps that break real-time order, so the database prefers losing the node to serving inconsistent data.",
+   "fix": "Run reliable time sync against good sources, alert on offsets far below the configured limit, and keep the limit identical on every node.",
+   "lesson": "Clock bounds are part of correctness; monitor time sync as seriously as disks and memory."
+  },
+  {
+   "title": "Hot partitions in a chat message store",
+   "concept": "Partitioning: ranges, hashes, modulo",
+   "page": 423,
+   "source": "public engineering blog posts of a large chat platform (2017 and 2023)",
+   "what_happened": "The platform stored messages in Cassandra, partitioned by channel and time bucket. Very large, busy communities concentrated reads on a few partitions, and the replicas holding them slowed down; latency then spread to unrelated traffic as requests queued behind those nodes.",
+   "why": "Hashing spreads different keys across nodes, but all traffic for one partition key still lands on the same replicas. A few keys with outsized load turned their nodes into hotspots, which is the chapter's point about sizing partitions by load, not just by key count.",
+   "fix": "The team put a service layer in front of the database that routed by channel and merged identical concurrent requests into one query, and later moved to a different Cassandra-compatible engine.",
+   "lesson": "Hashing balances keys, not traffic; plan for hot keys with coalescing, caching or key splitting."
+  },
+  {
+   "title": "Dual write lost half the outcome",
+   "concept": "All or nothing, across machines",
+   "page": 405,
+   "source": "common production pattern (illustrative)",
+   "what_happened": "A service committed each order to its database and then published an 'order placed' message to a broker. During a broker restart, a few hundred publishes failed after their database commits had succeeded. Fulfilment never saw those orders until customers complained days later.",
+   "why": "Two separate systems were updated with no atomic commitment between them. The database write was durable and the message was not, leaving a half-applied outcome: exactly the state atomic commitment exists to prevent.",
+   "fix": "Write the event into an outbox table in the same local transaction as the order, publish from the outbox with retries, and make consumers idempotent by order ID.",
+   "lesson": "Two writes to two systems are never atomic by luck; use one local transaction plus an outbox."
+  },
+  {
+   "title": "Routing switched before the copy finished",
+   "concept": "Partitioning: ranges, hashes, modulo",
+   "page": 423,
+   "source": "common production pattern (illustrative)",
+   "what_happened": "During a shard split, the routing map was updated as soon as the bulk copy started, to spread load early. For about twenty minutes, reads for keys not yet copied returned 'not found', and some late writes landed on the old shard after the new one had taken over.",
+   "why": "The chapter's rule is to relocate data first and change cluster metadata second. Flipping routing early created an empty owner for some keys and two writable owners for others.",
+   "fix": "Copy, catch up from the change stream, briefly fence writes on the old owner, flip routing, and compare row counts or checksums before deleting the old copy.",
+   "lesson": "Data first, routing second, and fence the old owner during cutover."
+  }
+ ],
+ "qa": [
+  {
+   "level": "basic",
+   "q": "What is a distributed transaction, in one breath?",
+   "a": "A group of changes spread over several nodes or partitions that must all become visible together or not at all. Because those nodes crash and recover independently, local logs and locks are not enough: they need an atomic commitment protocol so that every participant durably applies the change, or every participant discards it.",
+   "page": 404
+  },
+  {
+   "level": "basic",
+   "q": "What are the two phases of two-phase commit?",
+   "a": "Prepare: the coordinator sends the transaction, each cohort executes its part, makes it durable but invisible, and votes yes or no. Commit or abort: if every vote is yes, the coordinator logs and sends Commit; if any vote is no or missing, it sends Abort to all. The second phase only flips visibility, because the work is already durable.",
+   "page": 407
+  },
+  {
+   "level": "basic",
+   "q": "What does it mean that 2PC is a blocking protocol?",
+   "a": "If the coordinator dies after the cohorts voted yes but before any of them heard the decision, none can commit or abort on its own. They keep their locks and wait for the coordinator to come back, or for a replacement to collect votes again. Meanwhile any other transaction needing those rows waits too.",
+   "page": 413
+  },
+  {
+   "level": "basic",
+   "q": "What does three-phase commit add, and where does it break?",
+   "a": "It adds a Prepare step between voting and committing, plus timeouts on the cohorts: a cohort that is not yet prepared aborts on timeout, and once everyone is prepared the cohorts commit. That avoids blocking, but only in a synchronous network. Under a partition some cohorts commit and others abort, which is split brain.",
+   "page": 414
+  },
+  {
+   "level": "basic",
+   "q": "What does Calvin's sequencer do?",
+   "a": "It is the entry point for every transaction. It collects transactions into short epochs, about 10 milliseconds in the original paper, and each batch is agreed and replicated with Paxos or through a leader. That agreed batch fixes the global order, so every replica later executes the same transactions in the same order without further coordination.",
+   "page": 417
+  },
+  {
+   "level": "basic",
+   "q": "What is TrueTime?",
+   "a": "Spanner's clock API. Instead of one timestamp it returns an interval with an explicit uncertainty bound, meaning the true time lies somewhere inside it. Spanner uses that bound to wait deliberately before exposing a commit, so that transaction timestamps can be trusted to follow real-time order.",
+   "page": 420
+  },
+  {
+   "level": "basic",
+   "q": "Why is hash(key) mod N a poor choice for a growing cluster?",
+   "a": "It spreads keys evenly, but the owner of almost every key depends on N. When you go from N to N plus one nodes, most keys get a different remainder, so most of the data must move across the network. Consistent hashing exists to cut that movement to roughly the new node's fair share.",
+   "page": 424
+  },
+  {
+   "level": "deeper",
+   "q": "Why can't a cohort that voted yes simply abort when it times out?",
+   "a": "A yes vote is a promise never to back out; only the coordinator may abort from that point. The coordinator may already have logged Commit and told another cohort, which then made the change visible. If this cohort aborted on its own, the transaction would be committed in one place and rolled back in another, breaking atomicity.",
+   "page": 410
+  },
+  {
+   "level": "deeper",
+   "q": "Why does Calvin need read and write sets known before execution?",
+   "a": "Workers use the sets to decide which nodes are active participants, which local records to read, and where to forward them, all before running anything. Deterministic execution also depends on every replica knowing exactly what a transaction touches. A transaction that must read data to discover what it will write does not fit that model natively.",
+   "page": 418
+  },
+  {
+   "level": "deeper",
+   "q": "Walk me through a Spanner multi-shard commit.",
+   "a": "Each participant shard's Paxos leader takes write locks, picks a prepare timestamp above any earlier one, and logs a prepare record through Paxos. The coordinator chooses a commit timestamp above all prepare timestamps, logs it through Paxos, and waits until that timestamp is surely past by TrueTime. Then it tells the client and the leaders, which log the commit and release locks.",
+   "page": 421
+  },
+  {
+   "level": "deeper",
+   "q": "Why are Spanner's single-shard transactions much cheaper?",
+   "a": "One Paxos group already orders and replicates everything inside its shard, and its leader's lock table gives isolation. So a single-shard transaction never consults the transaction manager or runs a cross-shard 2PC round. That is why schema design tries to keep data that changes together in the same shard.",
+   "page": 422
+  },
+  {
+   "level": "deeper",
+   "q": "How does consistent hashing limit data movement?",
+   "a": "Hash values form a ring, and each node owns the arc from its predecessor's position up to its own. A joining node takes part of one neighbour's arc and a leaving node hands its arc to its successor; nobody else changes. With K keys and n nodes, a resize moves about K divided by n keys rather than nearly all of them.",
+   "page": 425
+  },
+  {
+   "level": "deeper",
+   "q": "How does a Percolator transaction get finished if its client crashes?",
+   "a": "Every lock points to the transaction's primary lock. A later transaction that meets a leftover lock checks the primary: if the primary has already become a write record, the transaction committed, so it rolls the remaining cells forward. If the primary is still locked, the Percolator paper (extra context) has it roll the transaction back. The primary is the single switch.",
+   "page": 428
+  },
+  {
+   "level": "deeper",
+   "q": "What is a fractured read, and how does RAMP prevent it?",
+   "a": "A fractured read sees only some of another transaction's writes, for example the new value of x with the old value of y. RAMP attaches metadata to each write naming its siblings. A reader that spots a newer sibling it has not seen fetches that exact version in a second round, so it sees all of the transaction's writes or none, without locks.",
+   "page": 431
+  },
+  {
+   "level": "senior",
+   "q": "An architect proposes 2PC across two microservices. How do you respond?",
+   "a": "I ask whether the two databases really must change atomically. 2PC works, but the coordinator becomes a blocking point that holds locks in both services if it dies, and it couples their deploys and database settings. Usually I prefer one local transaction plus an outbox, idempotent consumers and reconciliation. If true atomicity matters, put both tables in one database or a distributed SQL store.",
+   "page": 413
+  },
+  {
+   "level": "senior",
+   "q": "3PC is non-blocking. Why do modern systems use consensus-backed 2PC instead?",
+   "a": "3PC buys non-blocking by trusting timeouts, which is only safe when messages are never lost. Real networks partition, and then 3PC can commit on one side and abort on the other. Replicating the coordinator and each participant with Paxos or Raft removes 2PC's single point of blocking while keeping safety, at the cost of more machinery.",
+   "page": 433
+  },
+  {
+   "level": "senior",
+   "q": "Calvin or Spanner for a high-contention inventory service?",
+   "a": "If transactions are short and their keys are known up front, like decrementing a stock counter, Calvin-style ordering shines: the batch order decides winners, there is no 2PC during execution, and failures replay rather than abort. If the logic is interactive, with reads deciding writes, Spanner-style locking is easier to program, but hot rows serialise behind locks plus commit wait.",
+   "page": 417
+  },
+  {
+   "level": "senior",
+   "q": "How would you explain the cost of external consistency to a product owner?",
+   "a": "We promise that if one action finishes before another starts, everyone sees them in that order, worldwide. To keep that promise, each cross-shard write waits out the clock uncertainty and runs an extra commit round, adding milliseconds to tens of milliseconds. Reads stay cheap. If the product tolerates slightly stale order, we can relax it and save write latency.",
+   "page": 422
+  },
+  {
+   "level": "senior",
+   "q": "When is snapshot isolation not enough, and what do you do about it?",
+   "a": "When an invariant spans rows that different transactions write, such as total bookings across rows staying within capacity. Under snapshot isolation each transaction checks a consistent snapshot, writes a different row, and both commit: write skew. I either make the invariant live in one row both must update, so first committer wins, or run that workflow under serializable isolation.",
+   "page": 427
+  },
+  {
+   "level": "senior",
+   "q": "How do you use I-Confluence in a design review?",
+   "a": "I go through each invariant and ask whether two valid replicas that changed independently can always be merged into a valid state. Adding records or recording likes usually can, so they need no coordination. 'Balance never below zero' or 'unique username' cannot, so only those paths get coordination. The review ends with coordination where it is needed, not everywhere.",
+   "page": 430
+  },
+  {
+   "level": "senior",
+   "q": "How do you pick a partitioning scheme for a table expected to grow ten times?",
+   "a": "First the routing key: one present in most queries, with no single key carrying outsized load. Then a placement that grows cheaply: auto-splitting ranges in a distributed database, or many fixed logical partitions mapped to nodes (extra context), so growth moves whole partitions instead of rehashing. Finally a cutover runbook: copy the data, catch up, then switch routing.",
+   "page": 423
   }
  ]
 }
