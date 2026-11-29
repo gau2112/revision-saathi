@@ -11,7 +11,7 @@ ch04 | 4. Implementing B-Trees | pp. 111-140 | 5108 words | status: done 2026-11
 ch05 | 5. Transaction Processing and Recovery | pp. 141-189 | 11082 words | status: done 2026-11-29 (14 steps, 45 cards, 3 hands-on)
 ch06 | 6. B-Tree Variants | pp. 190-219 | 5644 words | status: done 2026-11-29 (12 steps, 39 cards, 3 hands-on)
 ch07 | 7. Log-Structured Storage | pp. 220-277 | 12512 words | status: done 2026-11-29 (14 steps, 45 cards, 3 hands-on)
-ch08 | 8. Introduction and Overview | pp. 278-313 | 8809 words | status: todo
+ch08 | 8. Introduction and Overview | pp. 278-313 | 8809 words | status: done 2026-11-29 (13 steps, 44 cards, 3 hands-on)
 ch09 | 9. Failure Detection | pp. 314-326 | 2770 words | status: todo
 ch10 | 10. Leader Election | pp. 327-339 | 2854 words | status: todo
 ch11 | 11. Replication and Consistency | pp. 340-380 | 10136 words | status: todo
