@@ -1,0 +1,876 @@
+{
+ "id": "ch02",
+ "title": "B-Tree Basics",
+ "pages": [
+  56,
+  85
+ ],
+ "minutes": 35,
+ "big_idea": "Disks move whole blocks and seeks are expensive, so a good disk tree has high fanout and low height. B-Trees pack many sorted keys into each node, find items with one root-to-leaf walk, and keep balance through splits and merges.",
+ "why_it_matters": "Most relational and many other databases index with B+-Trees, so understanding them explains index cost, range scans, insert hot spots and bloat. It is core material for storage and index-design interviews.",
+ "eli5": "Think of a huge library with a catalogue room. You do not scan every card: you pick a cabinet, then a shelf, then a drawer, then a card. Each choice rules out most of the library. A B-Tree is that catalogue, with each drawer holding many cards so you walk only a few steps. When a drawer overflows, the librarian splits it into two and adds a label above. When drawers get nearly empty, they are combined.",
+ "walkthrough": [
+  {
+   "concept": "Why trees, and why in place",
+   "section": "Chapter intro",
+   "page": 56,
+   "explain": "Mutable storage structures usually update records right where they sit in the file, rather than writing a new copy. The B-Tree is the most popular of these and sits behind many open source databases. It dates from 1971 and had many variants by 1979. To see why it exists, the chapter first looks at ordinary search trees (binary trees, 2-3-trees, AVL trees) and asks why they do not suit disks. For simplicity the chapter assumes one key maps to one record at one location, although real engines may keep several versions of a record.",
+   "example": "A customer table where an address change overwrites the row in its existing page is an in-place update.",
+   "pitfall": "Assuming one key always means one stored version; engines with versioning keep several.",
+   "remember": "B-Trees are the default mutable, in-place structure, built to fix what ordinary trees get wrong on disk."
+  },
+  {
+   "concept": "Binary search trees in a nutshell",
+   "section": "Binary Search Trees",
+   "page": 57,
+   "explain": "A binary search tree (BST) is a sorted in-memory structure. Each node holds a key, a value and two child pointers. One root sits at the top. The rule at every node: everything in the left subtree is smaller than the node key, everything in the right is larger. So one comparison throws away a whole side. Following left pointers reaches the smallest key, right pointers the largest. A search can stop early at a higher level if the key is found there. Because the rule always holds, each step narrows the search, which is the source of the logarithmic speed.",
+   "example": "Looking up 42 in a BST: compare with the root 50, go left; compare with 30, go right; found 42.",
+   "diagram": "        50\n       /  \\\n     30    70\n    /  \\     \\\n  20   42     90\nleft < node < right",
+   "pitfall": "Thinking a BST is a disk structure; the chapter introduces it as an in-memory one.",
+   "remember": "A BST splits the key range in two at every node, so each step halves the search."
+  },
+  {
+   "concept": "Balancing and rotation",
+   "section": "Tree Balancing",
+   "page": 59,
+   "explain": "Inserts arrive in no particular order, so a BST can grow long on one side. In the worst case it becomes a chain that behaves like a linked list, and lookups degrade from logarithmic to linear (O(N)). A balanced tree has height about log2 N and its two subtrees differ in height by at most one. To keep balance, the tree is repaired after changes. One method is rotation: when a branch has two consecutive single-child nodes, the middle node (the pivot) moves up one level and its old parent becomes its child. Without this, insertion order decides the shape of the tree.",
+   "example": "Inserting 1, 2, 3, 4, 5 in order into a plain BST gives a straight line of five nodes.",
+   "diagram": "Chain (bad)        Rotated (good)\n1                    2\n \\                  / \\\n  2                1   3\n   \\\n    3",
+   "pitfall": "Believing the all-on-one-side case is too unlikely to matter; even partial skew slows searches.",
+   "remember": "Unbalanced trees degrade to O(N); balancing after each change keeps lookups at O(log N)."
+  },
+  {
+   "concept": "Why BSTs fail on disk",
+   "section": "Trees for Disk-Based Storage",
+   "page": 61,
+   "explain": "Binary trees have fanout two: each node has at most two children (fanout is the maximum number of children per node). That causes two disk problems. First, locality: nodes are created in random order, so a child may sit on a different page than its parent, and nearly every comparison can mean a seek. Second, height: with fanout two, height is log2 of the item count, so finding a key needs that many seeks and transfers. Low fanout also forces frequent rebalancing, moving nodes and updating pointers. Two-three-trees and similar low-fanout trees share the problem. So a disk tree needs high fanout and low height, which move in opposite directions.",
+   "example": "For about a million keys a balanced BST is roughly 20 levels deep; naively that is up to 20 disk seeks per lookup.",
+   "diagram": "fanout 2:    height ~ log2 N    (many seeks)\nfanout 100:  height ~ log100 N  (few seeks)\nhigher fanout -> fewer nodes -> lower height",
+   "pitfall": "Treating 'same big-O' as 'same cost'; on disk the constant, a seek, dominates.",
+   "remember": "On disk we want high fanout and low height; binary trees give neither."
+  },
+  {
+   "concept": "How HDDs and SSDs behave",
+   "section": "Disk-Based Structures",
+   "page": 64,
+   "explain": "Design follows the hardware. On a spinning disk, the costly part is positioning the head (a seek); once positioned, reading contiguous bytes is cheap, hence the praise for sequential I/O. The smallest transfer is a sector (512 bytes to 4 KB). An SSD has no moving parts, but its smallest read or write is a page (about 2-16 KB), and pages must be written into erased cells. Erasing happens a whole block (64-512 pages) at a time. The flash translation layer maps page IDs to physical places and runs garbage collection, moving live pages and erasing blocks. Both device types are accessed block-wise, so reading one word fetches a whole block. On SSDs random versus sequential matters less, but garbage collection can hurt random, unaligned writes.",
+   "example": "Updating one byte on an SSD still rewrites a page; if the block has no free pages, the controller may have to relocate live pages first.",
+   "pitfall": "Assuming SSDs make access patterns irrelevant; block size, writes and garbage collection still matter.",
+   "remember": "All disks move whole blocks, so data structures must be built around block-sized reads."
+  },
+  {
+   "concept": "Designing structures for blocks",
+   "section": "On-Disk Structures",
+   "page": 67,
+   "explain": "Since a block is fetched anyway, a disk structure should use every byte of it. On disk, a pointer is not a memory address: you compute offsets and follow them explicitly, often precomputed when written. Long chains of dependent pointers add complexity, so keep pointers few and their spans short. The aims are fewer disk accesses through better locality, a compact internal layout and fewer pointers leaving a page. Paged binary trees pack several nodes into a page, which helps locality, but balancing still means reorganising pages and updating pointers, especially for random inserts. B-Trees combine the ideas: higher fanout, lower height, fewer pointers and less frequent balancing.",
+   "example": "A node stored as one 4 KB page holding about 100 keys is cheaper to traverse than 100 separate binary nodes scattered over disk.",
+   "pitfall": "Believing paged binary trees solve the problem; maintenance and balancing remain hard.",
+   "remember": "Disk structures win by cutting block fetches and out-of-page pointers."
+  },
+  {
+   "concept": "B-Tree shape and B+-Trees",
+   "section": "Ubiquitous B-Trees",
+   "page": 69,
+   "explain": "A B-Tree is like a library catalogue: pick the cabinet, then shelf, then drawer, then card. Each node holds up to N sorted keys and N+1 child pointers. The root has no parent, leaves have no children, and internal nodes link them. Node and page are used interchangeably. Occupancy is how full a node is relative to its capacity. Because keys are sorted, binary search works inside a node, and since a node holds dozens or hundreds of keys, one disk read per level is enough. Point queries (equals) and range queries (less than, greater than) are both efficient. The version everybody means today is the B+-Tree: values live only in leaves, and internal nodes hold just separator keys. So all data operations touch leaves, and affect higher levels only on splits and merges.",
+   "example": "Finding one key among 4 billion needs only about 32 comparisons, and just a few page reads when each page holds hundreds of keys.",
+   "diagram": "          [ 20 | 40 ]            root\n         /     |      \\\n   [5|10]   [25|30]   [45|50]    internal\n    |  |  |   | | |    | | |\n   leaves hold the values, linked to siblings",
+   "pitfall": "Reading B-Tree as the original variant; most systems, including InnoDB, mean the B+-Tree.",
+   "remember": "B+-Trees keep values only in leaves, with sorted separator keys above guiding the search."
+  },
+  {
+   "concept": "Separator keys and tree growth",
+   "section": "Separator Keys",
+   "page": 74,
+   "explain": "Separator keys (also index entries or divider cells) split the tree into subtrees, each owning a key range. The first pointer leads to keys below the first separator, the last to keys at or above the last separator, and each pointer between covers a range between two neighbours. Leaves often have sibling pointers, sometimes both ways, so a range scan moves along the leaf level without climbing back to the parent. A key difference from binary trees: B-Trees grow from the bottom up. Leaves fill and split, which adds internal nodes and eventually height. Nodes keep spare room for future inserts, so utilisation can fall to 50% but is usually higher, and that does not hurt performance.",
+   "example": "A node with separators 20 and 40 sends key 15 left, key 25 to the middle pointer and key 40 to the right pointer.",
+   "pitfall": "Putting the equal key on the wrong side; a key equal to a separator goes right.",
+   "remember": "Separator keys carve key ranges per child; the tree grows upward, not downward."
+  },
+  {
+   "concept": "Lookup and its two complexities",
+   "section": "B-Tree Lookup Complexity and Algorithm",
+   "page": 76,
+   "explain": "A lookup is a single root-to-leaf walk. In each node, binary search finds the separator that picks the child; repeat until the leaf, where the key is found or its predecessor shows it is absent. Early levels are coarse and later ones are finer. Point queries stop there; range scans start at the nearest key and follow sibling pointers until the range ends. Two costs are counted separately. Block transfers: log base N of M, equal to the height. Comparisons: log base 2 of M, as each comparison halves the search within a node. Textbooks write both as log M because the base is only a constant factor. For disks, the base-N number is the one that matters.",
+   "example": "With 100 keys per node and 1 billion items, about 5 page reads, yet around 30 comparisons in memory.",
+   "pitfall": "Quoting 'log M' without saying whether it counts page reads or comparisons.",
+   "remember": "Page reads scale with log base fanout; comparisons scale with log base 2."
+  },
+  {
+   "concept": "Node splits on insert",
+   "section": "B-Tree Node Splits",
+   "page": 79,
+   "explain": "An insert locates the target leaf with the lookup algorithm and adds the key there. If the node overflows, meaning it would exceed N key-value pairs (or N+1 pointers for non-leaf nodes), it splits. Four steps: allocate a new node; move half the elements into it; put the new element into the proper half, guided by the separator rule; add a separator key and pointer for the new node to the parent. The promoted key is the split point. If the parent is now full, it splits too, and this can cascade to the root. A root split creates a new root and raises the height by one; that is the only way height grows. In leaf splits keys move with their values.",
+   "example": "A full leaf [1,3,5,7] receives 6: it splits into [1,3] and [5,6,7], and 5 goes up to the parent.",
+   "diagram": "full leaf [1 3 5 7] + insert 6\n      parent [..| 5 |..]   <- 5 promoted\n          /        \\\n   [1 3]            [5 6 7]",
+   "pitfall": "Thinking the tree gets taller whenever a node splits; only a root split adds a level.",
+   "remember": "Overflow splits a node in two; splits can cascade, and only a root split adds height."
+  },
+  {
+   "concept": "Node merges on delete",
+   "section": "B-Tree Node Merges",
+   "page": 82,
+   "explain": "A delete finds the leaf and removes the key and value. If neighbouring nodes become too empty (underflow), they may merge. Two siblings merge if they share a parent and their combined contents fit in one node. If they do not fit, keys are redistributed between them instead (rebalancing). Merge steps, after removal: copy all elements from the right node into the left; remove the right node's pointer from the parent (for non-leaf merges, demote the separator from the parent); free the right node. Merges can also propagate to the root, and a merge forming a new root reduces height. Rebalancing is a technique that reduces how many splits and merges happen.",
+   "example": "Two sibling leaves holding 2 and 3 pairs, in a tree with capacity 6, merge into one leaf of 5 pairs; with capacity 4 they would be rebalanced instead.",
+   "pitfall": "Merging whenever a node is half empty, even if the combined contents would not fit.",
+   "remember": "Underflow triggers a merge if contents fit, otherwise a redistribution between siblings."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Binary search tree vs B-Tree",
+   "page": 61,
+   "options": [
+    {
+     "name": "Binary search tree",
+     "good": "Simple; fine in memory; one key per node",
+     "bad": "Fanout 2 means tall trees, poor locality and frequent rebalancing",
+     "use_when": "The data fits in memory"
+    },
+    {
+     "name": "B-Tree (B+-Tree)",
+     "good": "High fanout, low height, few seeks, less frequent balancing",
+     "bad": "More complex nodes; space reserved for growth",
+     "use_when": "Data lives on block storage"
+    }
+   ]
+  },
+  {
+   "topic": "B-Tree vs B+-Tree",
+   "page": 73,
+   "options": [
+    {
+     "name": "B-Tree (values at any level)",
+     "good": "A hit may end the search early at a higher level",
+     "bad": "Less room for keys per internal node; lower fanout",
+     "use_when": "Reading classic textbook variants"
+    },
+    {
+     "name": "B+-Tree (values in leaves)",
+     "good": "Internal nodes are compact, so fanout rises; leaf links give cheap range scans",
+     "bad": "Every lookup walks to a leaf",
+     "use_when": "Practically all database indexes"
+    }
+   ]
+  },
+  {
+   "topic": "Merge vs rebalance after underflow",
+   "page": 82,
+   "options": [
+    {
+     "name": "Merge siblings",
+     "good": "Frees a node, reclaims space",
+     "bad": "Parent loses a pointer; can cascade",
+     "use_when": "Combined contents fit in one node"
+    },
+    {
+     "name": "Redistribute keys",
+     "good": "No structural change above; avoids later splits",
+     "bad": "Parent separator must be updated",
+     "use_when": "Contents do not fit in one node"
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Binary search tree",
+   "meaning": "Sorted in-memory tree; each node has a key, value and two children, smaller keys left, larger right.",
+   "page": 57
+  },
+  {
+   "term": "Fanout",
+   "meaning": "Maximum number of children a node may have; high fanout makes a tree shorter.",
+   "page": 61
+  },
+  {
+   "term": "Balanced tree",
+   "meaning": "Height about log2 N, with sibling subtree heights differing by at most one.",
+   "page": 59
+  },
+  {
+   "term": "Rotation",
+   "meaning": "Rebalancing step that lifts the middle node of a lopsided branch above its parent.",
+   "page": 60
+  },
+  {
+   "term": "Sector",
+   "meaning": "Smallest transfer unit of a spinning disk, typically 512 bytes to 4 KB.",
+   "page": 64
+  },
+  {
+   "term": "Erase block",
+   "meaning": "SSD unit that must be erased as a whole; contains many pages.",
+   "page": 65
+  },
+  {
+   "term": "Flash Translation Layer",
+   "meaning": "SSD controller component mapping page IDs to physical places and running garbage collection.",
+   "page": 66
+  },
+  {
+   "term": "Block device",
+   "meaning": "OS abstraction that reads and writes whole blocks, hiding the disk's internal structure.",
+   "page": 66
+  },
+  {
+   "term": "Paged binary tree",
+   "meaning": "Binary tree whose nodes are grouped into disk pages to improve locality.",
+   "page": 67
+  },
+  {
+   "term": "Point query",
+   "meaning": "Query using equality to locate a single item.",
+   "page": 70
+  },
+  {
+   "term": "Range query",
+   "meaning": "Query using comparison predicates to fetch several items in key order.",
+   "page": 70
+  },
+  {
+   "term": "Occupancy",
+   "meaning": "How full a node is relative to its capacity.",
+   "page": 73
+  },
+  {
+   "term": "B+-Tree",
+   "meaning": "B-Tree variant keeping values only in leaves; internal nodes hold separator keys.",
+   "page": 73
+  },
+  {
+   "term": "Separator key",
+   "meaning": "Key in an internal node that splits the tree into subtrees; also called index entry or divider cell.",
+   "page": 74
+  },
+  {
+   "term": "Sibling pointer",
+   "meaning": "Leaf-to-leaf link letting range scans move sideways without visiting the parent.",
+   "page": 74
+  },
+  {
+   "term": "Overflow",
+   "meaning": "A node needing to hold more entries than its capacity, which triggers a split.",
+   "page": 79
+  },
+  {
+   "term": "Split point",
+   "meaning": "Index where a full node is divided; its key is promoted to the parent.",
+   "page": 79
+  },
+  {
+   "term": "Promoted key",
+   "meaning": "Separator key pushed up to the parent when a node splits.",
+   "page": 79
+  },
+  {
+   "term": "Underflow",
+   "meaning": "A node's occupancy falling under a threshold, which leads to a merge or redistribution.",
+   "page": 82
+  },
+  {
+   "term": "Rebalancing",
+   "meaning": "Moving keys between sibling nodes to avoid a split or merge.",
+   "page": 84
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "Why do mutable storage structures usually update in place?",
+   "back": "Records are changed directly at their location in the data file, with no new copy. This is the opposite of the immutable, append-style approach from Ch 1.",
+   "page": 56,
+   "tag": "basics"
+  },
+  {
+   "type": "basic",
+   "front": "What invariant does every binary search tree node keep?",
+   "back": "Every key in the left subtree is smaller than the node key, and every key in the right subtree is larger. That lets each comparison discard one side.",
+   "page": 57,
+   "tag": "bst"
+  },
+  {
+   "type": "basic",
+   "front": "Why can a plain BST become as slow as a linked list?",
+   "back": "Insert order decides its shape. Sorted inserts push every node to one side, so height reaches N and lookup becomes O(N) instead of O(log N).",
+   "page": 59,
+   "tag": "bst"
+  },
+  {
+   "type": "basic",
+   "front": "What is a rotation in tree balancing?",
+   "back": "A local repair: the middle node (the pivot) of a lopsided branch moves up one level and its old parent becomes its child, shortening the branch.",
+   "page": 60,
+   "tag": "bst"
+  },
+  {
+   "type": "basic",
+   "front": "Why is a BST a poor on-disk structure?",
+   "back": "Fanout is only two, so the tree is tall (many seeks), neighbouring nodes are not stored together, and frequent balancing moves nodes and updates pointers.",
+   "page": 61,
+   "tag": "bst-disk"
+  },
+  {
+   "type": "basic",
+   "front": "What two properties should a disk-friendly tree have?",
+   "back": "High fanout, so neighbouring keys sit together, and low height, so few seeks are needed. They are linked: higher fanout means fewer nodes and a lower tree.",
+   "page": 61,
+   "tag": "bst-disk"
+  },
+  {
+   "type": "basic",
+   "front": "Fanout vs height: how are they related?",
+   "back": "Inversely. More children per node means fewer nodes are needed overall, so the tree has fewer levels.",
+   "page": 61,
+   "tag": "bst-disk"
+  },
+  {
+   "type": "basic",
+   "front": "Why is sequential I/O cheap on an HDD?",
+   "back": "The expensive part is moving the head and waiting for rotation. Once positioned, contiguous bytes stream cheaply, so seeks, not bytes, dominate cost.",
+   "page": 64,
+   "tag": "hardware"
+  },
+  {
+   "type": "basic",
+   "front": "What is the smallest unit an SSD can write, and the smallest it can erase?",
+   "back": "Write or read: a page (a few KB). Erase: a whole block of many pages, so changing data may mean moving pages around.",
+   "page": 65,
+   "tag": "hardware"
+  },
+  {
+   "type": "basic",
+   "front": "What does the Flash Translation Layer do?",
+   "back": "It maps page IDs to physical locations, tracks empty, written and discarded pages, and runs garbage collection by relocating live pages and erasing blocks.",
+   "page": 66,
+   "tag": "hardware"
+  },
+  {
+   "type": "basic",
+   "front": "Why must disk structures think in blocks?",
+   "back": "The OS block device abstraction reads the whole block even for one word. So the layout should make that whole block useful.",
+   "page": 66,
+   "tag": "hardware"
+  },
+  {
+   "type": "basic",
+   "front": "How does an on-disk pointer differ from an in-memory one?",
+   "back": "You manage the layout yourself: compute target offsets, often precomputed when written, and follow them explicitly. Fewer and shorter pointers mean simpler structures.",
+   "page": 67,
+   "tag": "on-disk"
+  },
+  {
+   "type": "basic",
+   "front": "What is the weakness of paged binary trees?",
+   "back": "Grouping nodes into pages helps locality, but pointers between nodes remain, and balancing still forces page reorganisation and pointer updates, especially with random inserts.",
+   "page": 67,
+   "tag": "on-disk"
+  },
+  {
+   "type": "basic",
+   "front": "B-Tree vs binary search tree: what is the main difference?",
+   "back": "A B-Tree node holds many sorted keys and many children (high fanout), so it is shorter and rebalances less often. Both use keys to split ranges.",
+   "page": 69,
+   "tag": "btree"
+  },
+  {
+   "type": "basic",
+   "front": "Point query vs range query?",
+   "back": "A point query uses equality to find one item. A range query uses comparisons (<, >) to get many items in key order, which sorted B-Trees support well.",
+   "page": 70,
+   "tag": "btree"
+  },
+  {
+   "type": "basic",
+   "front": "How many keys and pointers can a B-Tree node hold?",
+   "back": "Up to N keys and N+1 pointers to children. A leaf holds up to N key-value pairs.",
+   "page": 72,
+   "tag": "btree"
+  },
+  {
+   "type": "basic",
+   "front": "What is node occupancy?",
+   "back": "How full a node is compared with its capacity. Spare room is kept deliberately, so utilisation may drop to 50% but is typically higher.",
+   "page": 73,
+   "tag": "btree"
+  },
+  {
+   "type": "basic",
+   "front": "B-Tree vs B+-Tree: where are values stored?",
+   "back": "A B-Tree may store values at any level. A B+-Tree stores values only in leaves; internal nodes hold separator keys that guide search.",
+   "page": 73,
+   "tag": "bplus"
+  },
+  {
+   "type": "basic",
+   "front": "Why do sibling pointers on leaves help?",
+   "back": "A range scan can move from one leaf to the next without climbing back to the parent. Pointers in both directions allow reverse iteration.",
+   "page": 74,
+   "tag": "bplus"
+  },
+  {
+   "type": "basic",
+   "front": "In which direction does a B-Tree grow?",
+   "back": "Bottom to top: leaves fill and split, adding internal nodes and eventually height. A BST, by contrast, is built from the top downward.",
+   "page": 74,
+   "tag": "bplus"
+  },
+  {
+   "type": "basic",
+   "front": "Why does B-Tree lookup have two different logarithms?",
+   "back": "Page transfers scale with log base N (fanout), equal to the height. Comparisons scale with log base 2 because each node is binary-searched. Disk cost follows the first.",
+   "page": 76,
+   "tag": "lookup"
+  },
+  {
+   "type": "basic",
+   "front": "What does a lookup return if the key is absent?",
+   "back": "It reaches the leaf and finds the key's predecessor, which shows the key is missing and is also where an insert would go.",
+   "page": 77,
+   "tag": "lookup"
+  },
+  {
+   "type": "basic",
+   "front": "How does a range scan work in a B+-Tree?",
+   "back": "Do a lookup to the first matching key, then follow leaf sibling pointers until the range ends or the predicate fails.",
+   "page": 77,
+   "tag": "lookup"
+  },
+  {
+   "type": "basic",
+   "front": "When does a leaf node split?",
+   "back": "When an insert would push it past N key-value pairs. A non-leaf node splits when it would exceed N+1 pointers.",
+   "page": 79,
+   "tag": "split"
+  },
+  {
+   "type": "basic",
+   "front": "What happens to the tree height when a non-root node splits?",
+   "back": "Nothing: the tree grows horizontally. Height changes only when the root splits and a new root is allocated.",
+   "page": 79,
+   "tag": "split"
+  },
+  {
+   "type": "basic",
+   "front": "Why can a split cascade upward?",
+   "back": "The split adds a separator and pointer to the parent. If the parent is full, it must split too, repeating up to the root.",
+   "page": 79,
+   "tag": "split"
+  },
+  {
+   "type": "basic",
+   "front": "What is underflow, and what are the two responses?",
+   "back": "A node falling below its occupancy threshold. If siblings' contents fit in one node, merge them; if not, redistribute keys between them (rebalancing).",
+   "page": 82,
+   "tag": "merge"
+  },
+  {
+   "type": "basic",
+   "front": "What happens to the parent's separator key in a non-leaf merge?",
+   "back": "It is pulled down (demoted) from the parent into the merged node, and the parent loses one pointer.",
+   "page": 83,
+   "tag": "merge"
+  },
+  {
+   "type": "basic",
+   "front": "Why does higher fanout reduce maintenance cost?",
+   "back": "Nodes hold many keys, so splits and merges, triggered by full or nearly empty nodes, happen less often and cost is spread over many operations.",
+   "page": 73,
+   "tag": "btree"
+  },
+  {
+   "type": "cloze",
+   "text": "A B-Tree node holding up to N keys has {{c1::N + 1}} pointers to children.",
+   "page": 72,
+   "tag": "btree"
+  },
+  {
+   "type": "cloze",
+   "text": "In a B+-Tree, values are stored only in {{c1::leaf}} nodes.",
+   "page": 73,
+   "tag": "bplus"
+  },
+  {
+   "type": "cloze",
+   "text": "The maximum number of children per node is called {{c1::fanout}}.",
+   "page": 61,
+   "tag": "bst-disk"
+  },
+  {
+   "type": "cloze",
+   "text": "The smallest erase unit on an SSD is a {{c1::block}}, not a page.",
+   "page": 65,
+   "tag": "hardware"
+  },
+  {
+   "type": "cloze",
+   "text": "Page transfers in a B-Tree lookup scale as log base {{c1::N (the fanout)}}.",
+   "page": 76,
+   "tag": "lookup"
+  },
+  {
+   "type": "cloze",
+   "text": "When a node splits, the key sent up to the parent is said to be {{c1::promoted}}.",
+   "page": 79,
+   "tag": "split"
+  },
+  {
+   "type": "cloze",
+   "text": "A node that grows beyond its capacity has {{c1::overflowed}}, and one that falls too low has {{c1::underflowed}}.",
+   "page": 79,
+   "tag": "split"
+  },
+  {
+   "type": "cloze",
+   "text": "Splitting the root is the only way a B-Tree's {{c1::height}} increases.",
+   "page": 79,
+   "tag": "split"
+  },
+  {
+   "type": "cloze",
+   "text": "Merge steps: copy right node into left, remove the right node's {{c1::pointer}} from the parent, delete the right node.",
+   "page": 84,
+   "tag": "merge"
+  },
+  {
+   "type": "cloze",
+   "text": "Without balancing, a BST's worst-case lookup rises from O(log N) to {{c1::O(N)}}.",
+   "page": 59,
+   "tag": "bst"
+  },
+  {
+   "type": "cloze",
+   "text": "Keys in B-Tree nodes act as {{c1::separator keys}} (also index entries or divider cells) that split the tree into subtrees.",
+   "page": 74,
+   "tag": "bplus"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "List the four steps of a node split and the three steps of a node merge.",
+   "hint": "Split ends at the parent; merge starts by copying right into left.",
+   "answer": "Split: (1) allocate a new node; (2) copy half the elements to it; (3) place the new element in the proper node, using the separator invariant; (4) add a separator key and pointer for the new node to the parent. Merge, after the element is removed: (1) move everything from the right sibling into the left; (2) drop the right sibling's pointer in the parent, or demote the separator for non-leaf nodes; (3) discard the emptied right sibling.",
+   "page": 81
+  },
+  {
+   "level": "recall",
+   "q": "Why are binary search trees impractical on disk even when balanced? Give three reasons.",
+   "hint": "Think fanout, locality, maintenance.",
+   "answer": "Fanout is two, so height is log2 N and lookups need many seeks and transfers. Nodes are created in random order, so a child pointer often lands on a different page, giving poor locality. Low fanout also means balancing happens often, moving nodes and updating pointers, which is costly on disk. Paged binary trees improve locality but not the pointer and maintenance overhead.",
+   "page": 61
+  },
+  {
+   "level": "apply",
+   "q": "A B-Tree has 200 keys per node and holds 1 billion keys. Estimate the number of page reads and the number of in-node comparisons for a lookup.",
+   "hint": "Page reads: log base 200. Comparisons: log base 2.",
+   "answer": "Page reads: log200(10^9) = 9 / 2.3, about 3.9, so roughly 4 levels and 4 page reads. Comparisons: log2(10^9) is about 30, spread over those 4 nodes via binary search. The 30 comparisons run in memory on already fetched pages; the 4 reads are what cost time on disk. Caching the root and upper levels cuts reads further.",
+   "page": 76
+  },
+  {
+   "level": "apply",
+   "q": "A leaf holds up to 4 pairs: keys 10, 20, 30, 40. Key 25 is inserted. Show the split and what the parent receives.",
+   "hint": "Five keys; split near the middle; which side takes 25?",
+   "answer": "After adding 25 the sorted keys are 10, 20, 25, 30, 40, which exceeds the capacity of 4. Split at the midpoint: the left leaf keeps 10, 20; the new right leaf takes 25, 30, 40. The key 25 is promoted to the parent as a separator with a pointer to the new leaf. If the parent is full, it splits as well, possibly up to the root.",
+   "page": 80
+  },
+  {
+   "level": "apply",
+   "q": "Two sibling leaves, capacity 6, hold 2 and 3 pairs after deletions. What happens? What if they held 5 and 4?",
+   "hint": "Compare combined count with capacity.",
+   "answer": "With 2 + 3 = 5 pairs, which is at most 6, they fit in one node, so merge: copy the right leaf into the left, remove the right pointer and separator from the parent, free the right node. With 5 + 4 = 9, which exceeds 6, a merge is impossible; keys are redistributed between the siblings (rebalancing) and the parent separator is updated.",
+   "page": 82
+  },
+  {
+   "level": "apply",
+   "q": "Explain why a range scan over 1,000 consecutive keys is cheap in a B+-Tree but awkward in a plain BST.",
+   "hint": "Where are values and what links neighbours?",
+   "answer": "In a B+-Tree, one root-to-leaf lookup finds the first key. The sorted leaves hold the data and link to siblings, so the scan reads adjacent pages sequentially. In a BST, neighbours in key order are scattered through the tree; each step to the next key may go up and down, and each hop can be a separate disk seek.",
+   "page": 77
+  },
+  {
+   "level": "design",
+   "q": "Design the index for a learner-enrolment table of 10 crore rows in a national learning portal, where most queries are 'get all enrolments for learner X' and 'enrolments created between two dates'. How does B+-Tree knowledge guide the choice of keys and expectations?",
+   "hint": "Think composite key, range scans, and what inserts do to the tree.",
+   "answer": "Use B+-Tree indexes: one on (learner_id, created_at) serves the first query as a short range scan on one subtree, and one on created_at serves date windows by a scan along linked leaves. With perhaps 100-500 keys per page, 10 crore rows need only about 4 levels, so each lookup is a handful of page reads, with the top levels cached. Expect time-ordered inserts to hit the rightmost leaf (splits at half occupancy), and random learner IDs to scatter writes. Each extra index adds work on every insert and split, so index only what the queries need. (illustrative numbers)",
+   "page": 76
+  },
+  {
+   "level": "design",
+   "q": "You are choosing between a BST-like in-memory map and a B-Tree for a cache of 50 lakh catalogue items on one server, and for the same data persisted on disk. Which would you pick for each, and why?",
+   "hint": "Where is the cost: comparisons or seeks?",
+   "answer": "In memory, a balanced binary structure is acceptable: cost is comparisons and pointer chasing in RAM, and no block fetch is wasted. On disk, use a B+-Tree: high fanout keeps height to a few levels, each node fills a block, sorted leaves support range browsing by category or date, and splits and merges are infrequent. The design rule is to count disk accesses, not comparisons. If the persisted data were append-only, immutable structures from Ch 1 might be considered instead.",
+   "page": 61
+  },
+  {
+   "level": "design",
+   "q": "A ticket-booking system inserts bookings with ever-increasing IDs while old bookings are bulk-deleted each night. Predict how the B+-Tree index behaves (splits, occupancy, merges) and what you would monitor.",
+   "hint": "Where do new keys land? What does deleting a whole range do?",
+   "answer": "Increasing IDs always land in the rightmost leaf, so splits occur at the right edge and left leaves stay about half full, lowering utilisation. Nightly range deletes empty whole leaves; underflowed siblings merge, and merges may cascade upwards, sometimes shortening the tree. Monitor index size against row count, occupancy or bloat, split rate and write latency around the delete window. Consider deleting in smaller batches to spread maintenance. (illustrative)",
+   "page": 82
+  }
+ ],
+ "quiz": [
+  {
+   "q": "What is the main reason a balanced binary search tree is a poor fit for disk?",
+   "options": [
+    "Its lookups are O(N)",
+    "It cannot be balanced",
+    "It cannot keep keys sorted",
+    "Low fanout means a tall tree and many seeks"
+   ],
+   "answer": 3,
+   "why": "Balanced BSTs are logarithmic, but with fanout two the height, hence seeks and pointer maintenance, is large.",
+   "page": 61
+  },
+  {
+   "q": "In a B+-Tree, where are data values stored?",
+   "options": [
+    "Only in leaf nodes",
+    "Only in the root",
+    "At every level",
+    "Only in internal nodes"
+   ],
+   "answer": 0,
+   "why": "Internal nodes hold separator keys only; values sit in the leaves, so data operations affect leaves first.",
+   "page": 73
+  },
+  {
+   "q": "A node holds up to N keys. How many child pointers can it have?",
+   "options": [
+    "N - 1",
+    "N",
+    "N + 1",
+    "2N"
+   ],
+   "answer": 2,
+   "why": "N sorted keys divide the range into N + 1 intervals, one child pointer each.",
+   "page": 72
+  },
+  {
+   "q": "When does a B-Tree get taller?",
+   "options": [
+    "Whenever any leaf splits",
+    "When the root splits and a new root is made",
+    "When a key is deleted",
+    "Whenever occupancy exceeds 50%"
+   ],
+   "answer": 1,
+   "why": "Other splits grow the tree horizontally; only a root split (or a merge that forms a new root) changes height.",
+   "page": 79
+  },
+  {
+   "q": "Which statement about B-Tree lookup cost is correct?",
+   "options": [
+    "Page reads scale with log base 2 of the item count",
+    "Comparisons scale with log base N of the item count",
+    "Both are exactly the same number",
+    "Page reads scale with log base fanout, comparisons with log base 2"
+   ],
+   "answer": 3,
+   "why": "Each level costs one block transfer, and each node is binary-searched, which halves the range per comparison.",
+   "page": 76
+  },
+  {
+   "q": "Why are SSD writes affected by garbage collection?",
+   "options": [
+    "Erasing works on whole blocks, so live pages may need relocating first",
+    "Pages can only be erased one at a time",
+    "SSDs have a spinning platter",
+    "Sectors are always 4 KB"
+   ],
+   "answer": 0,
+   "why": "The flash translation layer must move live pages out of a block before erasing it, which can slow writes.",
+   "page": 66
+  },
+  {
+   "q": "Two sibling nodes underflow, but their combined contents exceed one node's capacity. What happens?",
+   "options": [
+    "They merge and the new node overflows",
+    "Keys are redistributed between them",
+    "The tree is rebuilt",
+    "The parent is deleted"
+   ],
+   "answer": 1,
+   "why": "Merging requires the contents to fit; otherwise rebalancing moves keys between siblings.",
+   "page": 82
+  },
+  {
+   "q": "What does a separator key do in an internal node?",
+   "options": [
+    "Stores the record's value",
+    "Marks a deleted entry",
+    "Splits the key range among child subtrees",
+    "Counts the node's occupancy"
+   ],
+   "answer": 2,
+   "why": "Separators define which child pointer covers which key range, so a search can choose the right branch.",
+   "page": 74
+  },
+  {
+   "q": "Sorted-order inserts into an unbalanced BST produce what shape?",
+   "options": [
+    "A chain like a linked list",
+    "A perfectly balanced tree",
+    "A B-Tree",
+    "A tree of height log N"
+   ],
+   "answer": 0,
+   "why": "Each new key is larger than all earlier ones, so it is attached on the same side every time.",
+   "page": 59
+  },
+  {
+   "q": "Why do leaf sibling pointers help?",
+   "options": [
+    "They make point queries O(1)",
+    "They remove the need for separator keys",
+    "They stop nodes from splitting",
+    "They let range scans move between leaves without returning to the parent"
+   ],
+   "answer": 3,
+   "why": "Range scans find the first key, then walk neighbouring leaves directly.",
+   "page": 74
+  }
+ ],
+ "quick_revision": [
+  "B-Trees are mutable, in-place structures; the dominant default in many databases.",
+  "A BST is an in-memory sorted tree: left keys smaller, right keys larger.",
+  "Unbalanced BSTs degrade to O(N); balancing, such as rotations, keeps O(log N).",
+  "Fanout is the maximum children per node; fanout and height are inversely related.",
+  "BSTs have fanout 2: tall, poor locality, frequent pointer-updating rebalances, so they suit memory, not disk.",
+  "HDDs: seeks cost most, sequential access is cheap; the smallest unit is a sector.",
+  "SSDs: read or write by page, erase by block; the FTL maps pages and runs garbage collection.",
+  "All storage is accessed block-wise, so on-disk structures should use whole blocks and few pointers.",
+  "A B-Tree node holds up to N sorted keys and N+1 child pointers.",
+  "Node roles: root (no parent), internal, leaf (no children); node and page are synonyms.",
+  "B+-Trees store values only in leaves; internal nodes keep separator keys.",
+  "Separator keys split key ranges among children; leaf sibling links make range scans cheap.",
+  "B-Trees grow bottom-up; spare space in nodes keeps utilisation often above 50%.",
+  "Lookup: one root-to-leaf walk with binary search per node; pages cost log base N, comparisons log base 2.",
+  "Insert overflow splits a node: new node, move half, place the element, promote a separator to the parent.",
+  "Splits may cascade to the root; only a root split adds height.",
+  "Delete underflow merges siblings if contents fit; otherwise rebalance by redistributing keys.",
+  "Merge: copy right into left, drop the right pointer from the parent (demote separator in non-leaf), delete the right node."
+ ],
+ "handson": [
+  {
+   "title": "BST skew vs B-Tree height",
+   "concept": "Why BSTs fail on disk",
+   "page": 61,
+   "goal": "See how sorted inserts wreck a BST and how fanout shrinks the number of page reads.",
+   "lang": "python",
+   "code": "import math, random\ndef bst_height(keys):\n    # iterative insert into an unbalanced binary search tree\n    root = None\n    nodes = {}  # key -> [left, right, depth]\n    best = 0\n    for k in keys:\n        if root is None:\n            root = k; nodes[k] = [None, None, 1]; best = 1; continue\n        cur = root\n        while True:\n            side = 0 if k < cur else 1\n            nxt = nodes[cur][side]\n            if nxt is None:\n                nodes[cur][side] = k\n                d = nodes[cur][2] + 1\n                nodes[k] = [None, None, d]\n                best = max(best, d)\n                break\n            cur = nxt\n    return best\nn = 2000\nasc = list(range(n))\nrnd = asc[:]\nrandom.seed(1)\nrandom.shuffle(rnd)\nprint(\"BST, sorted inserts, height:\", bst_height(asc))\nprint(\"BST, random inserts, height:\", bst_height(rnd))\nprint(\"perfectly balanced BST:\", math.ceil(math.log2(n + 1)))\nitems = 1_000_000_000\nfor fanout in (2, 100, 500):\n    h = math.ceil(math.log(items, fanout))\n    print(f\"fanout {fanout:>3}: about {h} page reads for 1 billion keys\")\n",
+   "run": "python handson.py",
+   "expect": "Sorted inserts give a BST height of 2000; random gives about 24; balanced is 11. For 1 billion keys, fanout 2 needs about 30 page reads, fanout 100 about 5 and fanout 500 about 4.",
+   "try_next": "Change the fanouts to 50 and 1000, or the item count to 10 billion, and watch how slowly the height grows."
+  },
+  {
+   "title": "Build a tiny B+-Tree with splits",
+   "concept": "Node splits on insert",
+   "page": 79,
+   "goal": "Watch leaf and root splits happen and use sibling links for a range scan.",
+   "lang": "python",
+   "code": "import bisect, random\nN = 4  # max keys per node\nclass Node:\n    def __init__(self, leaf):\n        self.leaf, self.keys, self.kids, self.next = leaf, [], [], None\ndef _ins(n, k, v):\n    if n.leaf:\n        i = bisect.bisect_left(n.keys, k)\n        n.keys.insert(i, k); n.kids.insert(i, v)\n    else:\n        i = bisect.bisect_right(n.keys, k)\n        res = _ins(n.kids[i], k, v)\n        if not res: return None\n        n.keys.insert(i, res[0]); n.kids.insert(i + 1, res[1])\n    if len(n.keys) <= N: return None      # no overflow, done\n    m, new = len(n.keys) // 2, Node(n.leaf)\n    if n.leaf:                            # leaf split: copy the key up\n        new.keys, new.kids = n.keys[m:], n.kids[m:]\n        n.keys, n.kids = n.keys[:m], n.kids[:m]\n        new.next, n.next = n.next, new\n        return new.keys[0], new\n    up = n.keys[m]                        # internal split: move the key up\n    new.keys, new.kids = n.keys[m + 1:], n.kids[m + 1:]\n    n.keys, n.kids = n.keys[:m], n.kids[:m + 1]\n    return up, new\ndef insert(root, k, v):\n    res = _ins(root, k, v)\n    if not res: return root\n    r = Node(False); r.keys = [res[0]]; r.kids = [root, res[1]]\n    print(f\"  root split at key {k}: new root holds {r.keys}\")\n    return r\ndef range_scan(root, lo, hi):\n    n = root\n    while not n.leaf: n = n.kids[bisect.bisect_right(n.keys, lo)]\n    out = []\n    while n and (not n.keys or n.keys[0] <= hi):\n        out += [k for k in n.keys if lo <= k <= hi]; n = n.next\n    return out\nroot = Node(True)\nkeys = list(range(1, 41)); random.seed(7); random.shuffle(keys)\nfor k in keys: root = insert(root, k, \"v%d\" % k)\nh, n = 1, root\nwhile not n.leaf: n, h = n.kids[0], h + 1\nprint(\"height after 40 inserts:\", h)\nprint(\"range 12..19 via leaf chain:\", range_scan(root, 12, 19))\n",
+   "run": "python handson.py",
+   "expect": "Two root-split messages as the tree reaches height 3 after 40 random inserts, then the keys 12 to 19 in order, read by walking the linked leaves.",
+   "try_next": "Raise N from 4 to 16 and see that the root splits less often and the final height drops to 2."
+  },
+  {
+   "title": "Leaf occupancy: sorted vs random inserts",
+   "concept": "Separator keys and tree growth",
+   "page": 74,
+   "goal": "Measure how insertion order changes the fullness of leaves after splits.",
+   "lang": "python",
+   "code": "import bisect, random\ndef fill(keys, cap=64):\n    leaves = [[]]   # each leaf is a sorted list holding at most cap keys\n    splits = 0\n    for k in keys:\n        firsts = [l[0] for l in leaves[1:]]\n        i = bisect.bisect_right(firsts, k)\n        bisect.insort(leaves[i], k)\n        if len(leaves[i]) > cap:\n            half = len(leaves[i]) // 2\n            leaves.insert(i + 1, leaves[i][half:])\n            leaves[i] = leaves[i][:half]\n            splits += 1\n    used = sum(len(l) for l in leaves) / (len(leaves) * cap)\n    return len(leaves), splits, used\nn = 20000\nasc = list(range(n))\nrnd = asc[:]\nrandom.seed(3)\nrandom.shuffle(rnd)\nfor name, ks in ((\"ascending\", asc), (\"random\", rnd)):\n    leaves, splits, used = fill(ks)\n    print(f\"{name:>9}: {leaves} leaves, {splits} splits, avg occupancy {used:.0%}\")\n",
+   "run": "python handson.py",
+   "expect": "Ascending inserts leave leaves about 50% full (624 leaves); random inserts reach about 69% (456 leaves), so sorted bulk loads waste space unless a special loading method is used.",
+   "try_next": "Change the split to leave the left leaf nearly full (half = cap) for ascending keys and see occupancy rise."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Global tech",
+   "system": "MySQL InnoDB indexes",
+   "concept": "B+-Tree as the default",
+   "page": 73,
+   "how": "InnoDB organises its indexes as B+-Trees, though its documentation simply calls them B-trees. Table rows are found by walking from the root to a leaf.",
+   "lesson": "When a database says B-tree, it almost always means the B+-Tree with values in leaves."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "Railway reservation inquiry by PNR (illustrative)",
+   "concept": "Point query",
+   "page": 70,
+   "how": "A status check by PNR number is an equality lookup, typically backed by an index on that key, so only a few pages are read even among hundreds of millions of tickets (illustrative).",
+   "lesson": "Point lookups on indexed keys cost a handful of page reads regardless of table size."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Learner progress by date range",
+   "concept": "Range query and leaf links",
+   "page": 77,
+   "how": "A dashboard needs enrolments for a state between two dates. An index on (state, date) lets the database find the first row, then read neighbouring leaf pages in order (illustrative).",
+   "lesson": "Design indexes so common range reports become one lookup plus a sequential leaf scan."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Launch-day enrolment inserts",
+   "concept": "Node splits",
+   "page": 79,
+   "how": "When lakhs of learners enrol after an announcement, new rows with increasing keys hit the right edge of the index, causing frequent leaf splits and contention at that spot (illustrative).",
+   "lesson": "Insert hot spots appear at the tree edge; know where your keys land."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Library card catalogue",
+   "concept": "Hierarchy of ranges",
+   "page": 69,
+   "how": "You pick a cabinet, then a shelf, then a drawer, then browse cards. Each step narrows a range, just like separator keys narrowing key ranges per level.",
+   "lesson": "A few wide branching steps beat many narrow ones when each step is costly."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Bulk-delete leaves a bloated index (illustrative)",
+   "concept": "Merges and underflow",
+   "page": 82,
+   "how": "A team archives most old rows from a large table, yet the index file stays the same size and queries remain slow, because deleted space is only reclaimed through merges and rebuilds (illustrative).",
+   "lesson": "Deleting rows does not shrink an index; plan merges, rebuilds or partitioning for archiving."
+  }
+ ],
+ "connections": [
+  "Ch 1 Introduction: mutable in-place structures versus immutable ones, and memory versus disk, are why B-Trees exist.",
+  "Ch 1 Introduction: index files point to data files; B+-Trees are the classic index file structure.",
+  "Ch 3 File Formats: next step is laying out B-Tree nodes on disk pages with a binary encoding.",
+  "Ch 4 Implementing B-Trees: refines splits, merges, rebalancing and page layouts mentioned here."
+ ],
+ "interview": [
+  {
+   "q": "Why do databases index with B-Trees instead of binary search trees?",
+   "points": [
+    "Disk access is by block and seeks are costly, so count page reads, not comparisons",
+    "BST fanout is two, giving tall trees, poor locality and frequent pointer updates",
+    "B-Tree nodes hold many sorted keys: high fanout, low height, few seeks",
+    "A billion keys needs only about four or five page reads",
+    "Balancing is by splits and merges that happen rarely"
+   ]
+  },
+  {
+   "q": "Walk through what happens when you insert into a full B+-Tree leaf.",
+   "points": [
+    "Lookup finds the target leaf; it would exceed N pairs, so it overflows",
+    "Allocate a new node, move half the entries, place the new key in the right half",
+    "Promote a separator key and pointer into the parent",
+    "If the parent is full, split it too; the cascade may reach the root",
+    "A root split creates a new root and adds one level"
+   ]
+  },
+  {
+   "q": "B-Tree versus B+-Tree: what is the difference and why does it matter?",
+   "points": [
+    "B+-Trees store values only in leaves; internal nodes hold separators",
+    "Smaller internal entries give higher fanout and a lower tree",
+    "Leaves linked as siblings make range scans cheap",
+    "Uniform lookup cost: always root to leaf"
+   ]
+  }
+ ]
+}
