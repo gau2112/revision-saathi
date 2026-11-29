@@ -1,0 +1,858 @@
+{
+ "id": "ch04",
+ "title": "Implementing B-Trees",
+ "pages": [
+  111,
+  140
+ ],
+ "minutes": 40,
+ "big_idea": "Real B-Trees add headers, links, overflow pages and background cleanup to the textbook algorithm. Descent bookkeeping, sibling balancing, append shortcuts and bulk loading then make it fast and space-efficient.",
+ "why_it_matters": "This explains why indexes bloat, why sequential keys behave differently from random ones, and why vacuum exists. It is core material for database design interviews and capacity planning for a large portal.",
+ "eli5": "Think of a big filing room. Each drawer has a label card (the header) telling you what it holds and how much room is left. Very thick files go into extra drawers chained to the first. A clerk walking to a drawer drops pebbles along the way, so after a drawer overflows they can walk back up and fix the shelf labels. When many files are thrown away, gaps appear and a night cleaner tidies them.",
+ "walkthrough": [
+  {
+   "concept": "Page header and magic numbers",
+   "section": "Page Header",
+   "page": 112,
+   "explain": "Every page starts with a small header: flags saying what the page holds, how many cells it has, and where the free space begins and ends. Real engines add their own fields, such as a layout version, a tree level or a rightmost pointer. Many headers also carry a magic number, a fixed byte pattern such as the hex for the word PAGE. When a page is read, the engine compares those bytes with what it expects. A random misaligned offset almost never matches, so a match is strong evidence the page was loaded from the right place and is the right kind and version.",
+   "example": "For example, if a read lands 3 bytes off because of a bug, the first four bytes will not spell PAGE and the engine can refuse the page instead of returning garbage.",
+   "pitfall": "A magic number detects wrong-offset reads; it does not prove the contents are uncorrupted.",
+   "remember": "The header tells the engine what a page is and where its free space lives."
+  },
+  {
+   "concept": "Sibling links between pages",
+   "section": "Sibling Links",
+   "page": 114,
+   "explain": "Some trees store left and right sibling page IDs in each header. Without them, finding the neighbour means going up to the parent, and if the node is the last child of its parent you may have to climb several levels and come back down. With links you just hop sideways, which makes range scans cheap. The price is maintenance: when a node splits or merges, the neighbour's pointer must change too. That touches a node you were not otherwise modifying, so it may need an extra lock, which matters in concurrent trees.",
+   "example": "For example, scanning orders 1000 to 5000 follows next-leaf links instead of repeatedly asking the parent for the next child.",
+   "pitfall": "Sibling links speed up scans but make splits and merges touch extra pages.",
+   "remember": "Sibling links turn neighbour lookups into one hop, at the cost of extra updates.",
+   "diagram": "  [A] <-> [B] <-> [C]   siblings: hop sideways\n   ^       ^       ^\n   +-------+-------+\n         [Parent]        without links: go up, then down"
+  },
+  {
+   "concept": "Rightmost pointers and high keys",
+   "section": "Rightmost Pointers / High Keys",
+   "page": 116,
+   "explain": "A node with N separator keys has N+1 child pointers, so the last pointer has no key to pair with. Some engines keep it separately, for instance in the header, and must reassign it when the rightmost child splits: the new parent cell takes the promoted key and points to the old child, and the rightmost slot now points to the new node. The alternative adds a high key per node, the upper bound of everything in its subtree. Then every pointer pairs with a key, and there are fewer edge cases. This is the design behind Blink-Trees, which matters for concurrency later.",
+   "example": "For example, with keys 10, 20 and pointers P0, P1, P2, the last pointer P2 covers everything at or above 20 in the no-high-key design; with a high key of 30 it covers 20 up to 30.",
+   "pitfall": "Forgetting to reassign the rightmost pointer after the rightmost child splits loses the new node.",
+   "remember": "The extra child pointer needs special handling, or a high key to pair it.",
+   "diagram": "No high key:  P0 10 P1 20 P2     (P2 up to +inf)\nHigh key   :  P0 10 P1 20 P2 30  (P2 up to 30)"
+  },
+  {
+   "concept": "Overflow pages for big values",
+   "section": "Overflow Pages",
+   "page": 120,
+   "explain": "Pages and fanout are fixed, but values vary in size. A few huge values can fill a page long before the node holds its quota of items, and resizing a page means copying it. The fix is to cap how much payload stays in the node, roughly node size divided by fanout, and spill the rest into linked overflow pages allocated in page-sized steps. The cap guarantees every node can still hold its minimum number of items. The primary page header stores the first overflow page ID, and overflow pages chain to each other. Keys are usually trimmed, since comparisons mostly resolve on the prefix.",
+   "example": "For example, a 3 KB comment in a table with 4 KB pages keeps its first slice in the leaf and the remaining bytes in an overflow page.",
+   "pitfall": "Overflow pages need their own free-space tracking and reclaiming, like any other page.",
+   "remember": "Oversize values spill into chained pages so fixed-size nodes keep working.",
+   "diagram": "  [primary page]--> [overflow 1]--> [overflow 2]\n   key + first      next bytes      last bytes\n   part of value"
+  },
+  {
+   "concept": "Binary search with indirection",
+   "section": "Binary Search",
+   "page": 123,
+   "explain": "Inside a node, keys are found by binary search, which only works on sorted data, so the sorted order is an invariant. Search returns a position when the key exists, or a negative number that encodes the insertion point, the first element greater than the key. Internal nodes rarely hit exactly; there we want the first greater key and follow its child. In a slotted page, cells sit in insertion order and only the offset array is sorted, so each probe reads an offset and then follows it to the cell to compare keys.",
+   "example": "For example, with 200 keys in a page, at most about 8 probes are needed, each one an offset read plus a cell read.",
+   "pitfall": "Binary search on cells in insertion order is wrong; you must go through the sorted offset array.",
+   "remember": "Binary search runs over the sorted offsets, then dereferences each probed cell."
+  },
+  {
+   "concept": "Parent pointers versus breadcrumbs",
+   "section": "Propagating Splits and Merges",
+   "page": 125,
+   "explain": "A split or merge can ripple upward, so we need a path from the leaf back to the root. One way is parent pointers in each node, updated whenever a separator moves between nodes. They can live only in memory, since a child is always loaded via its parent. Some engines use them to walk leaves and avoid deadlocks that sibling links can cause. The other way is breadcrumbs: while descending, push each visited node and child index onto an in-memory stack, then pop it to find parents when a split must propagate. PostgreSQL does this with a stack structure.",
+   "example": "For example, a leaf split pops the parent, inserts the promoted key at the remembered index, and if the parent is full, splits it and pops again.",
+   "pitfall": "A breadcrumb index may be stale if another writer changed the parent in the meantime.",
+   "remember": "Breadcrumbs remember the descent path so splits can climb back up.",
+   "diagram": "root [i=2] -> node [i=0] -> leaf   (push while descending)\nleaf splits -> pop node -> pop root -> stop when no split"
+  },
+  {
+   "concept": "Rebalancing and B*-Trees",
+   "section": "Rebalancing",
+   "page": 128,
+   "explain": "Instead of splitting a full node at once, you can push some of its items into a less full sibling, and on delete borrow from a neighbour instead of merging. This postpones splits and merges, raises average fill, and may shorten the tree, so lookups touch fewer pages. After moving items, the parent separator must be updated so its bounds stay true. B*-Trees take the idea further: they keep shifting items between neighbours until both are full, then split two nodes into three, each about two-thirds full. SQLite uses this style. The cost is extra tracking logic.",
+   "example": "For example, a full leaf next to a half-empty one hands over a few items, so no new page is allocated.",
+   "pitfall": "Rebalancing changes node bounds, so skipping the parent key update corrupts navigation.",
+   "remember": "Rebalancing delays splits by shifting items to neighbours, improving page fill."
+  },
+  {
+   "concept": "Right-only appends",
+   "section": "Right-Only Appends",
+   "page": 130,
+   "explain": "With auto-increment keys every insert lands in the rightmost leaf, so splits happen only along the right edge. A normal half split would leave a left page half empty forever, since nothing ever inserts there again. Engines exploit this. PostgreSQL has a fastpath: if the new key is larger than the first key on the cached rightmost page and it fits, insert directly and skip the descent. SQLite has quickbalance: if the rightmost page is full, just allocate a new rightmost page and link it, leaving it nearly empty because it will fill soon.",
+   "example": "For example, an orders table keyed by a running order number keeps filling its last leaf and rarely touches older pages.",
+   "pitfall": "This optimisation helps only monotonic keys; random keys such as UUIDs spread inserts across all leaves.",
+   "remember": "Monotonic keys let the tree skip splitting and append into a fresh rightmost page."
+  },
+  {
+   "concept": "Bulk loading sorted data",
+   "section": "Bulk Loading",
+   "page": 131,
+   "explain": "When data is already sorted, or an index is being rebuilt, inserting row by row is wasteful. Instead write leaf pages one after another, completely filled, and push each leaf's first key up to build parents with the normal algorithm. Splits and merges never happen on disk, and memory holds only the parents of the leaf being filled. Because the leaf level is complete before higher levels are written, all child pointers are known in advance. An immutable tree can be packed fully with no room reserved for future changes, giving better occupancy.",
+   "example": "For example, rebuilding a fragmented index nightly from a sorted scan produces a dense tree in one pass.",
+   "pitfall": "Bulk loading assumes sorted input; unsorted input must be sorted first.",
+   "remember": "Sorted input lets you build the tree bottom-up with no splits.",
+   "diagram": "sorted: 1 2 3 | 4 5 6 | 7 8 9    <- leaves in order\n              [4  |  7]           <- parent: first keys"
+  },
+  {
+   "concept": "Page-wise compression trade-offs",
+   "section": "Compression",
+   "page": 132,
+   "explain": "Compression saves space and lets one read return more data, but costs CPU and memory. Granularity matters. Compressing the whole file gives the best ratio but you would have to decompress it to reach any page, and recompress on update. Compressing page by page fits fixed-size pages and lets each load or flush handle its own page. The catch is block padding: a compressed page may use only a fraction of a disk block, yet the whole block is transferred, so unrelated bytes come along. Alternatively compress only the data, by row or column, keeping page management separate. Engines usually allow pluggable libraries.",
+   "example": "For example, a page that squeezes from 8 KB to 3 KB still costs a full disk block read.",
+   "pitfall": "Higher compression ratio is not automatically faster; decompression CPU and block padding can cancel the gain.",
+   "remember": "Compress per page for independence, but remember block padding eats some gains."
+  },
+  {
+   "concept": "Fragmentation, vacuum and the freelist",
+   "section": "Vacuum and Maintenance",
+   "page": 134,
+   "explain": "Deleting a leaf cell usually just drops its offset. The bytes stay but are unreachable, so they count as garbage. Over many deletes, updates and splits, a page may have enough total free space but no contiguous gap big enough for a new cell. Fixing this needs a page rewrite that packs live cells in key order. Engines may do it on demand when a write would otherwise need an overflow page, but mostly a background vacuum or compaction walks the pages. Freed on-disk pages go onto a freelist that must be saved so space is not leaked after a crash. Engines that use multiversion concurrency keep old cells until no reader needs them.",
+   "example": "For example, after deleting two 20-byte cells in different places, a 30-byte insert still fails until compaction joins the gaps.",
+   "pitfall": "Free space total is not the same as usable contiguous space.",
+   "remember": "Deletes leave garbage; background vacuum rewrites pages to recover contiguous space.",
+   "diagram": "[hdr][off][ free ][live][DEAD][live][DEAD][ free ]\n total free = 3 gaps, none big enough for a big cell\n after vacuum: [hdr][off][live][live][ one big free ]"
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Parent pointers vs breadcrumbs",
+   "page": 126,
+   "options": [
+    {
+     "name": "Parent pointers",
+     "good": "Path to the root always available; helps leaf traversal without sibling links",
+     "bad": "Must be updated on every split, merge or rebalance",
+     "use_when": "Engines needing long-lived traversals"
+    },
+    {
+     "name": "Breadcrumbs",
+     "good": "No maintenance; a simple per-operation stack",
+     "bad": "Can go stale if the tree changes under you",
+     "use_when": "Short insert and delete operations"
+    }
+   ]
+  },
+  {
+   "topic": "Rightmost pointer vs high key",
+   "page": 118,
+   "options": [
+    {
+     "name": "Rightmost pointer",
+     "good": "Simple, no extra key stored",
+     "bad": "Special-case code for the unpaired pointer",
+     "use_when": "Plain B-Trees"
+    },
+    {
+     "name": "High key",
+     "good": "Pointers pair with keys; helps concurrent designs",
+     "bad": "Extra key per node and upkeep",
+     "use_when": "Blink-Tree designs"
+    }
+   ]
+  },
+  {
+   "topic": "Split vs rebalance",
+   "page": 128,
+   "options": [
+    {
+     "name": "Split at once",
+     "good": "Simple logic",
+     "bad": "Half-empty nodes, more levels",
+     "use_when": "Simplicity matters"
+    },
+    {
+     "name": "Rebalance first",
+     "good": "Higher fill, fewer pages",
+     "bad": "More tracking logic and writes to siblings",
+     "use_when": "Space and read speed matter"
+    }
+   ]
+  },
+  {
+   "topic": "Compression granularity",
+   "page": 132,
+   "options": [
+    {
+     "name": "Whole file",
+     "good": "Best ratio",
+     "bad": "Decompress to reach any page; recompress on update",
+     "use_when": "Rarely"
+    },
+    {
+     "name": "Per page",
+     "good": "Independent, fits load/flush",
+     "bad": "Block padding wastes gains",
+     "use_when": "Usual choice"
+    },
+    {
+     "name": "Row or column data",
+     "good": "Decoupled from page management",
+     "bad": "Per-record CPU overhead",
+     "use_when": "Large records or columnar data"
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Page header",
+   "meaning": "Fixed area at the start of a page with flags, cell count, free-space offsets and metadata.",
+   "page": 112
+  },
+  {
+   "term": "Magic number",
+   "meaning": "Constant byte pattern in a header used to validate that a block is the expected page.",
+   "page": 113
+  },
+  {
+   "term": "Sibling link",
+   "meaning": "Pointer in a header to the left or right neighbour at the same level.",
+   "page": 114
+  },
+  {
+   "term": "Rightmost pointer",
+   "meaning": "The child pointer not paired with a separator key, stored separately.",
+   "page": 116
+  },
+  {
+   "term": "High key",
+   "meaning": "Upper bound of keys allowed in a node's subtree, stored in the node.",
+   "page": 118
+  },
+  {
+   "term": "Blink-Tree",
+   "meaning": "B-Tree variant storing high keys and sibling links, helpful for concurrency.",
+   "page": 118
+  },
+  {
+   "term": "Overflow page",
+   "meaning": "Linked extra page holding the part of a payload that does not fit in the node.",
+   "page": 120
+  },
+  {
+   "term": "Insertion point",
+   "meaning": "Index of the first element greater than a missing key, where it would be inserted.",
+   "page": 123
+  },
+  {
+   "term": "Indirection pointer",
+   "meaning": "Cell offset in the slot array; the sorted offsets give logical order over unsorted cells.",
+   "page": 124
+  },
+  {
+   "term": "Breadcrumbs",
+   "meaning": "In-memory stack of nodes and child indices visited on the way down.",
+   "page": 126
+  },
+  {
+   "term": "B*-Tree",
+   "meaning": "B-Tree variant rebalancing among siblings and splitting two nodes into three.",
+   "page": 128
+  },
+  {
+   "term": "Fastpath / quickbalance",
+   "meaning": "Optimisations that append to the rightmost leaf for increasing keys (PostgreSQL / SQLite).",
+   "page": 130
+  },
+  {
+   "term": "Bulk loading",
+   "meaning": "Building a tree bottom-up from presorted data without splits or merges.",
+   "page": 131
+  },
+  {
+   "term": "Garbage cell",
+   "meaning": "A cell no pointer reaches any more; its bytes are dead.",
+   "page": 134
+  },
+  {
+   "term": "Fragmentation",
+   "meaning": "Free bytes scattered into gaps, with no contiguous run large enough.",
+   "page": 136
+  },
+  {
+   "term": "Compaction / vacuum",
+   "meaning": "Background rewrite of pages to drop garbage and pack cells in order.",
+   "page": 138
+  },
+  {
+   "term": "Freelist",
+   "meaning": "Persisted list of freed page IDs available for reuse.",
+   "page": 138
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "What does a page header typically hold?",
+   "back": "Flags for contents and layout, number of cells, lower and upper offsets marking free space, and engine-specific metadata such as version or level.",
+   "page": 112,
+   "tag": "header"
+  },
+  {
+   "type": "basic",
+   "front": "Why put a magic number in a page header?",
+   "back": "It is a fixed byte pattern that a misaligned or wrong-kind read will almost never match, so it works as a cheap sanity and version check.",
+   "page": 113,
+   "tag": "header"
+  },
+  {
+   "type": "cloze",
+   "text": "A multibyte constant in a header, used to confirm a block is a valid page of the right kind, is called a {{c1::magic number}}.",
+   "page": 113,
+   "tag": "header"
+  },
+  {
+   "type": "basic",
+   "front": "What problem do sibling links solve, and what do they cost?",
+   "back": "They reach neighbouring nodes without climbing to the parent. Cost: splits and merges must also update the neighbour's pointer, possibly needing extra locking.",
+   "page": 114,
+   "tag": "links"
+  },
+  {
+   "type": "cloze",
+   "text": "To find a sibling without sibling links, you may have to ascend as far as the {{c1::root}}, because a parent only addresses its own children.",
+   "page": 114,
+   "tag": "links"
+  },
+  {
+   "type": "basic",
+   "front": "Why does a B-Tree node have one more child pointer than keys?",
+   "back": "Keys are separators that cut the key range into N+1 intervals, so each interval needs a subtree pointer, including the one beyond the last key.",
+   "page": 116,
+   "tag": "rightmost"
+  },
+  {
+   "type": "basic",
+   "front": "What must be done to the rightmost pointer when the rightmost child splits?",
+   "back": "The parent gets a new cell with the promoted key pointing at the old child, and the rightmost pointer is reassigned to the new node.",
+   "page": 116,
+   "tag": "rightmost"
+  },
+  {
+   "type": "basic",
+   "front": "What is a node high key?",
+   "back": "The upper bound of keys that may appear in the node's subtree. Storing it lets every pointer pair with a key, simplifying edge cases (Blink-Tree style).",
+   "page": 118,
+   "tag": "high-key"
+  },
+  {
+   "type": "basic",
+   "front": "Rightmost pointer in header vs high key: how do they differ?",
+   "back": "Rightmost pointer keeps the unpaired last child separately and implies +infinity as its bound. High key adds an explicit upper bound so pointers pair up evenly.",
+   "page": 118,
+   "tag": "high-key"
+  },
+  {
+   "type": "basic",
+   "front": "Why are overflow pages needed?",
+   "back": "Page size and fanout are fixed but values vary. Large values could fill a page before the node reaches its item count, and resizing means copying, so extra pages are linked on.",
+   "page": 120,
+   "tag": "overflow"
+  },
+  {
+   "type": "cloze",
+   "text": "The payload kept inside a node is capped at about node size divided by {{c1::fanout}}, so the node can always hold its minimum item count.",
+   "page": 120,
+   "tag": "overflow"
+  },
+  {
+   "type": "basic",
+   "front": "How are multiple overflow pages found?",
+   "back": "The primary page header holds the first overflow page ID, and each overflow page stores the next one's ID, so reading a value may mean following a chain.",
+   "page": 122,
+   "tag": "overflow"
+  },
+  {
+   "type": "basic",
+   "front": "Why is it fine to store only part of a long key in the primary page?",
+   "back": "Keys usually differ early, so most comparisons resolve on the stored prefix without touching overflow pages. Only data records need the full overflow read.",
+   "page": 122,
+   "tag": "overflow"
+  },
+  {
+   "type": "cloze",
+   "text": "Binary search works only if the keys are {{c1::sorted}}, which is why the sorted invariant is maintained.",
+   "page": 123,
+   "tag": "search"
+  },
+  {
+   "type": "basic",
+   "front": "What does binary search return when the key is absent?",
+   "back": "A negative value whose absolute value (given the book's convention) points to the insertion point: the index of the first element greater than the key.",
+   "page": 123,
+   "tag": "search"
+  },
+  {
+   "type": "basic",
+   "front": "Why does binary search in a slotted page involve two reads per probe?",
+   "back": "Cells are stored in insertion order, only the offset array is sorted. Each probe reads an offset, then follows it to the cell to compare keys.",
+   "page": 124,
+   "tag": "search"
+  },
+  {
+   "type": "basic",
+   "front": "Why are parent pointers not necessarily persisted?",
+   "back": "A lower-level page is always loaded via its parent, so the link can be rebuilt in memory while descending.",
+   "page": 125,
+   "tag": "propagation"
+  },
+  {
+   "type": "basic",
+   "front": "Parent pointers vs breadcrumbs: what is the difference?",
+   "back": "Parent pointers are kept in each node and updated whenever separators move. Breadcrumbs are a temporary in-memory stack built on one descent and discarded afterwards.",
+   "page": 126,
+   "tag": "propagation"
+  },
+  {
+   "type": "cloze",
+   "text": "Breadcrumbs are most naturally stored in a {{c1::stack}}, popped in reverse when propagating splits or merges.",
+   "page": 126,
+   "tag": "propagation"
+  },
+  {
+   "type": "basic",
+   "front": "Why must breadcrumbs be collected on every insert or delete descent?",
+   "back": "You cannot know in advance whether the leaf will split or merge, and propagation needs the path back up, so the path is recorded just in case.",
+   "page": 126,
+   "tag": "propagation"
+  },
+  {
+   "type": "basic",
+   "front": "How does rebalancing postpone a split?",
+   "back": "On overflow, move some items into a less full sibling instead of splitting. On delete, borrow from a neighbour instead of merging. Then fix the parent separator.",
+   "page": 128,
+   "tag": "rebalance"
+  },
+  {
+   "type": "cloze",
+   "text": "A B*-Tree keeps shifting items between siblings until both are full, then splits {{c1::two nodes into three}}, each about two-thirds full.",
+   "page": 128,
+   "tag": "rebalance"
+  },
+  {
+   "type": "basic",
+   "front": "Why does higher occupancy help lookups?",
+   "back": "Fuller nodes mean fewer pages overall and possibly fewer tree levels, so a root-to-leaf path touches fewer pages.",
+   "page": 128,
+   "tag": "rebalance"
+  },
+  {
+   "type": "basic",
+   "front": "Why are right-only appends a good optimisation for auto-increment keys?",
+   "back": "All inserts hit the rightmost leaf. A half split would strand a half-empty left page, so appending a fresh rightmost page uses space better and skips work.",
+   "page": 130,
+   "tag": "append"
+  },
+  {
+   "type": "basic",
+   "front": "What are PostgreSQL's fastpath and SQLite's quickbalance?",
+   "back": "Fastpath inserts directly into the cached rightmost leaf, skipping the descent. Quickbalance allocates a new rightmost node instead of splitting a full one.",
+   "page": 130,
+   "tag": "append"
+  },
+  {
+   "type": "cloze",
+   "text": "When building from presorted data, {{c1::bulk loading}} writes full leaves left to right and builds parents bottom-up with no splits.",
+   "page": 131,
+   "tag": "bulk"
+  },
+  {
+   "type": "basic",
+   "front": "Why does bulk loading need little memory?",
+   "back": "Only the parents of the leaf currently being filled must stay in memory, since the leaf level is written out before higher levels are composed.",
+   "page": 131,
+   "tag": "bulk"
+  },
+  {
+   "type": "basic",
+   "front": "Why can an immutable B-Tree be packed fully?",
+   "back": "No later modifications are expected, so no spare room is needed for inserts. Full pages give better occupancy and performance.",
+   "page": 131,
+   "tag": "bulk"
+  },
+  {
+   "type": "basic",
+   "front": "Whole-file vs page-wise compression: which is practical and why?",
+   "back": "Page-wise. Whole-file needs the file decompressed to reach any page and recompressed on update. Page-wise fits fixed pages and pairs with load and flush.",
+   "page": 132,
+   "tag": "compression"
+  },
+  {
+   "type": "cloze",
+   "text": "A compressed page smaller than a disk block still causes extra bytes to load because transfers happen in whole {{c1::disk blocks}}.",
+   "page": 132,
+   "tag": "compression"
+  },
+  {
+   "type": "basic",
+   "front": "What does deleting a leaf cell physically do?",
+   "back": "It usually removes only the cell's offset from the header. The bytes stay but are unreachable (garbage), so no zero-filling or shifting is needed.",
+   "page": 136,
+   "tag": "vacuum"
+  },
+  {
+   "type": "basic",
+   "front": "Why can a page have enough free space yet fail an insert?",
+   "back": "Deletes scatter free bytes into small gaps. A cell needs one contiguous run, so the page must be rewritten (defragmented) first.",
+   "page": 136,
+   "tag": "vacuum"
+  },
+  {
+   "type": "cloze",
+   "text": "Pages freed by compaction are tracked in a persisted {{c1::freelist}} so space is not leaked after a crash.",
+   "page": 138,
+   "tag": "vacuum"
+  },
+  {
+   "type": "basic",
+   "front": "Why do some databases leave deleted cells in place?",
+   "back": "Multiversion concurrency control: running transactions may still need the old version, so cells are collected only when no reader can see them.",
+   "page": 136,
+   "tag": "vacuum"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "List three things a page header usually holds and say what a magic number adds.",
+   "hint": "Think navigation, free space, validation.",
+   "answer": "Typical contents: flags describing layout, the cell count, lower and upper free-space offsets, and engine details such as layout version, tree level or a rightmost pointer. A magic number is a fixed byte sequence used as a sanity check: when a page is read, the bytes are compared with the expected value, so wrong offsets, wrong page kinds or version mismatches are caught early. It detects misalignment, not data corruption in general.",
+   "page": 112
+  },
+  {
+   "level": "recall",
+   "q": "Explain why a node has one more pointer than keys, and give two ways to handle the extra pointer.",
+   "hint": "Separator keys cut a range into intervals.",
+   "answer": "N separator keys split the key range into N+1 intervals, each needing a child pointer. First way: store the unpaired last pointer separately, for example in the header, and reassign it when the rightmost child splits. Second way: store a high key per node as the upper bound of its subtree, so each pointer pairs with a key and there are fewer special cases. The high-key design underlies Blink-Trees.",
+   "page": 116
+  },
+  {
+   "level": "apply",
+   "q": "A 4 KB-page tree has fanout 100 and receives a 10 KB value. Roughly how much stays in the leaf, and what happens to the rest?",
+   "hint": "Cap = node size / fanout.",
+   "answer": "The in-node limit is about 4096/100, around 40 bytes. The first ~40 bytes stay in the leaf cell and the remaining ~10 KB spill into chained overflow pages, here about three 4 KB pages. The primary page header records the first overflow page ID and each overflow page records the next. This guarantees the leaf never lacks room for its quota of items. Reading the full value means following the chain.",
+   "page": 120
+  },
+  {
+   "level": "apply",
+   "q": "Given sorted offsets pointing to cells [30, 10, 20] stored in insertion order, trace the search for key 20.",
+   "hint": "Offsets are sorted by key: 10, 20, 30.",
+   "answer": "The sorted slot array points to cells with keys 10, 20, 30. Low=0, high=2, mid=1. The slot at index 1 points to the cell holding 20, which matches, so the search returns position 1 after one probe. For key 25, it would probe 20 (go right), then 30 (go left), end with low=2, and return a negative value whose absolute value indicates insertion point 2, before 30.",
+   "page": 124
+  },
+  {
+   "level": "apply",
+   "q": "A leaf splits, its parent is full, and the grandparent has room. Describe the breadcrumb stack at each step.",
+   "hint": "Push on descent, pop on propagation.",
+   "answer": "Descending root to leaf pushes the grandparent with the child index, then the parent with its index. The leaf splits and promotes a key. Pop the parent: it is full, so insert the key at the stored index and split it, promoting another key. Pop the grandparent: it has room, so insert the key at its stored index and stop. The stack is discarded when the operation ends.",
+   "page": 126
+  },
+  {
+   "level": "design",
+   "q": "Design the index strategy for a table of enrolment records receiving millions of inserts a day on a learner-facing portal, keyed either by an auto-increment ID or by a random UUID. Which would you choose and why?",
+   "hint": "Consider right-edge hotness versus scattered splits.",
+   "answer": "An auto-increment key makes inserts hit the rightmost leaf. That enables fastpath-style appends, leaves older pages dense and rarely splits mid-tree, which helps buffer cache hit rates. The risk is a hot right edge under high concurrency, mainly lock contention on one page. A random UUID spreads load but splits pages everywhere, lowers occupancy, and touches many pages per insert. For a mostly append table I would choose a roughly time-ordered key and watch for right-edge contention.",
+   "page": 130
+  },
+  {
+   "level": "design",
+   "q": "A nightly job must rebuild the reporting index of a 50-crore-row events table after heavy deletes. Design the rebuild so it finishes fast and leaves the index compact.",
+   "hint": "Think sorted input and bottom-up building.",
+   "answer": "Build a new index beside the old one. Scan the source in key order (or sort first), write full leaf pages left to right, pushing each leaf's first key into parent pages built with the ordinary algorithm. No splits or merges occur and only the parents of the current leaf stay in memory. Leave a little spare room if the table will be updated later, since an immutable tree can be packed fully but a mutable one cannot. Swap the new index in atomically and put the old pages on the freelist.",
+   "page": 131
+  },
+  {
+   "level": "design",
+   "q": "Your storage layer stores certificates of 1 KB to 2 MB in a B-Tree table of 8 KB pages. Decide how to store them and what maintenance you need.",
+   "hint": "Overflow pages, blob storage, vacuum.",
+   "answer": "Keep small metadata in the B-Tree and cap in-node payload so leaves stay dense. Occasional large values can use overflow pages, but if most values are large, move them to dedicated blob storage and keep a reference. Compress per page or per record only if CPU permits, remembering block padding. Expect fragmentation from deletes and updates, so schedule background vacuum, persist the freelist, and monitor free-space ratio and fragmentation to trigger compaction off-peak.",
+   "page": 122
+  }
+ ],
+ "quiz": [
+  {
+   "q": "What is the main purpose of a magic number in a page header?",
+   "options": [
+    "Encrypt page contents",
+    "Quickly sanity-check that a block is a valid page of the expected kind or version",
+    "Record the page's checksum",
+    "Store the number of cells"
+   ],
+   "answer": 1,
+   "why": "A misaligned or wrong-type read almost never matches the constant, so it flags mistakes early.",
+   "page": 113
+  },
+  {
+   "q": "What is the main cost of sibling links?",
+   "options": [
+    "Lookups become slower",
+    "Pages must be larger",
+    "Splits and merges must update neighbouring nodes, possibly needing extra locks",
+    "Keys can no longer be sorted"
+   ],
+   "answer": 2,
+   "why": "The neighbour's pointer must be rebound, and it is a node you were not otherwise touching.",
+   "page": 114
+  },
+  {
+   "q": "After the rightmost child of a node using a separate rightmost pointer splits, what happens?",
+   "options": [
+    "The rightmost pointer stays on the old node",
+    "The parent gets a cell for the promoted key pointing at the old child, and the rightmost pointer now targets the new node",
+    "The tree is rebuilt",
+    "The high key is deleted"
+   ],
+   "answer": 1,
+   "why": "The new node holds the largest keys, so it must be the rightmost child.",
+   "page": 116
+  },
+  {
+   "q": "What does a high key give a node?",
+   "options": [
+    "The minimum key in its subtree",
+    "A count of its children",
+    "An explicit upper bound for its subtree, so each pointer pairs with a key",
+    "A pointer to its parent"
+   ],
+   "answer": 2,
+   "why": "It removes the unpaired last pointer and the implicit +infinity bound.",
+   "page": 118
+  },
+  {
+   "q": "Why is the in-node payload capped at roughly node size divided by fanout?",
+   "options": [
+    "To make keys sort faster",
+    "To guarantee the node always has room for its required number of items",
+    "To avoid compressing pages",
+    "To keep pages aligned to disk blocks"
+   ],
+   "answer": 1,
+   "why": "Without the cap, a few huge values could fill a page before the node holds its normal item count.",
+   "page": 120
+  },
+  {
+   "q": "Binary search in a slotted page works on which structure?",
+   "options": [
+    "Cells in their insertion order",
+    "A hash of the keys",
+    "The free-space region",
+    "The sorted array of cell offsets, dereferencing each probed offset"
+   ],
+   "answer": 3,
+   "why": "Only the offset array holds the logical order; cells are in insertion order.",
+   "page": 124
+  },
+  {
+   "q": "Why collect breadcrumbs when descending for an insert?",
+   "options": [
+    "To cache the leaf for later reads",
+    "To count tree height",
+    "Because it is unknown beforehand whether a split will happen, and the path is needed to propagate it",
+    "To encrypt the path"
+   ],
+   "answer": 2,
+   "why": "Only after reaching the leaf do you know if a split is needed, so the path must already be recorded.",
+   "page": 126
+  },
+  {
+   "q": "What happens in a B*-Tree when two neighbouring nodes are both full?",
+   "options": [
+    "Both are merged",
+    "Two nodes are split into three, each about two-thirds full",
+    "The tree shrinks",
+    "One node moves to overflow"
+   ],
+   "answer": 1,
+   "why": "Delaying splits until siblings are full raises average occupancy.",
+   "page": 128
+  },
+  {
+   "q": "Why is right-only append not suited to random UUID keys?",
+   "options": [
+    "UUIDs cannot be sorted",
+    "UUIDs need overflow pages",
+    "Right-only appends need compression",
+    "Inserts land everywhere in the tree, not just in the rightmost leaf"
+   ],
+   "answer": 3,
+   "why": "The optimisation relies on monotonic keys concentrating inserts at the right edge.",
+   "page": 130
+  },
+  {
+   "q": "A page has 50 free bytes in total after several deletes, yet a 30-byte insert fails. What is the likely cause?",
+   "options": [
+    "The page header is corrupt",
+    "The free bytes are scattered in gaps, none big enough, so the page needs compaction",
+    "The freelist is empty",
+    "The key is too large for the node"
+   ],
+   "answer": 1,
+   "why": "Deletes only drop offsets, so free bytes end up fragmented.",
+   "page": 136
+  }
+ ],
+ "quick_revision": [
+  "A page header holds flags, cell count and free-space offsets; engines add version, level or rightmost pointer.",
+  "A magic number in the header catches wrong-offset or wrong-kind page reads.",
+  "Sibling links make neighbour access one hop but add update work to splits and merges.",
+  "N keys need N+1 child pointers; the last is stored separately or paired through a high key.",
+  "A high key bounds the subtree above; Blink-Trees use it for concurrency.",
+  "Overflow pages let fixed-size nodes hold big values; in-node payload is capped near node size over fanout.",
+  "Keys often keep only a prefix in the node; full data is read from overflow when needed.",
+  "Binary search needs sorted keys; in slotted pages it runs over sorted offsets and follows each one.",
+  "Missing keys return an insertion point, the first greater key, which also guides internal-node navigation.",
+  "Parent pointers can stay in memory; breadcrumbs are a stack of the descent path.",
+  "Rebalancing shifts items to siblings to delay splits and merges; fix the parent separator afterwards.",
+  "B*-Trees split two full siblings into three two-thirds-full nodes.",
+  "Right-only appends suit monotonic keys: fastpath in PostgreSQL, quickbalance in SQLite.",
+  "Bulk loading builds from sorted input bottom-up with no splits and minimal memory.",
+  "Compression trades CPU for space; page-wise fits fixed pages but block padding limits gains.",
+  "Deletes drop offsets only; garbage and fragmentation need background vacuum.",
+  "Vacuum rewrites pages in key order, and freed page IDs go to a persisted freelist.",
+  "Engines using multiversion concurrency keep old cells until no reader can see them."
+ ],
+ "handson": [
+  {
+   "title": "Binary search through a slot array",
+   "concept": "Binary search with indirection",
+   "page": 124,
+   "goal": "See that cells stay in insertion order while a sorted slot array drives binary search and encodes the insertion point.",
+   "lang": "python",
+   "code": "import random\ncells = []   # cells sit in insertion order, like a slotted page body\nslots = []   # indirection: positions into cells, kept in key order\ndef search(key):\n    lo, hi, probes = 0, len(slots) - 1, 0\n    while lo <= hi:\n        mid = (lo + hi) // 2\n        probes += 1\n        k = cells[slots[mid]][0]\n        if k == key:\n            return mid, probes\n        if k < key:\n            lo = mid + 1\n        else:\n            hi = mid - 1\n    return -(lo + 1), probes      # negative: -(insertion point) - 1\ndef insert(key, val):\n    pos = search(key)[0]\n    pos = pos if pos >= 0 else -pos - 1\n    cells.append((key, val))\n    slots.insert(pos, len(cells) - 1)\nrandom.seed(1)\nkeys = random.sample(range(1000), 200)\nfor k in keys:\n    insert(k, \"v\")\nprint(\"insertion order:\", [c[0] for c in cells[:6]])\nprint(\"key order      :\", [cells[s][0] for s in slots[:6]])\nprint(\"hit            :\", search(keys[0]))\nr = search(1001)\nprint(\"miss 1001      :\", r[0], \"-> insertion point\", -r[0] - 1)\nprint(\"max probes for 200 keys:\", max(search(k)[1] for k in keys))\n",
+   "run": "python handson.py",
+   "expect": "Insertion order looks random while key order is ascending; a hit returns an index and probe count, the miss for 1001 returns -201 (insertion point 200), and max probes is about 8.",
+   "try_next": "Raise keys to 2000 and watch max probes grow by only about 1."
+  },
+  {
+   "title": "Leaf fill: splits, right-only, bulk load",
+   "concept": "Right-only appends and bulk loading",
+   "page": 131,
+   "goal": "Compare average leaf occupancy under random inserts, sequential inserts, right-only appends and bulk loading.",
+   "lang": "python",
+   "code": "import random\nCAP = 8\ndef build(keys, right_only=False):\n    leaves = [[]]\n    for k in keys:\n        i = 0\n        while i < len(leaves) - 1 and k >= leaves[i + 1][0]:\n            i += 1\n        leaf = leaves[i]\n        if len(leaf) == CAP:\n            if right_only and i == len(leaves) - 1 and k > leaf[-1]:\n                leaves.append([k])     # new nearly empty rightmost leaf\n                continue\n            leaves[i:i + 1] = [leaf[:CAP // 2], leaf[CAP // 2:]]\n            if k >= leaves[i + 1][0]:\n                i += 1\n            leaf = leaves[i]\n        leaf.append(k)\n        leaf.sort()\n    return leaves\ndef bulk(keys):\n    s = sorted(keys)\n    return [s[i:i + CAP] for i in range(0, len(s), CAP)]\ndef fill(leaves):\n    return sum(map(len, leaves)) / (len(leaves) * CAP)\nseq = list(range(2000))\nrnd = seq[:]\nrandom.seed(7)\nrandom.shuffle(rnd)\nruns = [(\"random inserts\", build(rnd)),\n        (\"sequential, plain split\", build(seq)),\n        (\"sequential, right-only\", build(seq, True)),\n        (\"bulk load\", bulk(seq))]\nfor name, lv in runs:\n    print(f\"{name:25s} leaves={len(lv):4d} fill={fill(lv):.0%}\")\n",
+   "run": "python handson.py",
+   "expect": "Random inserts reach roughly 70% fill, sequential with plain splits about 50%, while right-only and bulk load are near 100% with the fewest leaves.",
+   "try_next": "Change CAP to 32 and see whether the percentages move."
+  },
+  {
+   "title": "Fragmentation and compaction",
+   "concept": "Fragmentation, vacuum and the freelist",
+   "page": 136,
+   "goal": "See why total free space is not usable space and how compaction fixes it.",
+   "lang": "python",
+   "code": "SIZE = 100\ncells = {}                      # name -> (start, length)\ndef gaps():\n    out, pos = [], 0\n    for s, l in sorted(cells.values()):\n        if s > pos:\n            out.append((pos, s - pos))\n        pos = s + l\n    if pos < SIZE:\n        out.append((pos, SIZE - pos))\n    return out\ndef put(name, n):\n    for p, g in gaps():\n        if g >= n:\n            cells[name] = (p, n)\n            return True\n    return False\ndef compact():\n    pos = 0\n    for name, (s, l) in sorted(cells.items(), key=lambda kv: kv[1][0]):\n        cells[name] = (pos, l)\n        pos += l\ndef report(tag):\n    g = [x[1] for x in gaps()]\n    print(f\"{tag}: free total={sum(g)} largest contiguous={max(g)}\")\nfor n, sz in [(\"a\", 20), (\"b\", 20), (\"c\", 20), (\"d\", 20), (\"e\", 10)]:\n    put(n, sz)\nreport(\"start\")\ndel cells[\"b\"], cells[\"d\"]       # delete = drop the pointer, bytes stay\nreport(\"after deletes\")\nprint(\"insert 30 bytes ->\", put(\"f\", 30))\ncompact()                        # vacuum: rewrite cells back to back\nreport(\"after compaction\")\nprint(\"insert 30 bytes ->\", put(\"f\", 30))\n",
+   "run": "python handson.py",
+   "expect": "After deleting two cells the page shows 50 bytes free but largest gap 20, so the 30-byte insert fails; after compaction it succeeds.",
+   "try_next": "Delete only one cell and check whether a 20-byte insert works without compaction."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Global tech",
+   "system": "PostgreSQL B-Tree inserts",
+   "concept": "Breadcrumbs and fastpath",
+   "page": 126,
+   "how": "PostgreSQL keeps the descent path in an in-memory stack and has a fastpath that inserts into a cached rightmost leaf for increasing keys.",
+   "lesson": "Real engines use a descent stack and shortcut monotonic inserts."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "SQLite pages",
+   "concept": "Rightmost pointer, overflow, balancing",
+   "page": 116,
+   "how": "SQLite stores the rightmost pointer in the page header, spills large payloads to overflow pages, and uses sibling balancing and quickbalance.",
+   "lesson": "One small engine shows most of this chapter's techniques."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "Railway ticket booking records",
+   "concept": "Right-only appends",
+   "page": 130,
+   "how": "A booking system keyed by a running reservation number writes almost all inserts at the index's right edge (illustrative).",
+   "lesson": "Sequential IDs concentrate writes and keep old pages dense."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Learner enrolment table at launch",
+   "concept": "Right-only appends",
+   "page": 130,
+   "how": "After a public announcement, lakhs of enrolments arrive in minutes; an auto-increment key sends them to one hot rightmost leaf (illustrative).",
+   "lesson": "Check right-edge contention when traffic spikes."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Nightly dashboard index rebuild",
+   "concept": "Bulk loading",
+   "page": 131,
+   "how": "Reporting tables with millions of event rows can rebuild indexes from sorted data bottom-up after closing a period (illustrative).",
+   "lesson": "Rebuild from sorted input rather than inserting row by row."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Library catalogue drawer",
+   "concept": "Overflow pages",
+   "page": 120,
+   "how": "A card that needs more space gets an attached continuation slip, like a node linked to an overflow page.",
+   "lesson": "Keep the main entry small; chain the excess."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Bloated tables without vacuum",
+   "concept": "Fragmentation and vacuum",
+   "page": 134,
+   "how": "Teams that disable background cleanup see files grow and inserts slow because deleted space is never reclaimed (illustrative).",
+   "lesson": "Maintenance is part of the design, not an optional extra."
+  }
+ ],
+ "connections": [
+  "Ch 2 B-Tree basics: fanout, splits and merges here become page-level work with propagation and rebalancing.",
+  "Ch 3 File formats: slotted pages, cells and offsets are what binary search, deletion and compaction act on.",
+  "Ch 5 Transactions and Recovery: the freelist and page rewrites must survive crashes, with concurrency and locking added.",
+  "Ch 6 B-Tree Variants: Blink-Trees, copy-on-write and lazy trees extend high keys, sibling links and append-friendly designs."
+ ],
+ "interview": [
+  {
+   "q": "Why do sequential keys behave differently from random keys in a B-Tree index?",
+   "points": [
+    "Sequential inserts hit the rightmost leaf",
+    "Splits only occur at the right edge",
+    "Fastpath and quickbalance skip work",
+    "Random keys split pages everywhere and lower occupancy",
+    "Right edge can become a contention hotspot"
+   ]
+  },
+  {
+   "q": "How would you store variable-size values of up to several MB in a B-Tree based store?",
+   "points": [
+    "Cap in-node payload near node size over fanout",
+    "Spill excess into chained overflow pages",
+    "Store a key prefix in the node",
+    "Consider blob storage if values are mostly large",
+    "Plan vacuum for freed overflow pages"
+   ]
+  },
+  {
+   "q": "Why does a database need vacuum, and what does it do?",
+   "points": [
+    "Deletes drop offsets but leave bytes",
+    "Free space becomes fragmented",
+    "Vacuum rewrites pages in key order",
+    "Freed page IDs go to a persisted freelist",
+    "MVCC keeps old versions until readers finish"
+   ]
+  },
+  {
+   "q": "How do you build an index on a billion-row sorted dataset quickly?",
+   "points": [
+    "Bulk load bottom-up from sorted input",
+    "Write full leaves, then build parents",
+    "No splits or merges on disk",
+    "Minimal memory: only parents of the current leaf",
+    "Pack fully if immutable"
+   ]
+  }
+ ]
+}
