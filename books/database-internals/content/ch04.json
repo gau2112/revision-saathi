@@ -37,7 +37,7 @@
    "concept": "Rightmost pointers and high keys",
    "section": "Rightmost Pointers / High Keys",
    "page": 116,
-   "explain": "A node with N separator keys has N+1 child pointers, so the last pointer has no key to pair with. Some engines keep it separately, for instance in the header, and must reassign it when the rightmost child splits: the new parent cell takes the promoted key and points to the old child, and the rightmost slot now points to the new node. The alternative adds a high key per node, the upper bound of everything in its subtree. Then every pointer pairs with a key, and there are fewer edge cases. This is the design behind Blink-Trees, which matters for concurrency later.",
+   "explain": "A node with N separator keys has N+1 child pointers, so the last pointer has no key to pair with. Some engines keep it separately, for instance in the header, and must reassign it when the rightmost child splits: the new parent cell takes the promoted key and points to the old child, and the rightmost slot now points to the new node. The alternative adds a high key per node, the upper bound of everything in its subtree. Then every pointer pairs with a key, and there are fewer edge cases. PostgreSQL uses this high-key design, known as Blink-Trees, which matters for concurrency later.",
    "example": "For example, with keys 10, 20 and pointers P0, P1, P2, the last pointer P2 covers everything at or above 20 in the no-high-key design; with a high key of 30 it covers 20 up to 30.",
    "pitfall": "Forgetting to reassign the rightmost pointer after the rightmost child splits loses the new node.",
    "remember": "The extra child pointer needs special handling, or a high key to pair it.",
@@ -47,7 +47,7 @@
    "concept": "Overflow pages for big values",
    "section": "Overflow Pages",
    "page": 120,
-   "explain": "Pages and fanout are fixed, but values vary in size. A few huge values can fill a page long before the node holds its quota of items, and resizing a page means copying it. The fix is to cap how much payload stays in the node, roughly node size divided by fanout, and spill the rest into linked overflow pages allocated in page-sized steps. The cap guarantees every node can still hold its minimum number of items. The primary page header stores the first overflow page ID, and overflow pages chain to each other. Keys are usually trimmed, since comparisons mostly resolve on the prefix.",
+   "explain": "Pages and fanout are fixed, but values vary in size. A few huge values can fill a page long before the node holds its quota of items, and resizing a page means copying it. The fix is to cap how much payload stays in the node, roughly node size divided by fanout, and spill the rest into linked overflow pages allocated in page-sized steps. The cap guarantees every node can still hold its minimum number of items. The primary page header stores the first overflow page ID, and overflow pages chain to each other. For long keys, keeping only a portion in the primary page works well: keys are highly distinct, so most comparisons resolve on that portion.",
    "example": "For example, a 3 KB comment in a table with 4 KB pages keeps its first slice in the leaf and the remaining bytes in an overflow page.",
    "pitfall": "Overflow pages need their own free-space tracking and reclaiming, like any other page.",
    "remember": "Oversize values spill into chained pages so fixed-size nodes keep working.",
@@ -62,7 +62,7 @@
    "section": "Binary Search",
    "page": 123,
    "explain": "Inside a node, keys are found by binary search, which only works on sorted data, so the sorted order is an invariant. Search returns a position when the key exists, or a negative number that encodes the insertion point, the first element greater than the key. Internal nodes rarely hit exactly; there we want the first greater key and follow its child. In a slotted page, cells sit in insertion order and only the offset array is sorted, so each probe reads an offset and then follows it to the cell to compare keys.",
-   "example": "For example, with 200 keys in a page, at most about 8 probes are needed, each one an offset read plus a cell read.",
+   "example": "For example, 8 cell pointers sorted to keys 5 12 19 27 33 41 48 56: searching 41 probes slot 3 (27, go right), then slot 5 (41, hit), so 2 probes. Searching 30 probes 27, 41 and 33, then stops with insertion point 4; 8 slots never need more than 4 probes, each an offset read plus a cell read.",
    "pitfall": "Binary search on cells in insertion order is wrong; you must go through the sorted offset array.",
    "remember": "Binary search runs over the sorted offsets, then dereferences each probed cell.",
    "more_examples": [
@@ -78,7 +78,10 @@
    "example": "For example, a leaf split pops the parent, inserts the promoted key at the remembered index, and if the parent is full, splits it and pops again.",
    "pitfall": "A breadcrumb index may be stale if another writer changed the parent in the meantime.",
    "remember": "Breadcrumbs remember the descent path so splits can climb back up.",
-   "diagram": "root [i=2] -> node [i=0] -> leaf   (push while descending)\nleaf splits -> pop node -> pop root -> stop when no split"
+   "diagram": "root [i=2] -> node [i=0] -> leaf   (push while descending)\nleaf splits -> pop node -> pop root -> stop when no split",
+   "more_examples": [
+    "For example, in a 3-level tree an insert of 57 pushes (root, index 1) and (inner node, index 3), then finds its leaf full. The leaf splits and promotes 55: pop the inner node and insert 55 at index 3; it is full too, so it splits and promotes 40; pop the root, insert 40 at index 1, it has room, so propagation stops."
+   ]
   },
   {
    "concept": "Rebalancing and B*-Trees",
@@ -93,13 +96,13 @@
    "concept": "Right-only appends",
    "section": "Right-Only Appends",
    "page": 130,
-   "explain": "With auto-increment keys every insert lands in the rightmost leaf, so splits happen only along the right edge. A normal half split would leave a left page half empty forever, since nothing ever inserts there again. Engines exploit this. PostgreSQL has a fastpath: if the new key is larger than the first key on the cached rightmost page and it fits, insert directly and skip the descent. SQLite has quickbalance: if the rightmost page is full, just allocate a new rightmost page and link it, leaving it nearly empty because it will fill soon.",
-   "example": "For example, an orders table keyed by a running order number keeps filling its last leaf and rarely touches older pages.",
+   "explain": "With auto-increment keys every insert lands in the rightmost leaf, so splits happen only along the right edge. A normal half split would leave the left page half empty, since increasing keys never land there again. Engines exploit this. PostgreSQL has a fastpath: if the new key is larger than the first key on the cached rightmost page and it fits, insert directly and skip the descent. SQLite has quickbalance: if the rightmost page is full, just allocate a new rightmost page and link it, leaving it nearly empty because it will fill soon.",
+   "example": "For example, with 4 entries per leaf and the last leaf [97 98 99 100] full, inserting 101 with a plain split leaves [97 98] and [99 100 101]. Quickbalance instead keeps [97 98 99 100] full and starts a new rightmost leaf [101], which the next inserts fill.",
    "pitfall": "This optimisation helps only monotonic keys; random keys such as UUIDs spread inserts across all leaves.",
    "remember": "Monotonic keys let the tree skip splitting and append into a fresh rightmost page.",
    "more_examples": [
     "For example, a bank that numbers each cheque in sequence always writes at the end of the cheque register, so older pages stay full and unchanged.",
-    "In a failure case, a table keyed by a random token spreads inserts over every page, so a 100 GB index needs all of it in memory to stay fast."
+    "In a failure case, a table keyed by a random token spreads inserts over every page, so far more of a 100 GB index must stay cached to keep inserts fast."
    ]
   },
   {
@@ -107,7 +110,7 @@
    "section": "Bulk Loading",
    "page": 131,
    "explain": "When data is already sorted, or an index is being rebuilt, inserting row by row is wasteful. Instead write leaf pages one after another, completely filled, and push each leaf's first key up to build parents with the normal algorithm. Splits and merges never happen on disk, and memory holds only the parents of the leaf being filled. Because the leaf level is complete before higher levels are written, all child pointers are known in advance. An immutable tree can be packed fully with no room reserved for future changes, giving better occupancy.",
-   "example": "For example, rebuilding a fragmented index nightly from a sorted scan produces a dense tree in one pass.",
+   "example": "For example, 1,000,000 sorted rows at 100 entries per leaf bulk-load into exactly 10,000 full leaves, 100 parents and one root, with no splits. Inserted one by one with plain half splits, the same sequential rows would end in about 20,000 half-full leaves. A nightly rebuild of a fragmented index from a sorted scan gets the dense version in one pass.",
    "pitfall": "Bulk loading assumes sorted input; unsorted input must be sorted first.",
    "remember": "Sorted input lets you build the tree bottom-up with no splits.",
    "diagram": "sorted: 1 2 3 | 4 5 6 | 7 8 9    <- leaves in order\n              [4  |  7]           <- parent: first keys",
@@ -130,7 +133,7 @@
    "section": "Vacuum and Maintenance",
    "page": 134,
    "explain": "Deleting a leaf cell usually just drops its offset. The bytes stay but are unreachable, so they count as garbage. Over many deletes, updates and splits, a page may have enough total free space but no contiguous gap big enough for a new cell. Fixing this needs a page rewrite that packs live cells in key order. Engines may do it on demand when a write would otherwise need an overflow page, but mostly a background vacuum or compaction walks the pages. Freed on-disk pages go onto a freelist that must be saved so space is not leaked after a crash. Engines that use multiversion concurrency keep old cells until no reader needs them.",
-   "example": "For example, after deleting two 20-byte cells in different places, a 30-byte insert still fails until compaction joins the gaps.",
+   "example": "For example, if two 20-byte cells are deleted in different places and little other free space remains, a 30-byte insert still fails until compaction joins the gaps.",
    "pitfall": "Free space total is not the same as usable contiguous space.",
    "remember": "Deletes leave garbage; background vacuum rewrites pages to recover contiguous space.",
    "diagram": "[hdr][off][ free ][live][DEAD][live][DEAD][ free ]\n total free = 3 gaps, none big enough for a big cell\n after vacuum: [hdr][off][live][live][ one big free ]",
@@ -149,12 +152,12 @@
      "name": "Parent pointers",
      "good": "Path to the root always available; helps leaf traversal without sibling links",
      "bad": "Must be updated on every split, merge or rebalance",
-     "use_when": "Engines needing long-lived traversals"
+     "use_when": "Leaf traversal without sibling links, e.g. to avoid sibling-link deadlocks (as in WiredTiger)"
     },
     {
      "name": "Breadcrumbs",
      "good": "No maintenance; a simple per-operation stack",
-     "bad": "Can go stale if the tree changes under you",
+     "bad": "Index stored in a breadcrumb can go stale if the parent changes meanwhile",
      "use_when": "Short insert and delete operations"
     }
    ]
@@ -392,7 +395,7 @@
   {
    "type": "basic",
    "front": "Why is it fine to store only part of a long key in the primary page?",
-   "back": "Keys usually differ early, so most comparisons resolve on the stored prefix without touching overflow pages. Only data records need the full overflow read.",
+   "back": "Keys have high cardinality, so most comparisons resolve on the stored portion without touching overflow pages. Data records need the full overflow read, but that is infrequent.",
    "page": 122,
    "tag": "overflow"
   },
@@ -405,7 +408,7 @@
   {
    "type": "basic",
    "front": "What does binary search return when the key is absent?",
-   "back": "A negative value whose absolute value (given the book's convention) points to the insertion point: the index of the first element greater than the key.",
+   "back": "A negative value that encodes the insertion point: the index of the first element greater than the key, where the new key goes to keep order.",
    "page": 123,
    "tag": "search"
   },
@@ -536,6 +539,52 @@
    "back": "Multiversion concurrency control: running transactions may still need the old version, so cells are collected only when no reader can see them.",
    "page": 136,
    "tag": "vacuum"
+  },
+  {
+   "type": "cloze",
+   "text": "When a non-rightmost node splits, its right sibling's {{c1::backward}} pointer must be re-bound to the newly created node.",
+   "page": 114,
+   "tag": "links"
+  },
+  {
+   "type": "cloze",
+   "text": "Binary search over 8 sorted cell pointers needs at most {{c1::4}} probes, each an offset read plus a cell read.",
+   "page": 124,
+   "tag": "search"
+  },
+  {
+   "type": "cloze",
+   "text": "PostgreSQL's fastpath applies when the new key is strictly greater than the {{c1::first key}} of the cached rightmost leaf and the entry fits.",
+   "page": 130,
+   "tag": "append"
+  },
+  {
+   "type": "cloze",
+   "text": "Bulk loading 1,000,000 sorted rows at 100 per leaf yields {{c1::10,000}} full leaves, {{c2::100}} parents and one root.",
+   "extra": "Worked example; plain half splits on sequential inserts would give about 20,000 half-full leaves.",
+   "page": 131,
+   "tag": "bulk"
+  },
+  {
+   "type": "cloze",
+   "text": "Random-order inserts with plain splits leave leaves about {{c1::70}}% full on average; sequential inserts with plain half splits leave about 50%.",
+   "extra": "Extra context (classic B-Tree analysis, about ln 2 = 69%); the hands-on program reproduces it.",
+   "page": 130,
+   "tag": "append"
+  },
+  {
+   "type": "basic",
+   "front": "Full rightmost leaf, increasing keys: plain split vs quickbalance, what fill results?",
+   "back": "Plain split: two half-full pages, and the left one is never refilled. Quickbalance: the old page stays full and a new, nearly empty rightmost page soon fills.",
+   "page": 130,
+   "tag": "append"
+  },
+  {
+   "type": "basic",
+   "front": "What breaks if the freelist is kept only in memory?",
+   "back": "After a crash or restart the engine no longer knows which pages are free, so that space is lost (leaked) until a full rebuild. Hence the freelist is persisted.",
+   "page": 138,
+   "tag": "vacuum"
   }
  ],
  "exercises": [
@@ -600,13 +649,13 @@
   {
    "q": "What is the main purpose of a magic number in a page header?",
    "options": [
-    "Encrypt page contents",
     "Quickly sanity-check that a block is a valid page of the expected kind or version",
+    "Detect any bit-level corruption anywhere in the page contents",
     "Record the page's checksum",
     "Store the number of cells"
    ],
-   "answer": 1,
-   "why": "A misaligned or wrong-type read almost never matches the constant, so it flags mistakes early.",
+   "answer": 0,
+   "why": "A misaligned or wrong-type read almost never matches the constant, so it flags mistakes early; it does not verify every byte the way a checksum does.",
    "page": 113
   },
   {
@@ -626,7 +675,7 @@
    "options": [
     "The rightmost pointer stays on the old node",
     "The parent gets a cell for the promoted key pointing at the old child, and the rightmost pointer now targets the new node",
-    "The tree is rebuilt",
+    "The promoted key is written into the header as a new rightmost key",
     "The high key is deleted"
    ],
    "answer": 1,
@@ -672,12 +721,12 @@
   {
    "q": "Why collect breadcrumbs when descending for an insert?",
    "options": [
+    "Because it is unknown beforehand whether a split will happen, and the path is needed to propagate it",
     "To cache the leaf for later reads",
     "To count tree height",
-    "Because it is unknown beforehand whether a split will happen, and the path is needed to propagate it",
-    "To encrypt the path"
+    "To persist parent pointers on disk for crash recovery"
    ],
-   "answer": 2,
+   "answer": 0,
    "why": "Only after reaching the leaf do you know if a split is needed, so the path must already be recorded.",
    "page": 126
   },
@@ -697,7 +746,7 @@
    "q": "Why is right-only append not suited to random UUID keys?",
    "options": [
     "UUIDs cannot be sorted",
-    "UUIDs need overflow pages",
+    "UUIDs are too long to fit in a leaf without overflow pages",
     "Right-only appends need compression",
     "Inserts land everywhere in the tree, not just in the rightmost leaf"
    ],
@@ -725,7 +774,7 @@
   "N keys need N+1 child pointers; the last is stored separately or paired through a high key.",
   "A high key bounds the subtree above; Blink-Trees use it for concurrency.",
   "Overflow pages let fixed-size nodes hold big values; in-node payload is capped near node size over fanout.",
-  "Keys often keep only a prefix in the node; full data is read from overflow when needed.",
+  "Long keys may keep only a portion in the node; full data records are read from overflow when needed.",
   "Binary search needs sorted keys; in slotted pages it runs over sorted offsets and follows each one.",
   "Missing keys return an insertion point, the first greater key, which also guides internal-node navigation.",
   "Parent pointers can stay in memory; breadcrumbs are a stack of the descent path.",
@@ -839,43 +888,63 @@
  ],
  "interview": [
   {
-   "q": "Why do sequential keys behave differently from random keys in a B-Tree index?",
+   "q": "Why not use a random UUID as the clustered primary key of a high-insert table?",
    "points": [
-    "Sequential inserts hit the rightmost leaf",
-    "Splits only occur at the right edge",
-    "Fastpath and quickbalance skip work",
-    "Random keys split pages everywhere and lower occupancy",
-    "Right edge can become a contention hotspot"
+    "Inserts land in random leaves, so every leaf is part of the working set",
+    "Mid-tree splits leave pages around 70% full versus near-full for sequential keys",
+    "Once the index outgrows memory, most inserts read a cold page",
+    "Sequential keys enable fastpath or quickbalance appends at the right edge",
+    "Trade-off: sequential keys create a hot right edge; time-ordered IDs keep locality and offline generation"
    ]
   },
   {
-   "q": "How would you store variable-size values of up to several MB in a B-Tree based store?",
+   "q": "What breaks if a B-Tree stores multi-MB values inline with no payload cap?",
    "points": [
-    "Cap in-node payload near node size over fanout",
-    "Spill excess into chained overflow pages",
-    "Store a key prefix in the node",
-    "Consider blob storage if values are mostly large",
-    "Plan vacuum for freed overflow pages"
+    "A few huge values fill a fixed page before the node holds its item quota",
+    "Resizing pages means copying data, which is impractical",
+    "Cap in-node payload near node size over fanout and spill to chained overflow pages",
+    "Overflow chains cost extra reads and need their own space reclaim",
+    "If most values are large, use blob or object storage with a reference"
    ]
   },
   {
-   "q": "Why does a database need vacuum, and what does it do?",
+   "q": "What breaks if background vacuum is disabled or falls behind?",
    "points": [
-    "Deletes drop offsets but leave bytes",
-    "Free space becomes fragmented",
-    "Vacuum rewrites pages in key order",
-    "Freed page IDs go to a persisted freelist",
-    "MVCC keeps old versions until readers finish"
+    "Deletes only drop offsets, so dead cells pile up and pages fragment",
+    "Inserts fail on pages with enough total but no contiguous free space",
+    "Files and indexes grow; caches hold more garbage",
+    "With MVCC, a long-open transaction blocks collection; PostgreSQL can even hit wraparound limits",
+    "Monitor dead-cell ratio and oldest transaction age; persist the freelist"
    ]
   },
   {
-   "q": "How do you build an index on a billion-row sorted dataset quickly?",
+   "q": "Why not build a billion-row index by inserting rows one at a time?",
    "points": [
-    "Bulk load bottom-up from sorted input",
-    "Write full leaves, then build parents",
-    "No splits or merges on disk",
-    "Minimal memory: only parents of the current leaf",
-    "Pack fully if immutable"
+    "Each insert repeats a root-to-leaf descent",
+    "Splits leave half-full pages and extra writes",
+    "Bulk loading writes full leaves left to right, then parents bottom-up",
+    "No splits or merges on disk; memory holds only the current leaf's parents",
+    "Trade-off: needs sorted input; leave spare room if the tree will be updated"
+   ]
+  },
+  {
+   "q": "What breaks if a split forgets the sibling links or the rightmost pointer?",
+   "points": [
+    "A stale backward pointer makes reverse scans skip or revisit pages",
+    "A rightmost pointer left on the old node hides the new node's keys from searches",
+    "Fixing siblings touches a page outside the split, so extra locking is needed",
+    "High keys pair every pointer with a key and remove the rightmost special case",
+    "Trade-off: sibling links speed scans but add update and lock work"
+   ]
+  },
+  {
+   "q": "Why not persist parent pointers instead of collecting breadcrumbs?",
+   "points": [
+    "Parent pointers change whenever separators move: parent splits, merges, rebalancing",
+    "Persisting them adds writes to many child pages on every parent split",
+    "Children are always loaded via their parent, so the link can be rebuilt in memory",
+    "Breadcrumbs: a per-operation stack of nodes and child indices, zero upkeep",
+    "Trade-off: a breadcrumb index can be stale under concurrency and must be re-checked"
    ]
   }
  ],
@@ -916,7 +985,7 @@
      "seen_in": "Hot-key spreading in sharded stores (illustrative)"
     }
    ],
-   "recommended": "At 5,000 inserts per second one rightmost leaf is nowhere near a limit, because a page holds hundreds of rows and is touched in memory. So start with an integer or a time-ordered ID. Choose the time-ordered form if several services create IDs. Use a random UUID only when exposing ordering is a real risk, and then keep it as a secondary public ID, not the clustering key. Revisit hash prefixes only if page latch waits show up in monitoring at tens of thousands of inserts per second.",
+   "recommended": "At 5,000 inserts per second one rightmost leaf is usually not the limit, because a page holds hundreds of entries and stays in memory (confirm with latch-wait metrics). So start with an integer or a time-ordered ID. Choose the time-ordered form if several services create IDs. Use a random UUID only when exposing ordering is a real risk, and then keep it as a secondary public ID, not the clustering key. Revisit hash prefixes only if page latch waits show up in monitoring at tens of thousands of inserts per second.",
    "follow_ups": [
     {
      "q": "How would you notice that the right edge has become the bottleneck?",
@@ -925,6 +994,10 @@
     {
      "q": "Why not use a UUID so servers never need the database for IDs?",
      "a": "You can, but with random values you pay on every insert once the index is larger than memory: cold-page reads and half-filled pages. A time-ordered ID gives the same independence while keeping inserts near the right edge, so most of that cost stays away."
+    },
+    {
+     "q": "Put rough numbers on the page cost of random keys at 20 crore rows.",
+     "a": "Say a leaf holds 200 entries. Sequential keys with an append shortcut fill pages almost fully: about 10 lakh leaves. Random keys settle near 70 percent fill: about 14 lakh leaves, roughly 40 percent more pages to cache, back up and scan, plus a cold-page read on most inserts once the index outgrows memory. (Illustrative arithmetic.)"
     }
    ]
   },
@@ -979,7 +1052,7 @@
     {
      "name": "Page compression in place",
      "how": "Turn on the engine's page-level compression for the table. Each page is compressed on flush and decompressed on load, so the application sees no change.",
-     "pros": "One setting; no code change; usually halves text-heavy data.",
+     "pros": "One setting; no code change; text-heavy data often shrinks by half or more.",
      "cons": "Extra CPU at peak; block padding limits savings when pages shrink only part of a block; recent hot data pays the CPU cost too.",
      "seen_in": "MySQL InnoDB page compression, several commercial engines"
     },
@@ -998,11 +1071,11 @@
      "seen_in": "Time-series and log platforms commonly (illustrative)"
     }
    ],
-   "recommended": "Because only about 1 percent of the data is hot and CPU is already tight, compress by age. Leave current partitions raw. Compress or rebuild each partition once it closes, since a read-only partition can be packed full with no spare room, as in an immutable tree. Test one old partition first and measure real ratio and query time. If CPU had plenty of headroom and the table were small, plain page compression would be simpler.",
+   "recommended": "Because only about 4 percent of the data is hot (one month out of 24) and CPU is already tight, compress by age. Leave current partitions raw. Compress or rebuild each partition once it closes, since a read-only partition can be packed full with no spare room, as in an immutable tree. Test one old partition first and measure real ratio and query time. If CPU had plenty of headroom and the table were small, plain page compression would be simpler.",
    "follow_ups": [
     {
      "q": "Why might page compression save less than the ratio on a benchmark suggests?",
-     "a": "Because transfers happen in whole disk blocks. A page that compresses from 16 KB to 6 KB may still occupy a full block or two, so the space and read savings are less than the arithmetic says. Always measure on your own pages."
+     "a": "Because transfers happen in whole disk blocks. With 4 KB blocks, a 16 KB page that compresses to 6 KB still occupies two blocks, 8 KB, so the saving is 50 percent, not the 62 percent the ratio suggests, and a read may pull in bytes of a neighbouring page. Always measure on your own pages."
     },
     {
      "q": "What should be true before you compress a partition?",
@@ -1046,7 +1119,7 @@
      "seen_in": "Dictionary or reference tables in warehouses (illustrative)"
     }
    ],
-   "recommended": "For emails, equality lookups dominate, so a hash of the lowercased value is the best fit: an 8-byte key lets a page hold several times more entries than a 40-byte one. For URLs, where people search by domain, a reversed-domain prefix works better because many URLs share a start. Reserve a surrogate table for values repeated across billions of rows. Measure index size and tree height before and after; if the table is under a few lakh rows, leave it alone.",
+   "recommended": "For emails, equality lookups dominate, so a hash of the lowercased value is the best fit: an 8-byte key lets a page hold roughly twice as many entries as a 40-byte one once per-entry overhead is counted. For URLs, where people search by domain, a reversed-domain prefix works better because many URLs share a start. Reserve a surrogate table for values repeated across billions of rows. Measure index size and tree height before and after; if the table is under a few lakh rows, leave it alone.",
    "follow_ups": [
     {
      "q": "Why does key length affect tree height?",
@@ -1064,19 +1137,19 @@
    "title": "The database file that never shrank",
    "concept": "Fragmentation, vacuum and the freelist",
    "page": 138,
-   "source": "Documented SQLite behaviour; widely reported by users (public docs)",
+   "source": "Documented SQLite behaviour (public docs); the device story is a common pattern (illustrative)",
    "what_happened": "A team purged most rows from a large SQLite database on an embedded device and expected the file to shrink. The file size stayed the same, and later inserts reused space quietly, but the device storage alert never cleared.",
-   "why": "Deleted pages go onto the freelist, to be reused inside the file; they are not returned to the operating system. Only a rewrite (the VACUUM command) or incremental auto-vacuum mode gives the space back, much as the chapter describes pages being rewritten and freed IDs being tracked.",
-   "fix": "Run a vacuum after big purges, or enable an auto-vacuum mode at creation time, and plan for the temporary extra disk space and time the rewrite needs.",
+   "why": "Pages that become completely empty go onto SQLite's freelist for reuse inside the file; partly emptied pages just keep their free bytes. Neither is returned to the operating system. Only VACUUM, which rewrites the whole file, or auto_vacuum gives space back, matching the chapter's page rewrites and tracked free pages.",
+   "fix": "Run VACUUM after big purges, allowing temporary disk space of up to about twice the database size, or set auto_vacuum=FULL (truncates at each commit) or INCREMENTAL (frees on PRAGMA incremental_vacuum). auto_vacuum must be set before tables are created, or followed by a VACUUM, and it does not defragment pages.",
    "lesson": "Free space inside a file is not free space on disk; plan the reclaim step."
   },
   {
    "title": "Random keys and half-empty pages",
    "concept": "Right-only appends",
    "page": 130,
-   "source": "Vendor documentation on clustered indexes and common migration experience (public docs; figures from memory)",
+   "source": "Vendor documentation on clustered indexes and common migration experience; the team story is (illustrative)",
    "what_happened": "A team that switched a busy table's primary key from a counter to random identifiers saw the table and index grow noticeably larger for the same rows. Insert speed fell once the index no longer fitted in memory, and checkpoints wrote more pages than before.",
-   "why": "Random keys land in any leaf. Full leaves split in the middle, leaving two pages about half full, and the old halves are rarely refilled. Sequential keys fill the rightmost page nearly completely, which is why documentation for some engines quotes much higher fill for sequential inserts.",
+   "why": "Random keys land in any leaf. Full leaves split in the middle into two half-full pages that refill only gradually, so random-insert trees settle around 70 percent full. Sequential keys fill pages almost completely; InnoDB documentation, for example, gives about 15/16 full for sequential inserts versus 1/2 to 15/16 for random order.",
    "fix": "Move to a time-ordered ID, or keep the random ID as a secondary unique column, and rebuild the index from sorted data to recover density.",
    "lesson": "Key order sets page fill; choose keys with the write pattern in mind."
   },
@@ -1084,9 +1157,9 @@
    "title": "Cleanup that fell behind and stopped writes",
    "concept": "Fragmentation, vacuum and the freelist",
    "page": 134,
-   "source": "Public postmortems of transaction-ID wraparound outages at an email-sending platform (2019) and others; details from memory",
-   "what_happened": "A busy PostgreSQL-backed service was taken offline for many hours. The database had refused writes to protect itself, and recovery needed a long, single-user cleanup of very large tables before service resumed.",
-   "why": "The database relies on background vacuum to freeze old row versions and recycle space. The vacuum workers could not keep up with a very high write rate on huge tables, and nobody had alarms on the age counter. This is the chapter's maintenance idea at its most extreme.",
+   "source": "Public postmortem (2019) of a PostgreSQL transaction-ID wraparound outage at an email-sending platform; well-documented PostgreSQL behaviour (extra context beyond the chapter)",
+   "what_happened": "A busy email-sending service lost write capability on one large PostgreSQL database for roughly a day. The database had stopped accepting new transactions to protect itself, and recovery needed a long vacuum of very large tables in single-user mode before service resumed.",
+   "why": "PostgreSQL transaction IDs are 32-bit, so old row versions must be frozen by vacuum before the counter gets near its roughly 2-billion window, or old data would look like it was written in the future. On huge, write-heavy tables vacuum did not finish freezing in time, so the safety limit was hit. It is the chapter's background maintenance idea at its most extreme.",
    "fix": "Teams now alert on the age of the oldest unfrozen transaction, tune vacuum to run more aggressively on hot tables, and partition large tables so each vacuum pass is smaller.",
    "lesson": "Background cleanup is a production dependency; monitor it like a service."
   },
@@ -1097,7 +1170,7 @@
    "source": "Common production pattern (illustrative)",
    "what_happened": "A reporting query left running for hours on the primary database, and during that time a busy table kept growing even though rows were being deleted and updated. Vacuum ran but reclaimed little, and index size grew until queries slowed down.",
    "why": "With multiversion concurrency, old cells must stay until no running transaction could still see them. The long transaction made every old version potentially visible, so garbage could not be collected and pages filled with dead cells.",
-   "fix": "Move long reports to a read replica or a snapshot, set a statement and idle-in-transaction timeout, and alert on the age of the oldest open transaction.",
+   "fix": "Move long reports to a read replica or a snapshot, set statement and idle-in-transaction timeouts, and alert on the age of the oldest open transaction. On PostgreSQL, a replica with hot_standby_feedback turned on can still hold back cleanup on the primary.",
    "lesson": "A long-open transaction blocks garbage collection for the whole table."
   }
  ],
@@ -1147,7 +1220,7 @@
   {
    "level": "deeper",
    "q": "When would you choose parent pointers over breadcrumbs?",
-   "a": "Parent pointers suit long-lived traversals, such as walking leaves without sibling links, because the path up is always there. They must be updated whenever separators move. Breadcrumbs cost nothing to maintain and suit short inserts and deletes, but the remembered path can go stale if another writer changed a parent meanwhile.",
+   "a": "Parent pointers suit traversals that need the way up at any time, for example walking leaves through parents instead of sibling links to avoid deadlocks, as WiredTiger does. They must be updated whenever separators move. Breadcrumbs cost nothing to maintain and suit short inserts and deletes, but a remembered index can go stale if another writer changed a parent meanwhile.",
    "page": 126
   },
   {
@@ -1165,7 +1238,7 @@
   {
    "level": "deeper",
    "q": "Why is right-only append a good idea for increasing keys?",
-   "a": "All inserts land in the rightmost leaf. A normal half-and-half split would leave the left page half empty for ever, because nothing is inserted there again. Allocating a fresh rightmost page instead leaves the old page full and the new one soon filling. PostgreSQL's fastpath also skips the descent by using a cached rightmost leaf.",
+   "a": "All inserts land in the rightmost leaf. A normal half-and-half split would leave the left page half empty, because increasing keys never land there again. Allocating a fresh rightmost page instead leaves the old page full and the new one soon filling. PostgreSQL's fastpath also skips the descent by using a cached rightmost leaf.",
    "page": 130
   },
   {
