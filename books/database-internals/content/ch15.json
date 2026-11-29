@@ -1,0 +1,1308 @@
+{
+ "id": "ch15",
+ "title": "14. Consensus (part 2): Raft, Byzantine consensus (PBFT) and the book's close",
+ "pages": [
+  468,
+  486
+ ],
+ "minutes": 60,
+ "big_idea": "Raft gets crash-tolerant consensus from one elected leader per term, majority votes that only go to up-to-date candidates, and a log that flows one way from leader to followers. When nodes may lie, majorities are not enough: PBFT needs 3f + 1 replicas, three cross-checked phases and about N-squared messages.",
+ "why_it_matters": "Raft sits inside etcd, Consul and CockroachDB, so any design that relies on Kubernetes, service discovery or distributed SQL relies on it. Senior design discussions probe its failure cases (split votes, crashed leaders, partitions) and ask when Byzantine tolerance is worth its heavy price.",
+ "eli5": "Picture a housing society committee. Members pick one secretary for a 'term' by majority vote, and nobody votes for someone whose minutes book is behind their own. The secretary writes each decision in the minutes book and copies it to members; once most members hold the copy, it is final. If some members might lie or take bribes, a simple majority is not safe, so the committee needs more members (3f + 1) and everyone checks with everyone before signing.",
+ "walkthrough": [
+  {
+   "concept": "Raft: consensus built to be understood",
+   "section": "Raft",
+   "page": 468,
+   "explain": "For more than ten years Paxos was the standard consensus algorithm, yet engineers found it hard to reason about and harder to implement correctly. Raft, published in 2013, set a different goal: be easy to understand and build. Its authors also released a reference implementation (LogCabin) so that implementers could settle doubts by reading working code. The model is the replicated state machine. Every node keeps a log of commands; if all nodes hold the same commands in the same order and apply them to a deterministic state machine, they all end in the same state. Raft makes the leader the centre of the design: one node orders every command and drives replication. That makes it a close cousin of atomic broadcast (ZAB) and Multi-Paxos from the previous unit. The chapter summary adds the key teaching trick: Raft treats leader election, log replication and safety as three separate, explainable pieces.",
+   "example": "For example, a 5-node configuration store: every node applies 'set quota=50' then 'set quota=60' in that order, so all of them answer 60.",
+   "diagram": "client --cmd--> LEADER log [1][2][3][4]\n                  |  AppendEntries\n        +---------+---------+\n        v         v         v\n   follower  follower  follower\n   [1][2][3] [1][2][3] [1][2][3]\n        |  same order -> same state\n        v\n   state machine (e.g. key-value map)",
+   "pitfall": "Thinking Raft is a weaker or faster algorithm than Paxos; it solves the same problem with the same majority rules, just explained differently.",
+   "remember": "Raft is leader-driven consensus over a replicated log, designed to be understandable."
+  },
+  {
+   "concept": "Three roles and numbered terms",
+   "section": "Raft",
+   "page": 469,
+   "explain": "A Raft node is always in one of three roles. Every node starts as a follower: it stores log entries and answers the leader and any candidates, much like a Paxos acceptor plus learner. A candidate is a node trying to become leader by gathering votes. The leader serves clients and drives replication for a stretch of time called a term. Terms are numbered and only ever increase, and there is at most one leader per term, so the term acts as a logical clock without needing synchronized wall clocks. Each command is named by its term plus its position (index) in the log. Nodes learn of new terms at different moments, so several terms can be in flight; every message carries the sender's term and the higher number always wins. A node raises its own term only when it starts an election or discovers it is behind.",
+   "example": "S3 sleeps through terms 4 and 5. When a term-6 heartbeat reaches it, S3 jumps straight to term 6 and follows the new leader.",
+   "diagram": "          timeout         wins majority\nFOLLOWER ---------> CANDIDATE ---------> LEADER\n   ^                   |  sees higher term  |\n   +-------------------+--------------------+\n\nterm 1   | term 2   | term 3 (split) | term 4\nleader A | leader B | no leader      | leader C",
+   "pitfall": "Assuming a term has a fixed length; a term lasts as long as its leader stays healthy, possibly hours.",
+   "remember": "Terms only grow; the higher term wins, and each term has one leader at most."
+  },
+  {
+   "concept": "Leader election by majority vote",
+   "section": "Raft",
+   "page": 469,
+   "explain": "Followers expect regular heartbeats from the leader. If none arrives within the election timeout, a follower assumes the leader is gone, increases its term, becomes a candidate, votes for itself and sends RequestVote to everyone. The request carries the new term and details of the candidate's last log entry (its term and index). Each node grants at most one vote per term, and a candidate that collects a majority becomes leader for that term. It immediately starts sending heartbeats, which both keep its term alive and stop other followers from starting elections. Because every two majorities share at least one node, and that node voted only once, two leaders can never win the same term. Worked example: five nodes, leader S1 (term 3) crashes. S4's timer fires first; it moves to term 4 and votes for itself. S2 and S3 grant their votes, giving 3 of 5, so S4 leads term 4.",
+   "example": "If S4 itself crashes halfway through, nobody wins term 4; another timer fires and a term-5 election starts. If old S1 restarts, it sees term 4 in a heartbeat and becomes a follower.",
+   "more_examples": [
+    "For example, a 3-node etcd cluster keeps working with one member down because 2 of 3 is still a majority, but stops accepting writes with two down.",
+    "Everyday angle: a society elects a secretary only if most members are present and vote; a meeting of 2 out of 5 cannot elect anyone."
+   ],
+   "diagram": "S4 timer fires: term 3 -> 4, votes for itself\nS4 --RequestVote(t4, last=(t3,i7))--> S2, S3, S5\nS2: yes   S3: yes   S5: (slow)   S1: (crashed)\nS4 has 3 of 5 votes -> LEADER of term 4\nS4 --heartbeat(t4)--> all: followers reset timers",
+   "pitfall": "Believing a candidate needs every vote; it needs a majority, so a 5-node cluster can elect a leader with 2 nodes down.",
+   "remember": "One vote per node per term plus a majority means one leader per term."
+  },
+  {
+   "concept": "Split votes and randomized timeouts",
+   "section": "Failure Scenarios",
+   "page": 474,
+   "explain": "If several followers time out together, each becomes a candidate in the same term and votes for itself, and the remaining votes can be scattered so that nobody reaches a majority. This is a split vote: no candidate wins or loses, the term ends with no leader, and a fresh election in a higher term follows. If every node used the same timeout, the same nodes would collide again and again. Raft breaks the tie by drawing each election timer at random, so one candidate usually wakes clearly earlier, asks for votes in the next term and wins before the others restart. Worked example: S1 has crashed. S2 and S4 both time out and start term 4; S3 votes for S2 and S5 for S4, giving 2 votes each when 3 are needed. Fresh random timers then fire at, say, 170 ms for S4 and 260 ms for S2. S4 starts term 5 and wins with S3 and S5.",
+   "example": "When S2 wakes at 260 ms it has already received S4's term-5 heartbeat, so it stays a follower instead of competing.",
+   "more_examples": [
+    "Everyday angle: two people who keep stepping the same way in a corridor stop colliding once one of them pauses for a random moment.",
+    "Compare Ch 14's dueling Paxos proposers: the same livelock, cured by the same trick of random back-off."
+   ],
+   "diagram": "term 4: S2 (self + S3) = 2   S4 (self + S5) = 2  -> split\nnew random timers:  S4 fires at 170 ms, S2 at 260 ms\nterm 5: S4 (self + S3 + S5) = 3 of 5 -> LEADER\n        S2 hears term 5, stays follower",
+   "pitfall": "Making timeouts very short to elect faster; if the timeout is near the heartbeat gap or network delay, healthy leaders get deposed repeatedly.",
+   "remember": "Random election timers make repeated split votes unlikely, with no extra messages."
+  },
+  {
+   "concept": "Election restriction: most up-to-date wins",
+   "section": "Leader Role in Raft",
+   "page": 471,
+   "explain": "Votes are not given blindly. A voter compares the candidate's last log entry with its own and refuses if its own log is more up to date: a higher term on the last entry wins, and with equal terms the longer log wins. Since entries are always replicated in order, comparing last entries is enough. Combine this with majorities: a committed entry sits on a majority of nodes, any winning vote also needs a majority, the two groups overlap, and the overlapping node will refuse any candidate missing that entry. So only a node holding every committed entry can become leader. The payoff is simplicity: the new leader never has to be brought up to date by its followers, and log entries flow in one direction only, from leader to followers. Worked example: S1's last entry is (term 3, index 7), S2's is (term 3, index 5), S3's is (term 2, index 9).",
+   "example": "S1 refuses S2 (same last term, shorter log) and refuses S3 (lower last term, even though S3's log is longer). S1 can win votes from both.",
+   "diagram": "voter compares (lastTerm, lastIndex):\n  higher lastTerm wins; if equal, longer log wins\nS1 (t3, i7)  vs  S2 (t3, i5)  -> S1 more up to date\nS1 (t3, i7)  vs  S3 (t2, i9)  -> S1 more up to date\n=> S1 refuses S2 and S3; S2 and S3 would vote for S1",
+   "pitfall": "Judging 'up to date' by log length alone; S3's longer log loses because its last term is older.",
+   "remember": "A voter rejects any candidate whose log is less up to date than its own."
+  },
+  {
+   "concept": "Log replication and the commit point",
+   "section": "Leader Role in Raft",
+   "page": 471,
+   "explain": "Clients send commands to the leader; other nodes forward requests they receive. The leader appends the command to its own log and sends AppendEntries to all followers in parallel. The message carries the leader's term, the index and term of the entry just before the new ones, and the new entries. A follower appends them, persists them and acknowledges. Once a majority (the leader counts itself) holds the entry, the leader marks it committed. Only the leader decides this, and committing one entry also commits everything before it. The commit decision then travels to followers on later messages, and every node applies committed entries to its state machine strictly in log order. Worked example: S4 leads term 4; indexes 1 to 5 are committed. A client sends x = 8. S4 writes it at index 6 (term 4) and sends it out; S1 and S2 acknowledge, so 3 of 5 hold it and S4 commits, applies it and replies.",
+   "example": "If S4 crashes before any acknowledgement, the entry exists only on S4 and is not committed. If S4 crashes after committing but before followers learn it, the entry is still on 3 nodes and the next leader must hold it.",
+   "more_examples": [
+    "For example, a bank ledger built on Raft answers 'transfer done' only after 3 of 5 replicas have stored the entry, so a single disk failure cannot undo it."
+   ],
+   "diagram": "a) leader S4 appends x=8 at index 6 (term 4)\nb) AppendEntries(t4, prev=(i5,t3), [x=8])\n   -> S1 S2 S3 S5\nc) S1, S2 ack -> 3 of 5 -> S4 commits index 6\nd) next message tells followers: commitIndex = 6\n   followers apply x=8 in log order",
+   "pitfall": "Thinking 'committed' means every replica has applied it; it means a majority stored it, and slow followers apply it later.",
+   "remember": "An entry is committed once a majority stores it; the leader decides and announces it."
+  },
+  {
+   "concept": "Log matching and safe retries",
+   "section": "Failure Scenarios",
+   "page": 474,
+   "explain": "Each AppendEntries names the entry that should sit just before the new ones (its index and term). A follower whose log has no such entry rejects the message; the leader then steps back to an earlier position and tries again until the two logs agree, and sends everything from that point. This consistency check gives the log matching property: if two logs hold an entry with the same index and term, that entry has the same command and every earlier entry is identical too. Retries are therefore harmless. The leader may resend when acknowledgements are late, or pipeline many messages at once; followers recognise entries by their IDs and ignore duplicates. Raft never presents an uncommitted entry as committed. The reverse can happen: because of slowness, a client may not hear that its command committed, so it retries until it sees success.",
+   "example": "Follower S5 was offline and holds indexes 1 to 3. The leader sends index 7 with 'previous = (6, term 4)'; S5 rejects. The leader backs off until 'previous = (3, term 2)' matches, then ships 4 to 7.",
+   "diagram": "leader: [1 t1][2 t2][3 t2][4 t3][5 t4][6 t4][7 t4]\nS5:     [1 t1][2 t2][3 t2]\nsend 7, prev=(6,t4) -> S5: no such entry, REJECT\nsend 6-7, prev=(5,t4) -> REJECT\n...\nsend 4-7, prev=(3,t2) -> match -> append, ACK",
+   "pitfall": "Assuming a client retry is free; if the command is not idempotent (say 'add 100'), carry a unique request ID so it is not applied twice (extra context).",
+   "remember": "Same index and term means the same entry and the same history before it."
+  },
+  {
+   "concept": "Leader crash with uncommitted entries",
+   "section": "Failure Scenarios",
+   "page": 474,
+   "explain": "Worked example: five nodes, S1 leads term 2, and indexes 1 to 2 (x=1, x=2) are committed everywhere. S1 appends x=3 at index 3, but only S2 receives it before S1 crashes. The entry is on 2 of 5 nodes, so it is not committed and the client got no answer. Now there are two possible futures. If S2 wins term 3 (S3, S4 and S5 may vote for it, since its log is more up to date than theirs), x=3 survives and is committed later. If instead S3 wins with votes from S4 and S5 (S2 would refuse it), S3 writes x=9 at index 3 in term 3. It finds the last point it agrees on with S2 (index 2), orders S2 to drop its uncommitted index 3, and overwrites it with x=9. When S1 restarts it is repaired the same way. A leader never deletes or rewrites its own entries; it only appends.",
+   "example": "In the second future the client's x=3 is lost, which is safe because it was never acknowledged; the client times out and retries.",
+   "more_examples": [
+    "Failure angle: a client that timed out on x=3 does not know whether it was kept. It must retry with the same request ID and check, never assume either outcome."
+   ],
+   "diagram": "idx:     1    2    3\nS1(t2)  x=1  x=2  x=3   <- crashes\nS2      x=1  x=2  x=3   (uncommitted, 2 of 5)\nS3-S5   x=1  x=2\nS3 wins term 3, appends x=9 at idx 3:\nS2      x=1  x=2  x=9   (x=3 discarded)\nS1 back x=1  x=2  x=9   (repaired the same way)",
+   "pitfall": "Thinking a crashed leader's entry is lost only if no follower got it; an entry on a minority may also be overwritten.",
+   "remember": "Only uncommitted entries can be overwritten; committed entries survive every leader change."
+  },
+  {
+   "concept": "Stale leader after a partition",
+   "section": "Raft",
+   "page": 469,
+   "explain": "A network split can leave an old leader running without knowing it was replaced. Worked example: S1 leads term 5. The network splits into {S1, S2} and {S3, S4, S5}. The majority side stops hearing heartbeats, S3 times out and wins term 6 with S4 and S5, and keeps committing writes because it has 3 of 5. Meanwhile S1 still thinks it leads. It accepts y=1 at index 10 in term 5, but only S2 can store it: 2 of 5, so y=1 never commits and that client never gets success. When the network heals, S1's term-5 messages are rejected by term-6 nodes, S1 sees the higher term in a reply and steps down. S3 then finds the common point with S1 and S2 and replaces y=1 with its own entries. Two nodes may briefly both believe they lead, but only in different terms, and only one of them can reach a majority.",
+   "example": "This is why Raft promises one leader per term, not one leader at every instant of wall-clock time.",
+   "diagram": "   {S1 t5, S2}  ||  {S3, S4, S5}\n   S1 thinks    ||  S3 wins term 6 (3 of 5)\n   it leads     ||  commits z=7 at idx 10\n   y=1 idx10 t5 ||\n   2 of 5: stuck||\n---- partition heals ----------------\nS1 hears term 6 -> follower; y=1 replaced by z=7",
+   "pitfall": "Letting the stale leader answer reads from its own state; it may return old data (Ch 10/11 leases or a quorum check fix this; extra context).",
+   "remember": "A minority-side leader can accept writes but can never commit them."
+  },
+  {
+   "concept": "Raft's guarantees vs Multi-Paxos",
+   "section": "Raft",
+   "page": 475,
+   "explain": "Raft promises four things. One leader per term at most. A leader only appends to its log, never removing or reordering entries. Committed entries are present in every later leader's log and are never reverted, because commit requires replication to a majority first. And every entry has a unique (term, index) identity that no leader can reuse for something else. Compared with Multi-Paxos the core machinery is the same: a stable leader, majority quorums, an ordered log, and tolerance of f crashed nodes with 2f + 1 replicas. The difference is in packaging and one strong rule. Raft spells out election, replication and safety separately, and its election restriction guarantees the new leader already has every committed entry, so data flows one way. In Multi-Paxos a new leader learns earlier accepted values from acceptors in its first phase and re-proposes them. Raft's clarity helped it spread: CockroachDB, etcd and Consul use it.",
+   "example": "For example, a team building a metadata service on etcd gets Raft's guarantees without implementing consensus itself.",
+   "pitfall": "Claiming Raft tolerates more failures than Paxos; both need a majority alive, so 5 nodes survive 2 crashes either way.",
+   "remember": "Raft equals Multi-Paxos in power; it wins on clarity and one-way log flow."
+  },
+  {
+   "concept": "Byzantine faults change the rules",
+   "section": "Byzantine Consensus",
+   "page": 476,
+   "explain": "Every algorithm so far, Raft included, assumes nodes act in good faith: they may crash or be slow, but they never lie. A Byzantine node may send false or forged results, or tell different peers different things. That can come from an attacker, but also from bugs, misconfiguration, faulty hardware or corrupted data. Byzantine tolerance matters when nodes are run by parties that do not trust each other. It is expensive: most such algorithms need about N squared messages per step, because every node must check every other node's claims against what the majority reports rather than trusting a leader. The book's example, PBFT (Practical Byzantine Fault Tolerance), also assumes failures are independent (one exploit cannot capture everyone at once), the network is only weakly synchronous (outages end eventually), and all messages are encrypted and signed with known public keys. A faulty node can still leak what it reads; PBFT protects agreement, not secrecy.",
+   "example": "For example, a crash-tolerant cluster of 3 copes with one node dying, but one node with a corrupted disk that confidently reports wrong values can mislead it.",
+   "pitfall": "Assuming encryption alone makes a system Byzantine tolerant; a node with valid keys can still sign lies.",
+   "remember": "Byzantine nodes may lie, so peers must cross-check each other at N-squared cost."
+  },
+  {
+   "concept": "Why PBFT needs 3f + 1 replicas",
+   "section": "PBFT Algorithm",
+   "page": 477,
+   "explain": "Suppose up to f replicas may be faulty. A replica cannot wait for everyone, because f of them may be silent; it can only wait for n - f replies. But the silent ones might be honest nodes that are merely partitioned or down for maintenance, which means up to f of the replies it does receive could come from liars. Honest replies must still outnumber faulty ones: (n - f) - f > f, so n > 3f, giving n = 3f + 1. Put another way, with 3f + 1 replicas any two groups of 2f + 1 share at least f + 1 members, so at least one honest node sits in every overlap and two conflicting decisions cannot both gather support. Equivalently, at most (n - 1)/3 replicas may be faulty. For f = 1 that means 4 replicas; for f = 2, 7. Crash-only Raft needs just 3 and 5 for the same f.",
+   "example": "With 3 replicas and one liar, the liar can tell A 'pay Alice' and B 'pay Bob'; each then sees 2 matching votes, a full quorum, and they diverge. With 4, each needs 3, so one of them must wait.",
+   "more_examples": [
+    "Everyday angle: a 4-member locker committee requiring 3 matching signatures survives one crooked member or one absent member, but not both at once.",
+    "For example, a blockchain validator set commits when more than two thirds sign, which is the same 3f + 1 arithmetic."
+   ],
+   "diagram": "n = 3f+1 = 4, quorum 2f+1 = 3\nquorum A: {P0 P1 P2}\nquorum B:    {P1 P2 P3}\noverlap:     {P1 P2} = f+1 = 2 nodes\n-> at least 1 honest node is in both\nn = 3, quorum 2: {H1 X} vs {H2 X} -> only liar shared",
+   "pitfall": "Using a simple majority (2f + 1 nodes) for Byzantine faults; an overlap of one node is useless if that node is the liar.",
+   "remember": "Tolerating f Byzantine faults needs 3f + 1 replicas and quorums of 2f + 1."
+  },
+  {
+   "concept": "PBFT normal case, step by step",
+   "section": "PBFT Algorithm",
+   "page": 477,
+   "explain": "Replicas run in views; in view v with N replicas the primary is replica v mod N and the rest are backups. Worked example with N = 4, f = 1, view 0 so P0 is primary, and P3 faulty. Pre-prepare: the client sends 'pay 100' to P0, which broadcasts view 0, sequence number 41, the request and its signed digest (a collision-resistant hash). Backups accept only if the view matches and the digest recomputes correctly. Prepare: P1 and P2 broadcast view, sequence and digest only, without the payload; P3 sends garbage. A replica is prepared after 2f = 2 matching prepares from distinct backups (in the original paper a backup's own prepare counts; extra context). Commit: P0, P1 and P2 broadcast commit and each waits for 2f + 1 = 3 matching commits, including its own. They execute and reply. The client accepts after f + 1 = 2 matching replies, since at least one is honest.",
+   "example": "A tampered request fails the digest check at pre-prepare; P3's mismatched prepare is ignored; if P2 also failed, only 2 honest replicas remain (2 faults > f) and the round stalls.",
+   "more_examples": [
+    "Failure angle: if P3 had been the honest one and P2 the liar, nothing changes; PBFT only counts matching messages, never trusting any particular replica."
+   ],
+   "diagram": "client -> P0 (primary, view 0)\nPRE-PREPARE P0 -> P1 P2 P3 : v0, #41, req, digest\nPREPARE     P1 P2 P3 -> all : v0, #41, digest\n            need 2f = 2 matching (P3 bogus)\nCOMMIT      P0 P1 P2 -> all : need 2f+1 = 3\nREPLY       P0 P1 P2 -> client : needs f+1 = 2",
+   "pitfall": "Forgetting the client side; one reply proves nothing, the client needs f + 1 identical answers.",
+   "remember": "PBFT orders a request in three phases: pre-prepare, prepare (2f), commit (2f + 1)."
+  },
+  {
+   "concept": "PBFT view change and checkpoints",
+   "section": "Recovery and Checkpointing",
+   "page": 479,
+   "explain": "Backups watch the primary. Worked example: in view 0 the faulty P0 sends 'pay 100' to P1, 'pay 200' to P2 and 'pay 300' to P3. No digest gets 2f matching prepares, nothing commits, and timers expire. Suspecting replicas stop handling normal traffic (only checkpoint and view-change messages), broadcast a view-change, and wait. View 1's primary is 1 mod 4 = P1; once it collects 2f view-change messages it starts view 1, where the client's retry succeeds. Two optimisations: a client may accept 2f + 1 matching tentative replies (executed after prepare), falling back to f + 1 normal replies; and read-only requests take one round trip with 2f + 1 identical answers. Replicas keep messages in a log until at least f + 1 have executed them. Every N requests the primary announces the sequence number and state digest; 2f + 1 confirmations make a stable checkpoint, older messages can be discarded, and recovering replicas verify state by digest.",
+   "example": "Without digest checks a recovering replica could be fed a forged state, turning recovery into an attack route.",
+   "diagram": "view 0: P0 equivocates 100 / 200 / 300\n        no 2f matching prepares -> timers expire\nP1 P2 P3 --VIEW-CHANGE(v1)--> all\nprimary(v1) = 1 mod 4 = P1, gets 2f = 2 -> view 1\nview 1: normal three phases succeed\ncheckpoint every N reqs: (seq, digest) x 2f+1",
+   "pitfall": "Thinking a faulty primary can make honest replicas commit different values; it can only stall them until a view change.",
+   "remember": "A bad primary triggers a view change; checkpoints with 2f + 1 proofs trim logs."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Raft vs Multi-Paxos",
+   "page": 468,
+   "options": [
+    {
+     "name": "Raft",
+     "good": "Clear split into election, replication and safety; a new leader already holds all committed entries, so logs flow one way; mature libraries.",
+     "bad": "Single leader is a throughput hotspot and a pause point during elections; a lagging follower may need many entries resent.",
+     "use_when": "You need a replicated log or coordination store your team can reason about and operate."
+    },
+    {
+     "name": "Multi-Paxos",
+     "good": "Same fault tolerance; a flexible family of variants (Fast, Flexible, Egalitarian) from the previous unit.",
+     "bad": "Harder to understand and implement correctly; a new leader must learn and re-propose earlier accepted values.",
+     "use_when": "You are extending an existing Paxos-based system or need a variant's specific property."
+    }
+   ]
+  },
+  {
+   "topic": "Crash-fault consensus vs Byzantine consensus",
+   "page": 476,
+   "options": [
+    {
+     "name": "Crash-fault (Raft, Paxos)",
+     "good": "2f + 1 replicas; majority quorums; messages flow mostly through one leader.",
+     "bad": "A node that lies, corrupts data or equivocates can break agreement.",
+     "use_when": "All nodes run under one operator, with authenticated, encrypted links."
+    },
+    {
+     "name": "Byzantine (PBFT)",
+     "good": "Stays correct with up to f lying or arbitrarily broken replicas.",
+     "bad": "3f + 1 replicas, three phases, about N-squared messages; poor fit for large clusters without newer optimisations.",
+     "use_when": "Nodes are run by parties that do not trust each other and no single authority can be relied on."
+    }
+   ]
+  },
+  {
+   "topic": "PBFT replies: committed vs tentative",
+   "page": 479,
+   "options": [
+    {
+     "name": "Wait for f + 1 committed replies",
+     "good": "Always safe; fewest matching replies needed.",
+     "bad": "Client waits for the full commit phase.",
+     "use_when": "Default path, and the fallback whenever tentative replies disagree."
+    },
+    {
+     "name": "Accept 2f + 1 tentative replies",
+     "good": "Saves a phase of latency when replicas agree.",
+     "bad": "Needs more matching replies; on a mismatch the client must retry and wait anyway.",
+     "use_when": "Normal, mostly fault-free operation where latency matters."
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Replicated state machine",
+   "meaning": "Nodes apply the same commands in the same order to deterministic logic, so all reach the same state.",
+   "page": 468
+  },
+  {
+   "term": "Term",
+   "meaning": "Raft's increasing epoch number; at most one leader per term; acts as a logical clock.",
+   "page": 469
+  },
+  {
+   "term": "Follower",
+   "meaning": "Passive Raft role: stores entries and answers leaders and candidates. Every node starts here.",
+   "page": 469
+  },
+  {
+   "term": "Candidate",
+   "meaning": "Raft role of a node that has started an election and is gathering votes.",
+   "page": 468
+  },
+  {
+   "term": "Leader (Raft)",
+   "meaning": "The single node in a term that takes client commands, orders them and replicates the log.",
+   "page": 468
+  },
+  {
+   "term": "RequestVote",
+   "meaning": "Message a candidate sends with its term and its last entry's term and index, asking for a vote.",
+   "page": 469
+  },
+  {
+   "term": "AppendEntries",
+   "meaning": "Leader message with its term, the preceding entry's index and term, and new entries to store.",
+   "page": 470
+  },
+  {
+   "term": "Election timeout",
+   "meaning": "How long a follower waits without heartbeats before suspecting the leader and starting an election.",
+   "page": 470
+  },
+  {
+   "term": "Split vote",
+   "meaning": "Election where votes scatter across candidates and none gets a majority; a new term follows.",
+   "page": 474
+  },
+  {
+   "term": "Election restriction",
+   "meaning": "Voters refuse candidates with a less up-to-date log (older last term, or shorter log in the same term).",
+   "page": 471
+  },
+  {
+   "term": "Committed entry",
+   "meaning": "Entry stored on a majority, as decided by the leader; safe to apply and never reverted.",
+   "page": 471
+  },
+  {
+   "term": "Log matching property",
+   "meaning": "Entries with the same index and term hold the same command, and all earlier entries match too.",
+   "page": 474
+  },
+  {
+   "term": "Byzantine failure",
+   "meaning": "A node behaving arbitrarily: lying, forging or equivocating, from malice, bugs, misconfiguration or corruption.",
+   "page": 476
+  },
+  {
+   "term": "PBFT",
+   "meaning": "Practical Byzantine Fault Tolerance: consensus with 3f + 1 replicas and three cross-checked phases.",
+   "page": 476
+  },
+  {
+   "term": "Weak synchrony",
+   "meaning": "Assumption that network failures happen but do not last forever.",
+   "page": 476
+  },
+  {
+   "term": "View",
+   "meaning": "A PBFT configuration with one primary (replica v mod N) and the others as backups.",
+   "page": 477
+  },
+  {
+   "term": "Digest",
+   "meaning": "Signed collision-resistant hash of a request; lets replicas compare requests without resending payloads.",
+   "page": 477
+  },
+  {
+   "term": "Pre-prepare / prepare / commit",
+   "meaning": "PBFT phases: primary proposes order; backups echo digests (2f); all confirm commit (2f + 1).",
+   "page": 477
+  },
+  {
+   "term": "View change",
+   "meaning": "Move to the next view and primary after replicas suspect the current one; needs 2f view-change messages.",
+   "page": 479
+  },
+  {
+   "term": "Tentative execution",
+   "meaning": "PBFT optimisation: replicas execute after prepare; the client accepts 2f + 1 matching tentative replies.",
+   "page": 479
+  },
+  {
+   "term": "Stable checkpoint",
+   "meaning": "State digest at a sequence number confirmed by 2f + 1 replicas; older protocol messages can be dropped.",
+   "page": 481
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "What goal made Raft different from Paxos?",
+   "back": "Understandability: easy to reason about and implement. It shipped with a reference implementation so builders could resolve ambiguities from working code.",
+   "page": 468,
+   "tag": "raft"
+  },
+  {
+   "type": "basic",
+   "front": "Why do replicas with identical logs end in identical states?",
+   "back": "Each applies the same commands in the same order to a deterministic state machine, so the outputs must match.",
+   "page": 468,
+   "tag": "raft"
+  },
+  {
+   "type": "basic",
+   "front": "What does a Raft follower do, and how does it map to Paxos roles?",
+   "back": "It stores log entries and answers the leader and candidates, playing the Paxos acceptor plus learner part. Every node starts as a follower.",
+   "page": 469,
+   "tag": "raft-roles"
+  },
+  {
+   "type": "cloze",
+   "text": "Raft splits time into numbered {{c1::terms}}, each with at most one leader, giving order without synchronized clocks.",
+   "page": 469,
+   "tag": "raft-terms"
+  },
+  {
+   "type": "cloze",
+   "text": "Every Raft entry is identified by its {{c1::term}} plus its {{c2::index}} in the log.",
+   "page": 469,
+   "tag": "raft-terms"
+  },
+  {
+   "type": "basic",
+   "front": "A Raft leader receives a reply carrying a higher term. What happens?",
+   "back": "Its own term is out of date: it adopts the higher term and stops acting as leader. The higher term always wins a conflict.",
+   "page": 469,
+   "tag": "raft-terms"
+  },
+  {
+   "type": "cloze",
+   "text": "A follower that hears no heartbeat for one {{c1::election timeout}} becomes a candidate and starts an election.",
+   "page": 470,
+   "tag": "raft-election"
+  },
+  {
+   "type": "basic",
+   "front": "What does a RequestVote message carry?",
+   "back": "The candidate's new term plus the term and index of its last log entry, so voters can check how up to date it is.",
+   "page": 469,
+   "tag": "raft-election"
+  },
+  {
+   "type": "basic",
+   "front": "Why can two Raft leaders never win the same term?",
+   "back": "Each node votes at most once per term and a leader needs a majority; any two majorities share a node, which cannot vote twice.",
+   "page": 469,
+   "tag": "raft-election"
+  },
+  {
+   "type": "basic",
+   "front": "What is a split vote and how does Raft get out of it?",
+   "back": "Votes scatter so no candidate reaches a majority. The term ends leaderless; randomized timers let one node start the next term first and win.",
+   "page": 474,
+   "tag": "raft-election"
+  },
+  {
+   "type": "basic",
+   "front": "Why are Raft election timeouts randomized rather than fixed?",
+   "back": "Fixed timers would make the same nodes collide in every new term. Randomness lets one candidate run first, with no extra coordination messages.",
+   "page": 474,
+   "tag": "raft-election"
+  },
+  {
+   "type": "basic",
+   "front": "Election restriction: when does a voter refuse a candidate?",
+   "back": "When the voter's own log is more up to date: its last entry has a higher term, or the same term with a longer log.",
+   "page": 471,
+   "tag": "raft-safety"
+  },
+  {
+   "type": "basic",
+   "front": "Why is comparing only the last log entries enough to judge who is up to date?",
+   "back": "Entries are always replicated in order, so the last entry's term and index summarise the whole log before it.",
+   "page": 471,
+   "tag": "raft-safety"
+  },
+  {
+   "type": "basic",
+   "front": "Why do Raft log entries flow only from leader to followers?",
+   "back": "Only a candidate holding every committed entry can win, so followers never need to bring a new leader up to date.",
+   "page": 471,
+   "tag": "raft-safety"
+  },
+  {
+   "type": "basic",
+   "front": "What does AppendEntries carry besides the new entries?",
+   "back": "The leader's term and the index and term of the entry just before the new ones, used for the consistency check.",
+   "page": 470,
+   "tag": "raft-replication"
+  },
+  {
+   "type": "basic",
+   "front": "When is a Raft entry committed, and who decides?",
+   "back": "When a majority (leader included) has stored it. Only the leader decides, then tells followers on later messages.",
+   "page": 471,
+   "tag": "raft-replication"
+  },
+  {
+   "type": "cloze",
+   "text": "In Raft, committing one entry also commits {{c1::every entry before it}} in the log.",
+   "page": 472,
+   "tag": "raft-replication"
+  },
+  {
+   "type": "cloze",
+   "text": "Log matching: if two logs share an entry with the same index and term, they hold the same command and {{c1::all earlier entries are identical}}.",
+   "page": 474,
+   "tag": "raft-replication"
+  },
+  {
+   "type": "basic",
+   "front": "Why can't resent AppendEntries messages corrupt a follower's log?",
+   "back": "Entries have unique IDs, so followers drop duplicates, and the preceding-entry check rejects anything out of order.",
+   "page": 474,
+   "tag": "raft-replication"
+  },
+  {
+   "type": "basic",
+   "front": "Can a client see a committed Raft command reported as still in progress?",
+   "back": "Yes, slowness can hide a commit. That is harmless: the client retries until it sees success. The reverse (uncommitted shown as committed) never happens.",
+   "page": 474,
+   "tag": "raft-failures"
+  },
+  {
+   "type": "cloze",
+   "text": "A new Raft leader finds the {{c1::last entry it agrees on}} with each follower, makes it drop uncommitted entries after that point, then sends its own.",
+   "page": 474,
+   "tag": "raft-failures"
+  },
+  {
+   "type": "basic",
+   "front": "Leader of 5 crashes after its new entry reached one follower. Is the entry lost?",
+   "back": "Maybe. It is uncommitted (2 of 5). If the follower holding it wins, it survives; otherwise the new leader overwrites it. Either outcome is safe.",
+   "page": 474,
+   "tag": "raft-failures"
+  },
+  {
+   "type": "cloze",
+   "text": "A Raft leader never {{c1::removes or reorders}} entries in its own log; it only appends.",
+   "page": 475,
+   "tag": "raft-safety"
+  },
+  {
+   "type": "basic",
+   "front": "After a partition, an old leader on the minority side accepts a write. What happens to it?",
+   "back": "It cannot reach a majority, so it never commits. When the partition heals, the old leader sees the higher term, steps down, and its entry is overwritten.",
+   "page": 475,
+   "tag": "raft-failures"
+  },
+  {
+   "type": "basic",
+   "front": "Raft vs Multi-Paxos: what is the real difference?",
+   "back": "Same power and quorums. Raft separates election, replication and safety, and its election restriction means a new leader already has all committed entries.",
+   "page": 482,
+   "tag": "raft-vs-paxos"
+  },
+  {
+   "type": "cloze",
+   "text": "The book's summary says Raft separates {{c1::leader election}}, {{c2::log replication}} and {{c3::safety}}.",
+   "page": 482,
+   "tag": "raft-vs-paxos"
+  },
+  {
+   "type": "basic",
+   "front": "What is a Byzantine failure, and what causes it besides attackers?",
+   "back": "A node acting arbitrarily: lying, forging or sending different peers different messages. Bugs, misconfiguration, hardware faults and data corruption can cause it too.",
+   "page": 476,
+   "tag": "byzantine"
+  },
+  {
+   "type": "basic",
+   "front": "Why do Byzantine algorithms usually need about N-squared messages per step?",
+   "back": "No node can trust the leader or any peer, so each node exchanges messages with every other to cross-check claims against the majority.",
+   "page": 476,
+   "tag": "byzantine"
+  },
+  {
+   "type": "basic",
+   "front": "Does encrypting PBFT traffic stop a faulty node leaking data?",
+   "back": "No. Encryption stops forgery and network attacks, but each node must read messages to act, so a faulty one can leak them. PBFT protects agreement, not secrecy.",
+   "page": 476,
+   "tag": "byzantine"
+  },
+  {
+   "type": "cloze",
+   "text": "To tolerate f Byzantine replicas, PBFT needs at least {{c1::3f + 1}} replicas.",
+   "page": 477,
+   "tag": "pbft"
+  },
+  {
+   "type": "basic",
+   "front": "Why 3f + 1 and not 2f + 1 for Byzantine faults?",
+   "back": "You can wait only for n - f replies (f may be silent), and f of those may be lies. Honest replies must still win: n - 2f > f.",
+   "page": 477,
+   "tag": "pbft"
+  },
+  {
+   "type": "basic",
+   "front": "Crash faults vs Byzantine faults: replicas needed to survive one faulty node?",
+   "back": "Crash faults (Raft, Paxos): 3 replicas. Byzantine faults (PBFT): 4 replicas.",
+   "page": 477,
+   "tag": "pbft"
+  },
+  {
+   "type": "cloze",
+   "text": "In PBFT view v with N replicas, the primary is replica {{c1::v mod N}}.",
+   "page": 477,
+   "tag": "pbft"
+  },
+  {
+   "type": "basic",
+   "front": "What does a backup check before accepting a pre-prepare?",
+   "back": "That the view matches its own and that the digest it recomputes from the request equals the signed digest sent by the primary.",
+   "page": 477,
+   "tag": "pbft"
+  },
+  {
+   "type": "basic",
+   "front": "Why do PBFT prepare messages carry a digest instead of the request?",
+   "back": "To shrink messages: a signed collision-resistant hash summarises the request, and forging a matching, meaningful message is impractical.",
+   "page": 478,
+   "tag": "pbft"
+  },
+  {
+   "type": "cloze",
+   "text": "A PBFT replica passes prepare after {{c1::2f}} matching prepares and commits after {{c2::2f + 1}} matching commits.",
+   "page": 478,
+   "tag": "pbft"
+  },
+  {
+   "type": "cloze",
+   "text": "A PBFT client accepts a result once {{c1::f + 1}} replicas return the same answer.",
+   "page": 477,
+   "tag": "pbft"
+  },
+  {
+   "type": "basic",
+   "front": "What triggers a PBFT view change, and when does the new view start?",
+   "back": "Replicas suspect the primary is inactive, stop normal work and broadcast view-change. The next primary starts the view after receiving 2f view-change messages.",
+   "page": 479,
+   "tag": "pbft-view-change"
+  },
+  {
+   "type": "cloze",
+   "text": "PBFT read-only requests finish in {{c1::one round trip}} once 2f + 1 replicas return the same value.",
+   "page": 480,
+   "tag": "pbft"
+  },
+  {
+   "type": "basic",
+   "front": "What does a PBFT stable checkpoint achieve?",
+   "back": "2f + 1 replicas confirm a state digest at a sequence number, proving it; older pre-prepare, prepare, commit and checkpoint messages can then be dropped.",
+   "page": 481,
+   "tag": "pbft-checkpoint"
+  },
+  {
+   "type": "basic",
+   "front": "Why must recovering PBFT replicas verify state digests?",
+   "back": "Otherwise a faulty peer could feed them forged state, turning recovery into an attack route.",
+   "page": 481,
+   "tag": "pbft-checkpoint"
+  },
+  {
+   "type": "basic",
+   "front": "Why not run PBFT inside one company's data centre?",
+   "back": "All nodes share one owner, so authenticated, encrypted links usually suffice. PBFT's extra replicas and N-squared messages pay off only without mutual trust.",
+   "page": 481,
+   "tag": "byzantine"
+  },
+  {
+   "type": "cloze",
+   "text": "The book's closing view: the storage engine mostly shapes {{c1::performance}}, cluster communication mostly shapes {{c2::scalability}}.",
+   "page": 485,
+   "tag": "book-close"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "State the four guarantees Raft provides.",
+   "hint": "Leaders, the leader's log, committed entries, identifiers.",
+   "answer": "(1) At most one leader is elected per term. (2) A leader never deletes or reorders its log; it only appends. (3) Committed entries are present in every later leader's log and cannot be reverted, because commit happens only after a majority stores the entry and the election restriction keeps such entries in any winner. (4) Each entry's (term, index) identity is unique: no current or future leader can reuse it for a different entry.",
+   "page": 475
+  },
+  {
+   "level": "recall",
+   "q": "Walk through PBFT's three phases with their thresholds, and say how many replies the client needs.",
+   "hint": "Primary, backups, 2f, 2f + 1, f + 1.",
+   "answer": "Pre-prepare: the primary broadcasts view, sequence number, request and signed digest; backups check the view and recompute the digest. Prepare: backups broadcast view, sequence and digest (no payload) and need 2f matching prepares from distinct backups. Commit: replicas broadcast commit and need 2f + 1 matching commits, possibly including their own, then execute. The client needs f + 1 identical replies, which guarantees at least one came from an honest replica.",
+   "page": 477
+  },
+  {
+   "level": "apply",
+   "q": "Five Raft nodes. Last log entries: S1 (term 4, index 8), S2 (term 4, index 6), S3 (term 3, index 10), S4 (term 4, index 8), S5 (term 2, index 3). Which nodes can win the next election, and who can vote for them?",
+   "hint": "Compare last term first, then length.",
+   "answer": "S1 and S4 are the most up to date (term 4, index 8); either can collect votes from all others, as long as those have not already voted this term. S2 (term 4, index 6) is refused by S1 and S4 but accepted by S3 and S5: self plus 2 is 3 of 5, so S2 can also win. S3 is refused by S1, S2 and S4 because its last term is older, so it reaches at most 2 votes. S5 cannot win. Any winner still holds all committed entries, so the outcome is safe.",
+   "page": 471
+  },
+  {
+   "level": "apply",
+   "q": "A PBFT deployment has 7 replicas. How many Byzantine faults can it tolerate, and what are the prepare, commit and client-reply thresholds?",
+   "hint": "n = 3f + 1.",
+   "answer": "f = (7 - 1)/3 = 2. Prepare needs 2f = 4 matching prepares from distinct backups; commit needs 2f + 1 = 5 matching commits; the client needs f + 1 = 3 identical replies, or 2f + 1 = 5 matching tentative replies on the optimised path. Read-only requests need 5 identical answers. An eighth or ninth replica would not raise f; you need 10 for f = 3.",
+   "page": 477
+  },
+  {
+   "level": "apply",
+   "q": "A Raft leader of 5 gets acknowledgements from 2 followers for index 12, marks it committed, applies it, replies 'OK' to the client, then crashes before telling anyone. Is the write safe?",
+   "hint": "Where does the entry live, and who can win next?",
+   "answer": "Yes. Leader plus 2 followers is 3 of 5, a majority, so the entry is committed. Any next leader needs 3 votes, and at least one voter holds index 12; that voter refuses any candidate whose log is less up to date. So the next leader has index 12 and will tell the others it is committed. Followers simply learn about the commit later than the client did.",
+   "page": 471
+  },
+  {
+   "level": "design",
+   "q": "A national learning portal runs about 20 services and needs a small coordination store for configuration, feature flags and leader election of background jobs (illustrative). It has three cloud zones. Choose the Raft cluster size and placement, and explain what happens when one zone fails.",
+   "hint": "Majorities, odd sizes, zone loss, write latency.",
+   "answer": "Use 3 or 5 nodes spread across the three zones (5 as 2-2-1). With 5, losing any one zone leaves at least 3 nodes, a majority, so elections and writes continue. With 3 (1-1-1) a zone loss leaves 2 of 3, still fine, but one more failure stops writes. Avoid even sizes: 4 nodes tolerate only one failure, like 3. Keep election timeouts well above cross-zone latency to avoid needless elections. A minority-side node can never commit, so clients should retry against the elected leader. Keep the data small: every write passes through one leader.",
+   "page": 469
+  },
+  {
+   "level": "design",
+   "q": "The portal must issue each learner certificate exactly once, even when partner events arrive twice and workers crash mid-way. Design this using a Raft-replicated store.",
+   "hint": "One leader orders writes; unique keys; safe retries.",
+   "answer": "Record 'certificate issued' in a Raft-backed store keyed by (learner, course), using a conditional put that fails if the key exists. Raft orders all such writes through one leader, so two workers cannot both win. Workers retry on timeouts, which is safe because Raft may report a commit late but never fakes one; the retry hits the existing key and returns the first result. Duplicate partner events map to the same key. Generate the certificate number from the committed record, never before it. A stale worker that wakes late simply fails the condition.",
+   "page": 474
+  },
+  {
+   "level": "design",
+   "q": "Five independent course-provider organisations want a shared ledger of credits that no single one of them, nor the portal, can alter alone. Would you use Raft or PBFT, how many nodes, and what would it cost? When would you pick neither?",
+   "hint": "Who trusts whom; 3f + 1; messages per step.",
+   "answer": "If no party is trusted, Raft is unsafe: one organisation's node could equivocate. A PBFT-style protocol with one node per party gives n = 5, which tolerates f = 1 (4 would already suffice); f = 2 would need 7. Cost: three phases, about N-squared messages, signing and digest checks, slower commits. Often neither is needed: if a government body is the accepted authority, signed submissions, a central append-only audit log and regular reconciliation give accountability far more cheaply. Use PBFT only when no authority exists.",
+   "page": 476
+  }
+ ],
+ "quiz": [
+  {
+   "q": "Two Raft followers time out at almost the same moment and split the votes. What does Raft rely on to avoid repeating this?",
+   "options": [
+    "A fixed priority order among node IDs",
+    "Randomized election timeouts",
+    "Asking the old leader to choose a winner",
+    "Clock synchronization between nodes"
+   ],
+   "answer": 1,
+   "why": "Random timers let one candidate start the next term first and win, with no coordination.",
+   "page": 474
+  },
+  {
+   "q": "Voter V's last entry is (term 5, index 9). Which candidate will V vote for, assuming it has not voted yet this term?",
+   "options": [
+    "Last entry (term 4, index 12)",
+    "Last entry (term 5, index 8)",
+    "Last entry (term 3, index 20)",
+    "Last entry (term 5, index 9)"
+   ],
+   "answer": 3,
+   "why": "A candidate must be at least as up to date: higher last term, or same term and at least as long. Only (5, 9) qualifies.",
+   "page": 471
+  },
+  {
+   "q": "When is a Raft log entry committed?",
+   "options": [
+    "When the leader has stored it on a majority of nodes and marks it committed",
+    "When every follower has applied it to its state machine",
+    "As soon as the leader writes it to its own disk",
+    "When the client acknowledges the leader's reply"
+   ],
+   "answer": 0,
+   "why": "Majority storage, decided by the leader, defines commit; followers learn and apply it later.",
+   "page": 471
+  },
+  {
+   "q": "A follower rejects an AppendEntries message from the current leader. What is the most likely reason?",
+   "options": [
+    "The message carries more than one entry",
+    "The follower already voted for another candidate this term",
+    "Its log lacks the preceding entry (index and term) named in the message",
+    "The leader has not yet committed any entry this term"
+   ],
+   "answer": 2,
+   "why": "The consistency check on the preceding entry enforces log matching; the leader then backs off and retries.",
+   "page": 474
+  },
+  {
+   "q": "An old leader on the minority side of a partition accepts a client write. What happens?",
+   "options": [
+    "It commits, then is merged with the majority's log later",
+    "It never commits; after healing the old leader steps down and the entry is overwritten",
+    "It commits only if the client retries it twice",
+    "Both sides keep their writes and the cluster runs two terms in parallel"
+   ],
+   "answer": 1,
+   "why": "Without a majority nothing commits; the higher term wins when nodes reconnect.",
+   "page": 475
+  },
+  {
+   "q": "Which statement about Raft vs Multi-Paxos is correct?",
+   "options": [
+    "Raft tolerates more crashed nodes for the same cluster size",
+    "Raft needs no leader in normal operation",
+    "Multi-Paxos guarantees a new leader already holds every committed entry",
+    "Both use a stable leader and majorities; Raft is built for clarity and one-way log flow"
+   ],
+   "answer": 3,
+   "why": "Same quorums and power; Raft's election restriction makes logs flow leader to follower only.",
+   "page": 482
+  },
+  {
+   "q": "Why does PBFT need 3f + 1 replicas rather than 2f + 1?",
+   "options": [
+    "Because signatures double the message size",
+    "Because the f silent nodes may be honest, so f of the replies received may be lies",
+    "Because the primary does not count as a replica",
+    "Because every request must be executed twice"
+   ],
+   "answer": 1,
+   "why": "Waiting for n - f replies while f of them may be faulty requires n - 2f > f.",
+   "page": 477
+  },
+  {
+   "q": "In a PBFT cluster of 4 replicas in view 6, which replica is the primary?",
+   "options": [
+    "Replica 2",
+    "Replica 6",
+    "Replica 0",
+    "The replica with the most up-to-date log"
+   ],
+   "answer": 0,
+   "why": "Primary = v mod N = 6 mod 4 = 2.",
+   "page": 477
+  },
+  {
+   "q": "With f = 1, how many matching replies must a PBFT client collect on the normal (non-tentative) path?",
+   "options": [
+    "1",
+    "3",
+    "2",
+    "4"
+   ],
+   "answer": 2,
+   "why": "f + 1 = 2 matching replies ensure at least one honest replica vouches for the result.",
+   "page": 477
+  },
+  {
+   "q": "A PBFT primary sends different requests to different backups for the same sequence number. What is the outcome?",
+   "options": [
+    "Honest replicas commit different values",
+    "The client accepts whichever reply arrives first",
+    "No digest gathers enough matching prepares; timers expire and a view change picks a new primary",
+    "Backups execute all versions in sequence-number order"
+   ],
+   "answer": 2,
+   "why": "Equivocation blocks progress but cannot split honest replicas; a view change replaces the primary.",
+   "page": 479
+  },
+  {
+   "q": "What lets PBFT replicas discard old protocol messages safely?",
+   "options": [
+    "A stable checkpoint confirmed by 2f + 1 replicas",
+    "A heartbeat from the primary",
+    "The client's acknowledgement",
+    "f + 1 replicas executing the request"
+   ],
+   "answer": 0,
+   "why": "2f + 1 matching state digests prove the checkpoint; earlier messages are no longer needed.",
+   "page": 481
+  }
+ ],
+ "quick_revision": [
+  "Raft (2013) aims at understandability; same job as Multi-Paxos: a leader-ordered replicated log.",
+  "Roles: follower (everyone starts here), candidate, leader. Terms only grow; at most one leader per term.",
+  "Every message carries a term; a node seeing a higher term adopts it, and stale leaders step down.",
+  "No heartbeat within the election timeout: become candidate, raise the term, vote for yourself, send RequestVote.",
+  "One vote per node per term plus a majority means two leaders cannot share a term.",
+  "Split vote: no majority, so a new term starts; randomized timers make repeat splits unlikely.",
+  "Election restriction: vote only for candidates at least as up to date (last term, then length).",
+  "So new leaders hold every committed entry; logs flow only leader to followers.",
+  "AppendEntries names the preceding entry's index and term; a mismatch means reject, back off, retry.",
+  "Committed means stored on a majority, decided by the leader; it commits all earlier entries too.",
+  "Log matching: same index and term means same command and the same history before it.",
+  "Under a new leader, followers' uncommitted tails are overwritten; the leader's own log is append-only.",
+  "Raft may report a commit late but never shows an uncommitted entry as committed; clients retry.",
+  "Byzantine nodes lie or equivocate (attack, bug, corruption); peers must cross-check, about N-squared messages.",
+  "PBFT tolerates f faults with n = 3f + 1; any two 2f + 1 quorums share an honest node.",
+  "PBFT phases: pre-prepare (primary v mod N), prepare (2f matching), commit (2f + 1); client needs f + 1.",
+  "A faulty primary stalls progress until a view change; checkpoints with 2f + 1 proofs trim logs.",
+  "Book close: storage engines shape performance, cluster protocols shape scalability; design them together."
+ ],
+ "handson": [
+  {
+   "title": "Raft: split vote, election, replication and a leader crash",
+   "concept": "Leader crash with uncommitted entries",
+   "page": 474,
+   "goal": "Watch a split vote resolve with random timers, entries commit on a majority, and an uncommitted entry get overwritten after the leader crashes.",
+   "lang": "python",
+   "code": "# Raft in miniature: split vote, randomized retry, replication, leader crash.\nimport random; random.seed(4)\nclass Node:\n    def __init__(s, nid): s.id, s.term, s.voted, s.log, s.up = nid, 0, None, [], True\n    def last(s): return (s.log[-1][0], len(s.log)) if s.log else (0, 0)  # (term, index)\n    def request_vote(s, term, cand, cand_last):\n        if term > s.term: s.term, s.voted = term, None        # newer term wins\n        ok = term == s.term and s.voted in (None, cand) and cand_last >= s.last()\n        if ok: s.voted = cand                                 # one vote per term\n        return ok\n    def append_entries(s, term, prev_i, prev_t, entries):\n        if term < s.term: return False                        # stale leader\n        s.term = term\n        if prev_i > len(s.log) or (prev_i and s.log[prev_i - 1][0] != prev_t): return False\n        s.log = s.log[:prev_i] + entries                      # drop conflicting tail\n        return True\nnodes = [Node(f\"S{i}\") for i in range(1, 6)]; MAJ = 3       # majority of 5\ndef election(cands):\n    term = max(n.term for n in nodes) + 1\n    for c in cands: c.term, c.voted = term, c.id              # vote for itself\n    votes = {c.id: 1 for c in cands}\n    voters = [n for n in nodes if n.up and n not in cands]\n    for k, v in enumerate(voters):                            # vote asks race to voters\n        c = cands[k % len(cands)]\n        votes[c.id] += v.request_vote(term, c.id, c.last())\n    print(f\"term {term}: votes {votes} (need {MAJ})\")\n    return next((c for c in cands if votes[c.id] >= MAJ), None)\ndef replicate(leader, cmd, reach):\n    leader.log.append((leader.term, cmd)); idx, acks = len(leader.log), 1\n    for n in nodes:\n        if n is leader or not n.up or n.id not in reach: continue\n        p = idx - 1                                           # back off until logs match\n        while not n.append_entries(leader.term, p, leader.log[p - 1][0] if p else 0, leader.log[p:]): p -= 1\n        acks += 1\n    print(f\"  {leader.id} appends {cmd!r} at index {idx}: {acks} copies ->\",\n          \"COMMITTED\" if acks >= MAJ else \"not committed\")\ndef show(): print(\"  logs:\", {n.id: [c for _, c in n.log] if n.up else \"DOWN\" for n in nodes})\nnodes[4].up = False                                           # S5 still booting\nleader = election([nodes[0], nodes[1]])                       # S1, S2 time out together\nwhile leader is None:                                         # split vote: random retry\n    t = {n.id: round(random.uniform(150, 300)) for n in nodes if n.up}\n    first = min(t, key=t.get); print(f\"  timeouts {t}: {first} fires first\")\n    leader = election([n for n in nodes if n.id == first])\nprint(\"leader:\", leader.id); nodes[4].up = True; ALL = \"S1 S2 S3 S4 S5\"\nfor cmd in (\"x=1\", \"x=2\"): replicate(leader, cmd, ALL)\nlucky = next(n for n in nodes if n is not leader)             # only one follower gets x=3\nreplicate(leader, \"x=3\", lucky.id); show()\nold = leader; old.up = False; print(f\"{old.id} CRASHES with x=3 uncommitted\")\nnew = election([next(n for n in nodes if n.up and n is not lucky)])\nprint(\"new leader:\", new.id); old.up = True                   # old leader comes back\nprint(\"  stale\", old.id, \"(term\", old.term, \") appends to\", lucky.id, \"->\",\n      lucky.append_entries(old.term, 2, old.log[1][0], old.log[2:]))\nreplicate(new, \"x=9\", ALL); show()\n",
+   "run": "python handson.py",
+   "expect": "Term 1 splits 2-2 (S5 is down). Random timers let S2 fire first and win term 2. x=1 and x=2 commit with 5 copies; x=3 reaches only S1 (2 copies) and stays uncommitted. S2 crashes; S3 wins term 3 with S4 and S5 while S1 refuses it (S1's log is more up to date). The returning S2 (term 2) is rejected as stale, and x=9 replaces x=3 at index 3 on every node.",
+   "try_next": "Make the post-crash election pick the node that holds x=3 (S1): x=3 survives, and x=9 lands at index 4 instead."
+  },
+  {
+   "title": "Why Byzantine consensus needs 3f + 1",
+   "concept": "Why PBFT needs 3f + 1 replicas",
+   "page": 477,
+   "goal": "See by brute force that quorums of n - f overlap in at least f + 1 nodes only from n = 3f + 1 upward.",
+   "lang": "python",
+   "code": "# Why Byzantine consensus needs n = 3f + 1 (crash-only needs just 2f + 1).\nfrom itertools import combinations\ndef worst_overlap(n, q):\n    # smallest number of nodes shared by any two quorums of size q\n    return min(len(set(a) & set(b)) for a in combinations(range(n), q)\n               for b in combinations(range(n), q))\nprint(\" f  n  quorum  overlap  crash-safe  byzantine-safe\")\nfor f in (1, 2):\n    for n in range(2 * f + 1, 3 * f + 2):\n        q = n - f                 # f nodes may stay silent, so we can wait for n - f only\n        ov = worst_overlap(n, q)\n        crash_ok = ov >= 1        # crash faults: any shared node knows the truth\n        byz_ok = ov - f >= 1      # liars may hide in the overlap: need one honest left\n        print(f\"{f:2} {n:2} {q:6} {ov:8}  {str(crash_ok):10}  {byz_ok}\")\ndef attack(n, liar_says):\n    # honest nodes each hold one value; the liar tells each honest node what it wants\n    honest = {f\"H{i}\": v for i, v in enumerate(liar_says)}\n    q, decided = n - 1, {}\n    for h, v in honest.items():   # h counts itself, other honest agreeing, and the liar\n        support = 1 + sum(1 for o, w in honest.items() if o != h and w == v) + 1\n        decided[h] = v if support >= q else \"waits\"\n    print(f\"n={n}, quorum={q}: {decided}\")\nprint(\"\\nOne liar (f = 1) tells different honest nodes different values:\")\nattack(3, [\"pay Alice\", \"pay Bob\"])                 # n = 3f: honest nodes diverge\nattack(4, [\"pay Alice\", \"pay Alice\", \"pay Bob\"])    # n = 3f + 1: the odd one waits\n",
+   "run": "python handson.py",
+   "expect": "The table shows every size is crash-safe (overlap of at least one node) but Byzantine-safe only at n = 4 for f = 1 and n = 7 for f = 2. The attack shows two honest nodes deciding different payments with n = 3, while with n = 4 the odd node waits.",
+   "try_next": "Add f = 3 to the loop: the first Byzantine-safe size should be n = 10."
+  },
+  {
+   "title": "One PBFT round, then a lying primary",
+   "concept": "PBFT normal case, step by step",
+   "page": 478,
+   "goal": "Count prepares (2f), commits (2f + 1) and client replies (f + 1) with N = 4, and see a lying primary force a view change.",
+   "lang": "python",
+   "code": "# One PBFT round with N = 4, f = 1: a faulty backup, then a faulty primary.\nimport hashlib\nF = 1; N = 3 * F + 1\ndef dig(x): return hashlib.sha256(x.encode()).hexdigest()[:8]\ndef pbft(view, request, faulty, primary_sends):\n    p = view % N                                   # primary of this view\n    print(f\"view {view}: primary P{p}, faulty {sorted(faulty)}\")\n    got = {i: primary_sends(i, request) for i in range(N) if i != p}  # pre-prepare\n    got[p] = request\n    vote = {i: dig(got[i]) if i not in faulty else \"bogus\" for i in range(N)}\n    prepared = {}\n    for i in range(N):                             # prepare: digests from backups\n        if i in faulty: continue\n        same = sum(1 for j in range(N) if j != p and vote[j] == vote[i])\n        prepared[i] = same >= 2 * F                # own prepare counts if i is a backup\n    commits = [vote[i] for i in prepared if prepared[i]]\n    done = {i: commits.count(vote[i]) >= 2 * F + 1 for i in prepared if prepared[i]}\n    replies = [got[i] for i, ok in done.items() if ok]\n    best = max(set(replies), key=replies.count) if replies else None\n    print(f\"  prepared {prepared}\\n  committed {done}\")\n    if best and replies.count(best) >= F + 1:\n        print(f\"  client accepts {best!r} ({replies.count(best)} matching >= f+1 = {F+1})\")\n        return True\n    print(\"  no quorum: timers expire, replicas broadcast view-change\"); return False\nhonest = lambda i, r: r\npbft(0, \"pay 100 to Asha\", faulty={3}, primary_sends=honest)\nliar = lambda i, r: r.replace(\"100\", str(100 * i))  # primary P0 equivocates\nview = 0\nwhile not pbft(view, \"pay 100 to Asha\", faulty={0}, primary_sends=liar if view == 0 else honest):\n    view += 1                                      # 2f view-change messages -> new view\n",
+   "run": "python handson.py",
+   "expect": "With faulty backup P3, replicas P0 to P2 prepare and commit and the client accepts 3 matching replies. With faulty primary P0 sending 100, 200 and 300 to different backups, nobody prepares, so view 0 fails; view 1's primary is P1 and the request commits.",
+   "try_next": "Make two replicas faulty in the first call (faulty={2, 3}): with f = 1 the round can no longer commit, showing why faults must stay within (n - 1)/3."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Global tech",
+   "system": "Kubernetes with etcd",
+   "concept": "Raft's guarantees vs Multi-Paxos",
+   "page": 475,
+   "how": "Kubernetes keeps its cluster state in etcd, which replicates it with Raft, usually on 3 or 5 members. If a majority is lost, etcd stops accepting writes until quorum returns.",
+   "lesson": "Size coordination clusters by failures tolerated: 3 survives 1, 5 survives 2."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "CockroachDB",
+   "concept": "Log replication and the commit point",
+   "page": 475,
+   "how": "CockroachDB splits data into ranges and runs a separate Raft group per range, so leadership and write load spread over many leaders.",
+   "lesson": "Many small Raft groups beat one big group when a single leader would be a hotspot."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Partial network switch failure at a large CDN provider (2020 public post-mortem)",
+   "concept": "Byzantine faults change the rules",
+   "page": 476,
+   "how": "A partly failed switch left some members of an etcd (Raft) cluster able to talk to some peers but not others. Leadership kept changing and dependent database failover stalled; the write-up called it a Byzantine-like failure.",
+   "lesson": "Raft assumes clean crash faults; partial connectivity can cause election churn even when nobody lies."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "National real-time payments network (illustrative)",
+   "concept": "Why PBFT needs 3f + 1 replicas",
+   "page": 481,
+   "how": "Hundreds of banks take part, yet they rely on a central switch, signed messages, regulation and settlement reconciliation rather than running Byzantine consensus among themselves (illustrative).",
+   "lesson": "When an accepted authority exists, authentication plus audit is far cheaper than PBFT."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Certificate issuance for a national learning portal (illustrative)",
+   "concept": "Log matching and safe retries",
+   "page": 474,
+   "how": "Workers retry after timeouts and partners resend progress events. A Raft-backed store with conditional writes keyed by learner and course records each certificate exactly once.",
+   "lesson": "Ordered, committed writes plus unique keys turn retries into no-ops, not duplicates."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Partner progress feeds into a national portal (illustrative)",
+   "concept": "Byzantine faults change the rules",
+   "page": 476,
+   "how": "Partners are separate organisations, but the portal is the authority. It verifies authenticated feeds, keeps an append-only audit log and reconciles counts, instead of running Byzantine consensus with partners.",
+   "lesson": "Distrust of data sources calls for verification and reconciliation, not necessarily BFT."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Bank locker opened by a 4-member committee",
+   "concept": "PBFT normal case, step by step",
+   "page": 477,
+   "how": "For example, a rule needs 3 of 4 officers to sign the same request. One crooked officer cannot push a forged request through, and work continues if one officer is absent.",
+   "lesson": "3 of 4 matching signatures survives one liar or one absentee, not both."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "BFT engines in permissioned and proof-of-stake blockchains",
+   "concept": "Byzantine faults change the rules",
+   "page": 481,
+   "how": "Validator sets run by mutually distrusting parties use PBFT-descended protocols that commit once more than two thirds of validators sign; newer designs cut PBFT's message cost.",
+   "lesson": "BFT belongs where no operator is trusted; its two-thirds threshold is 3f + 1."
+  }
+ ],
+ "scenarios": [
+  {
+   "title": "Coordination store for a national portal",
+   "concept": "Leader election by majority vote",
+   "page": 469,
+   "situation": "A national learning portal (illustrative) has about 20 services across three cloud zones. It needs a small, strongly consistent store for feature flags, configuration and 'only one worker runs this job' locks. Writes are a few per second; reads are thousands per second. A zone outage must not stop sign-ins or enrolments.",
+   "question": "How would you provide strongly consistent coordination, and how should it behave when a zone fails?",
+   "approaches": [
+    {
+     "name": "Self-run Raft store, 5 nodes",
+     "how": "Run an etcd- or Consul-style Raft cluster with 5 members placed 2-2-1 across zones. Writes go to the leader and commit on 3 of 5; services watch keys for changes and cache them locally, so reads rarely touch the cluster. Losing any zone leaves a majority.",
+     "pros": "Strong ordering, watches, leases; survives a zone and one more node failure.",
+     "cons": "Your team must run, back up, upgrade and tune it; one leader handles all writes.",
+     "seen_in": "Kubernetes control planes (etcd), service meshes (Consul)"
+    },
+    {
+     "name": "Managed coordination or config service",
+     "how": "Use a cloud provider's managed configuration and lock service, which typically runs consensus internally. Services read flags through an SDK with local caching, and locks through the provider's API.",
+     "pros": "No consensus cluster to operate; built-in multi-zone durability.",
+     "cons": "Vendor lock-in, per-call cost, limited semantics; you cannot tune timeouts or inspect internals.",
+     "seen_in": "(illustrative) common on large cloud deployments"
+    },
+    {
+     "name": "Primary database with row locks",
+     "how": "Keep flags in a table on the existing relational primary and take job locks with row locks or advisory locks. Its replicas fail over through the database's own high-availability tooling.",
+     "pros": "Nothing new to run; transactions you already understand.",
+     "cons": "Fail-over can be slow or lose recent writes if replication is asynchronous; locks need fencing tokens.",
+     "seen_in": "(illustrative) many mid-size web applications"
+    }
+   ],
+   "recommended": "With a few writes per second and a hard zone-failure requirement, a 5-node Raft store (or a managed equivalent if the team is small) fits best: it keeps working through a zone loss and gives watches and leases for job locks. Cache reads in services so the leader is never a read bottleneck. If the team cannot operate consensus software, start with the managed service; choose the database approach only if a minute of fail-over and occasional lost lock state are acceptable.",
+   "follow_ups": [
+    {
+     "q": "Why 5 and not 4 nodes?",
+     "a": "A majority of 4 is 3, so 4 nodes still survive only one failure, the same as 3, while adding another node to every commit. Five nodes need 3 for a majority and survive two failures, which also covers a whole zone in a 2-2-1 layout."
+    },
+    {
+     "q": "What if cross-zone latency is high?",
+     "a": "Every commit waits for the slowest member of the fastest majority, so latency rises. Raise election timeouts well above round-trip times to avoid false elections, and keep the store for small, rare writes rather than hot business data."
+    }
+   ]
+  },
+  {
+   "title": "Run a nightly certificate job exactly once",
+   "concept": "Stale leader after a partition",
+   "page": 469,
+   "situation": "Every night a batch job issues certificates for about 50,000 learners who completed courses (illustrative). It runs on 4 worker machines for redundancy, but two workers issuing the same batch would produce duplicate certificates. A worker may pause for a minute during garbage collection or lose its network.",
+   "question": "How do you make sure exactly one worker issues each certificate, even if a 'leader' worker pauses and wakes up later?",
+   "approaches": [
+    {
+     "name": "Raft-backed lease with fencing",
+     "how": "Workers compete for a lease key in a Raft store; the winner gets a lease that expires unless renewed, plus a revision number. Every certificate write carries that number, and the database rejects writes with an older number, so a paused ex-leader cannot write after a new one takes over.",
+     "pros": "Fast takeover; stale leaders are blocked by the fencing number, like Raft terms.",
+     "cons": "Needs a coordination store and fencing support in the target database.",
+     "seen_in": "etcd leases and election APIs; Kubernetes controller leader election"
+    },
+    {
+     "name": "Idempotent writes only",
+     "how": "Let any worker try, but write each certificate with a conditional insert keyed by (learner, course). The second attempt finds the key and does nothing. Workers split the work by hashing learner IDs.",
+     "pros": "No leader at all; retries and duplicates are harmless.",
+     "cons": "Every downstream side effect (email, wallet push) must also be idempotent; wasted duplicate work.",
+     "seen_in": "(illustrative) payment and messaging systems using idempotency keys"
+    },
+    {
+     "name": "Single consumer queue",
+     "how": "Put one message per certificate on a queue and let workers consume; the queue hands each message to one consumer at a time and redelivers on failure.",
+     "pros": "Simple scaling; built-in retry.",
+     "cons": "At-least-once delivery means duplicates still happen on redelivery, so idempotency is still needed.",
+     "seen_in": "(illustrative) common job pipelines"
+    }
+   ],
+   "recommended": "Combine the idempotent conditional write with whichever distribution you prefer. Idempotency is what actually guarantees one certificate per learner and course; a lease with fencing reduces wasted work and keeps ordering tidy. Like a Raft term, the fencing number is what makes a woken stale leader harmless; a lease without fencing is not enough.",
+   "follow_ups": [
+    {
+     "q": "Why is a lease alone unsafe?",
+     "a": "A worker can pause after checking its lease and resume after it has expired and someone else holds it. Without a fencing number checked by the database, both write. Raft avoids the same problem by rejecting messages from older terms."
+    }
+   ]
+  },
+  {
+   "title": "Shared credit ledger across organisations",
+   "concept": "Byzantine faults change the rules",
+   "page": 476,
+   "situation": "Five independent course providers and a national portal want a shared record of learner credits that any of them can audit (illustrative). About 200 credit events per second at peak. Providers do not fully trust each other, but all accept the portal's governing body as the rule-maker.",
+   "question": "Do you need Byzantine consensus, or is there a cheaper design that gives each party enough assurance?",
+   "approaches": [
+    {
+     "name": "PBFT-style consortium ledger",
+     "how": "Each of 6 parties runs one replica of a BFT protocol; with n = 6 the system tolerates f = 1 lying replica (4 would be the minimum). Each event goes through pre-prepare, prepare and commit with signatures, and clients wait for f + 1 matching replies.",
+     "pros": "No single party can rewrite or forge history; no trusted operator needed.",
+     "cons": "3f + 1 replicas, N-squared messages, key management at six organisations, harder upgrades.",
+     "seen_in": "Permissioned blockchain platforms with BFT ordering"
+    },
+    {
+     "name": "Central signed append-only log",
+     "how": "The portal runs a crash-fault (Raft) replicated log. Providers sign each event they submit; the portal publishes periodic signed hashes of the log (a hash chain or Merkle tree) that every provider stores, so any later rewrite is detectable.",
+     "pros": "Cheap, fast, easy to operate; tampering is detectable by anyone holding old hashes.",
+     "cons": "Detects misbehaviour rather than preventing it; relies on the governing body to fix disputes.",
+     "seen_in": "Certificate transparency logs (public append-only Merkle logs)"
+    },
+    {
+     "name": "Reconciliation between separate ledgers",
+     "how": "Each party keeps its own records; the portal pulls changes and runs daily reconciliation reports, raising disputes for mismatches.",
+     "pros": "Minimal new technology; fits existing systems.",
+     "cons": "Disputes found late; no single shared truth in real time.",
+     "seen_in": "(illustrative) inter-bank settlement and partner reporting"
+    }
+   ],
+   "recommended": "Because everyone accepts the governing body, Byzantine consensus is unnecessary: use the central signed append-only log on a Raft cluster, with signed submissions and published hashes so any party can prove tampering. Add reconciliation for partner counts. Switch to a PBFT-style ledger only if no party can be trusted to run the log and disputes cannot be settled by an authority.",
+   "follow_ups": [
+    {
+     "q": "If you did choose BFT, why not 5 replicas for f = 2?",
+     "a": "Tolerating 2 Byzantine replicas needs 3f + 1 = 7. Five replicas tolerate only one, the same as four, while adding messages. Size BFT clusters at 4, 7, 10 and so on."
+    }
+   ]
+  },
+  {
+   "title": "Fast writes from two regions on Raft",
+   "concept": "Raft's guarantees vs Multi-Paxos",
+   "page": 475,
+   "situation": "An enrolment service stores data in a Raft-based distributed database with 5 replicas, 3 in one region and 2 in a second region 40 ms away (illustrative). Users in the second region see slow writes, and the team asks whether switching from Raft to Multi-Paxos would help.",
+   "question": "Would changing the consensus algorithm fix the latency, and what would?",
+   "approaches": [
+    {
+     "name": "Move leaders near the writers",
+     "how": "Use the database's placement rules to put each range's leader, and a majority of its replicas, in the region where most writes for that data originate, for example partitioning by user's home region.",
+     "pros": "Commit needs only local round trips for most writes.",
+     "cons": "Cross-region writes for the same data stay slow; a region failure may lose the local majority.",
+     "seen_in": "Distributed SQL databases with per-range Raft groups and locality settings"
+    },
+    {
+     "name": "Shard into many Raft groups",
+     "how": "Split data into many small ranges, each its own Raft group, so leadership spreads across nodes and regions instead of one leader handling everything.",
+     "pros": "Spreads load; no single leader hotspot.",
+     "cons": "Transactions across groups need a commit protocol on top (Ch 13).",
+     "seen_in": "CockroachDB ranges; Spanner Paxos groups"
+    },
+    {
+     "name": "Serve stale reads locally",
+     "how": "Let read-only screens in the far region read from local followers with bounded staleness, keeping writes on the leader.",
+     "pros": "Fast reads where it matters for browsing.",
+     "cons": "Does nothing for write latency; users may not see their own writes immediately.",
+     "seen_in": "(illustrative) follower or bounded-staleness reads in distributed databases"
+    }
+   ],
+   "recommended": "Swapping Raft for Multi-Paxos changes nothing: both need a leader and a majority round trip per commit. Place leaders and majorities near the writers by partitioning data on home region, and use local stale reads for browsing. Only leaderless variants (EPaxos, Ch 14) change the picture, at a large complexity cost.",
+   "follow_ups": [
+    {
+     "q": "What happens to those writes if the leader's region goes down?",
+     "a": "If that region held 3 of 5 replicas, the survivors are only 2, not a majority, so the group cannot elect a leader or commit until the region returns. To survive a full region loss you need replicas spread so that no single region holds a majority, for example 2-2-1 across three regions, at higher latency."
+    }
+   ]
+  }
+ ],
+ "field_notes": [
+  {
+   "title": "Partial switch failure caused Raft leader churn",
+   "concept": "Byzantine faults change the rules",
+   "page": 476,
+   "source": "Public 2020 post-mortem by a large CDN provider",
+   "what_happened": "A network switch failed only partly. Some members of an etcd cluster could reach some peers but not others, so leadership kept changing and the cluster spent long periods without a stable leader. Databases that relied on it for fail-over decisions stopped behaving as designed and operators had to intervene by hand.",
+   "why": "Raft assumes clean crash faults and messages that are either delivered or lost. Asymmetric connectivity meant nodes kept timing out and starting elections with higher terms, deposing leaders that others could still see. Nobody lied, yet the fault behaved in an inconsistent, 'Byzantine-like' way.",
+   "fix": "Operational changes and better handling of partial network failures; teams learned to test with asymmetric partitions, not only clean ones.",
+   "lesson": "Test consensus clusters with one-way and partial partitions; crash-only assumptions hide election storms."
+  },
+  {
+   "title": "Slow disks triggered needless elections",
+   "concept": "Split votes and randomized timeouts",
+   "page": 470,
+   "source": "Common production pattern, reflected in etcd tuning guidance (illustrative)",
+   "what_happened": "A Raft-based store on shared, slow disks saw frequent leader changes and short write outages during busy periods, although no node had crashed.",
+   "why": "The leader had to persist entries before sending heartbeats on time. Disk write stalls delayed heartbeats beyond followers' election timeouts, so they assumed the leader was dead and started elections, each one pausing writes.",
+   "fix": "Move the log to fast dedicated disks, monitor fsync latency, and set heartbeat interval and election timeout from measured disk and network latency.",
+   "lesson": "An election timeout is a failure detector; tune it from measured latency, not defaults."
+  },
+  {
+   "title": "An even-sized cluster lost quorum during maintenance",
+   "concept": "Leader election by majority vote",
+   "page": 469,
+   "source": "Common production pattern (illustrative)",
+   "what_happened": "A team grew a coordination cluster from 3 to 4 members 'for safety'. During a rolling upgrade one node was down for patching and another crashed, and the cluster stopped accepting writes.",
+   "why": "A majority of 4 is 3, so 4 members tolerate only one failure, exactly like 3. The extra member added commit work and one more thing to fail, without adding tolerance.",
+   "fix": "Run 3 or 5 members, and change membership one node at a time while checking that a majority stays healthy.",
+   "lesson": "Use odd cluster sizes; count failures tolerated, not nodes."
+  },
+  {
+   "title": "A retried command was applied twice",
+   "concept": "Log matching and safe retries",
+   "page": 474,
+   "source": "Common production pattern (illustrative)",
+   "what_happened": "During a leader change, a client's 'add 500 credits' request timed out. The client retried, and the learner ended up with 1,000 extra credits.",
+   "why": "The first request had actually committed, but the reply was lost in the leader change. Raft may report a commit late; it never reports a false one. The retry was a new, different command to Raft, so it committed too.",
+   "fix": "Attach a unique request ID to each command and have the state machine ignore IDs it has already applied; prefer 'set balance' style commands where possible.",
+   "lesson": "Consensus prevents divergent replicas, not duplicate client requests; make commands idempotent."
+  }
+ ],
+ "qa": [
+  {
+   "level": "basic",
+   "q": "What is Raft in one breath?",
+   "a": "A consensus algorithm for a replicated log. Nodes elect one leader per term by majority vote; the leader orders client commands, replicates them, and commits each once a majority stores it. It was designed in 2013 to be easier to understand than Paxos.",
+   "page": 468
+  },
+  {
+   "level": "basic",
+   "q": "What are Raft's three roles?",
+   "a": "Follower, candidate and leader. Everyone starts as a follower that stores entries and answers requests. A follower that stops hearing heartbeats becomes a candidate and asks for votes. The candidate that wins a majority becomes leader for that term.",
+   "page": 468
+  },
+  {
+   "level": "basic",
+   "q": "What is a term?",
+   "a": "An increasing number that labels a period with at most one leader. Every message carries it, nodes always move to the higher term they see, and old leaders step down when they meet a higher one. It gives ordering without synchronized clocks.",
+   "page": 469
+  },
+  {
+   "level": "basic",
+   "q": "What is a heartbeat used for?",
+   "a": "The leader sends heartbeats regularly to keep its term and show it is alive. If a follower misses them for an election timeout, it suspects the leader has failed and starts an election.",
+   "page": 470
+  },
+  {
+   "level": "basic",
+   "q": "What is a Byzantine failure?",
+   "a": "A node that behaves arbitrarily rather than just crashing: it may lie, forge results or tell different peers different things. It can be malicious, but bugs, misconfiguration, bad hardware or corrupted data can cause it too.",
+   "page": 476
+  },
+  {
+   "level": "basic",
+   "q": "How many replicas does PBFT need to survive one faulty node?",
+   "a": "Four. PBFT needs 3f + 1 replicas to tolerate f Byzantine faults, so f = 1 needs 4 and f = 2 needs 7. Crash-tolerant Raft would need only 3 and 5.",
+   "page": 477
+  },
+  {
+   "level": "deeper",
+   "q": "How does Raft avoid endless split votes?",
+   "a": "Each node picks a random election timeout. After a split, one node usually times out clearly first, starts the next term and gathers a majority before others wake; they then see its higher term and follow. No extra messages are needed.",
+   "page": 474
+  },
+  {
+   "level": "deeper",
+   "q": "Why does a new Raft leader always have every committed entry?",
+   "a": "Committed entries live on a majority, and winning needs a majority of votes. The two groups overlap, and that overlapping voter refuses any candidate whose log is less up to date than its own. So a candidate missing a committed entry cannot win.",
+   "page": 471
+  },
+  {
+   "level": "deeper",
+   "q": "How does Raft repair a follower whose log diverged?",
+   "a": "AppendEntries names the entry just before the new ones. If the follower lacks it, it rejects; the leader steps back until they agree, has the follower drop everything after that point, and resends its own entries. Only uncommitted entries are ever dropped.",
+   "page": 474
+  },
+  {
+   "level": "deeper",
+   "q": "What is the log matching property and why does it matter?",
+   "a": "If two logs contain an entry with the same index and term, the entries hold the same command and all earlier entries match. It lets the leader check consistency with one comparison and makes duplicate or retried messages harmless.",
+   "page": 474
+  },
+  {
+   "level": "deeper",
+   "q": "Walk through PBFT's three phases.",
+   "a": "Pre-prepare: the primary assigns a sequence number and sends the request with a signed digest. Prepare: backups broadcast the digest and wait for 2f matching prepares. Commit: replicas broadcast commit and wait for 2f + 1 matching. Then they execute and reply; the client needs f + 1 matching replies.",
+   "page": 477
+  },
+  {
+   "level": "deeper",
+   "q": "What happens when a PBFT primary misbehaves?",
+   "a": "If it equivocates or goes silent, no request gathers enough matching messages, so timers expire. Replicas stop normal work, broadcast view-change, and the next primary, replica v mod N for the new view, takes over after 2f view-change messages.",
+   "page": 479
+  },
+  {
+   "level": "senior",
+   "q": "Raft vs Multi-Paxos: is Raft better?",
+   "a": "Not more powerful: both use a stable leader, majority quorums and 2f + 1 nodes. Raft wins on clarity: it splits election, replication and safety, and its election restriction means logs flow only from leader to followers. Multi-Paxos variants offer properties Raft lacks, such as leaderless EPaxos.",
+   "page": 482
+  },
+  {
+   "level": "senior",
+   "q": "Why wouldn't you use PBFT for an internal database?",
+   "a": "The threat model does not need it. Inside one organisation, authenticated encrypted links plus checksums handle most risks. PBFT costs 3f + 1 replicas, three phases and about N-squared messages, and identical software everywhere means failures are not independent anyway.",
+   "page": 481
+  },
+  {
+   "level": "senior",
+   "q": "An old Raft leader is cut off on the minority side. What can go wrong?",
+   "a": "It may keep accepting writes, but they never reach a majority, so they never commit and clients see timeouts. The real risk is reads: if it serves reads from its own state, they can be stale. Use a quorum check or leases for linearizable reads.",
+   "page": 475
+  },
+  {
+   "level": "senior",
+   "q": "A client times out on a Raft write. What should it do?",
+   "a": "Retry, but safely. The write may have committed even though the reply was lost, because Raft may report a commit late. Attach a unique request ID so the state machine applies it once, or make the command idempotent.",
+   "page": 474
+  },
+  {
+   "level": "senior",
+   "q": "How do you choose a Raft cluster size?",
+   "a": "By failures to tolerate: 2f + 1 nodes survive f crashes, so 3 survives 1 and 5 survives 2. Even sizes add commit cost without tolerance. Spread members so no single zone holds a majority, and remember that more nodes make every commit slightly slower.",
+   "page": 469
+  },
+  {
+   "level": "senior",
+   "q": "Why does PBFT need checkpoints, and why 2f + 1 confirmations?",
+   "a": "Without them the message log grows forever and recovering replicas cannot trust state handed to them. A stable checkpoint, with 2f + 1 replicas agreeing on the state digest, proves the state even if f are lying, so older messages can be discarded safely.",
+   "page": 481
+  }
+ ],
+ "connections": [
+  "Ch 8 Distributed Systems: FLP means Raft and PBFT keep safety always but rely on timeouts for liveness.",
+  "Ch 9 Failure Detection: heartbeats and election timeouts are failure detectors; a wrong suspicion only costs an extra election.",
+  "Ch 10 Leader Election: terms, split brain and stable leaders reappear as Raft terms and PBFT views.",
+  "Ch 11 Replication: majority quorum overlap explains Raft commit; Byzantine overlaps must contain f + 1 nodes.",
+  "Ch 14 Consensus part 1: Multi-Paxos and ZAB share Raft's leader-ordered log; Flexible Paxos relaxes the same quorum maths."
+ ],
+ "interview": [
+  {
+   "q": "Raft or Multi-Paxos for a new replicated metadata store: which would you choose, and why?",
+   "points": [
+    "Same power: stable leader, majority quorums, 2f + 1 nodes for f crashes; neither is faster by itself.",
+    "Raft: separate election, replication and safety pieces; the election restriction gives one-way log flow; easier to review and test.",
+    "Mature Raft systems (etcd, Consul) reduce the risk of building consensus yourself.",
+    "The Paxos family makes sense if you need a variant property (leaderless EPaxos, Flexible Paxos quorums) or already run it.",
+    "Either way one leader is a hotspot; shard into many groups if write load grows."
+   ]
+  },
+  {
+   "q": "Why not run PBFT inside one company's data centre?",
+   "points": [
+    "Threat model: one operator and authenticated, encrypted links; lying nodes are rare and better caught with checksums and validation.",
+    "Cost: 3f + 1 replicas instead of 2f + 1, three phases, about N-squared messages, signature checks at every step.",
+    "Failures are not independent if all nodes run the same software: one bug can exceed f anyway (PBFT assumes independence).",
+    "Use PBFT only where parties do not trust each other and no authority can arbitrate."
+   ]
+  },
+  {
+   "q": "What breaks if a Raft node could win an election without the election restriction?",
+   "points": [
+    "A candidate missing a committed entry could win with votes from nodes that also lack it.",
+    "As leader it would overwrite followers' tails, deleting a committed, acknowledged write.",
+    "The up-to-date check (last entry's term, then log length) prevents this.",
+    "With it, majority overlap guarantees the winner holds every committed entry, so logs flow one way."
+   ]
+  },
+  {
+   "q": "What breaks if election timeouts are fixed, or shorter than typical network delay?",
+   "points": [
+    "Fixed, equal timers: candidates collide in every term, causing repeated split votes and no leader.",
+    "Too short: slow heartbeats look like a dead leader, causing needless elections, term churn and write pauses.",
+    "Too long: real leader crashes take long to detect, extending unavailability.",
+    "Use randomized timeouts well above the heartbeat interval and round-trip time; measure in your environment."
+   ]
+  },
+  {
+   "q": "A teammate proposes replying to Raft clients as soon as the leader writes to its own disk, to cut latency. What breaks?",
+   "points": [
+    "The leader may crash before replicating; a new leader without the entry overwrites it, so an acknowledged write is lost.",
+    "Raft's durability promise covers only committed (majority-stored) entries.",
+    "Cut latency instead by batching, pipelining AppendEntries, faster disks, or placing a majority close together.",
+    "If losing recent writes is acceptable, say so explicitly: that is asynchronous replication, not consensus."
+   ]
+  },
+  {
+   "q": "How would you grow a running Raft cluster from 3 to 5 nodes? (extra context: membership change is not covered in the book)",
+   "points": [
+    "Never switch all nodes to the new configuration at once: old and new majorities could elect two leaders in one term.",
+    "The Raft authors use joint consensus (old and new majorities both required) or one-node-at-a-time changes, committed as log entries.",
+    "Let new nodes catch up as non-voting members before they count toward quorum.",
+    "Go 3 to 4 to 5, checking health between steps; even sizes add no fault tolerance."
+   ]
+  }
+ ]
+}
