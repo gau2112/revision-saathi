@@ -25,16 +25,20 @@
    "section": "Harvest and Yield",
    "page": 347,
    "explain": "CAP only considers the extreme forms of consistency and availability, which forces a harsh either-or. Real applications can often live with something softer. Harvest measures how complete an answer is: returning 99 of 100 rows may beat returning nothing. Yield measures the fraction of attempted requests that succeed, which is different from uptime because a busy node is up yet still drops some requests. You can trade harvest for yield, for instance by answering from the partitions that are alive and skipping the dead ones, or by demanding full results only for critical data. The point is to choose consciously and measure both.",
-   "example": "A course search that returns results from the 9 healthy shards out of 10, with a note that results may be incomplete, keeps yield high at a small cost to harvest.",
+   "example": "Worked numbers: course search fans out to 10 shards and 1 is down. Strict mode fails every search, so yield drops to 0%. Partial mode answers from 9 shards: yield stays near 100% and harvest is about 90% of the matching rows.",
    "pitfall": "Treating availability as a yes/no property hides cheaper options such as partial answers.",
-   "remember": "Degrade completeness before you degrade availability, and measure both harvest and yield."
+   "remember": "Degrade completeness before you degrade availability, and measure both harvest and yield.",
+   "more_examples": [
+    "Per-user lookups behave differently: if learner records hash to 10 shards and 1 is down, about 10% of profile requests fail (yield 90%) while every answer that succeeds is complete (harvest 100%).",
+    "For example, a certificate-verification page should insist on full harvest (a missing record looks like a forged certificate), while a 'popular courses' widget can happily drop a shard."
+   ]
   },
   {
    "concept": "Registers, operations and concurrency",
    "section": "Shared Memory; Ordering",
    "page": 348,
    "explain": "To reason about consistency, picture the database as an array of registers, each a single cell you can read or write. Every operation has an invocation and a completion event and takes real time. If one operation finishes before another starts, they are sequential; if their time spans overlap in any way (including one nested inside the other), they are concurrent. With no global clock, nobody can say exactly when something happened, so we describe behaviour by what values readers may see during overlap. Registers come in three strengths. Safe: a read overlapping a write may return any value in range. Regular: it returns the last completed write or the overlapping one. Atomic: there is a single moment before which readers see old, after which all see new.",
-   "example": "P1 runs write(x,1) while P2 runs read(x) at the same time. A safe register may return garbage, a regular one returns old or 1, an atomic one returns old or 1 and never goes back once 1 is seen.",
+   "example": "P1 runs write(x,1) while P2 runs read(x) at the same time. A safe register may return any value in its range (a binary one can flicker), a regular one returns the old value or 1, and an atomic one also returns old or 1 but never goes back once any reader has seen 1.",
    "diagram": "  P1: |--write(x,1)--|\n  P2:               |--read--|     sequential\n  P1: |--write(x,1)--|\n  P2:      |--read--|             concurrent (overlap)\n  P1: |-----write(x,1)-----|\n  P2:     |--read--|             concurrent (nested)",
    "pitfall": "Overlap includes an operation fully inside another's time span, not only partial overlap.",
    "remember": "Register strength (safe, regular, atomic) says what readers may see during overlapping writes."
@@ -75,22 +79,29 @@
    "example": "Worked example: A writes, giving {A:1}. B reads that and writes: {A:1,B:1}, which is after {A:1}. C also starts from {A:1} and writes {A:1,C:1}. Compare {A:1,B:1} with {A:1,C:1}: neither is at least as large in every slot, so they are concurrent and need reconciling; the merge is {A:1,B:1,C:1}.",
    "diagram": "  {A:1}              <  {A:1,B:1}      (every slot <=, one <)\n  {A:1,B:1} vs {A:1,C:1}               (B up, C down)\n     -> concurrent: conflict, app must reconcile\n  merge = per-slot max = {A:1,B:1,C:1}",
    "pitfall": "Causal order gives no single global history; concurrent branches can legitimately diverge.",
-   "remember": "Vector clocks reveal order and conflicts, not how to resolve them."
+   "remember": "Vector clocks reveal order and conflicts, not how to resolve them.",
+   "more_examples": [
+    "Two research systems the chapter cites, COPS and Eiger, provide causal consistency through a front-end library that tracks dependencies; COPS resolves conflicts with application functions, Eiger with last-write-wins.",
+    "For example, on a course discussion board, a mentor's answer carries the question as a dependency, so a replica that receives the answer first holds it back until the question arrives."
+   ]
   },
   {
    "concept": "Session guarantees and PRAM",
    "section": "Session Models",
    "page": 368,
    "explain": "Session (client-centric) models describe what one client sees, however many replicas it talks to. Read-own-writes: after you write, your reads see it. Monotonic reads: once you have seen a value, you never later see an older one. Monotonic writes: your writes become visible to others in the order you made them; without this old data can be resurrected. Writes-follow-reads: a write you make after reading a value is ordered after the write that produced that value. They say nothing about other clients, yet every client must get them. Combining monotonic reads, monotonic writes and read-own-writes gives PRAM (FIFO) consistency: each process's writes arrive in its own order, but different writers' writes may be seen in different orders.",
-   "example": "A learner enrols on replica 1, then the next page load hits lagging replica 2 and shows no enrolment. That violates read-own-writes.",
+   "example": "User story: a learner changes her mobile number and saves (the write goes to the primary). The confirmation page reads from a replica 3 s behind and shows the old number, so she saves again. Read-own-writes forbids this; routing her reads to the primary for a short window, or making the replica catch up to her write first, fixes it.",
    "pitfall": "Guarantees must hold for every client, not only for the one you tested.",
-   "remember": "Session guarantees fix what a single user notices, such as vanished updates and time travel."
+   "remember": "Session guarantees fix what a single user notices, such as vanished updates and time travel.",
+   "more_examples": [
+    "Monotonic reads story: the learner refreshes 'my courses' and sees 4 courses (from replica A), refreshes again and sees 3 (lagging replica B), then 4 again. Pinning her session to one replica, or tracking the newest version she has seen, stops this time travel."
+   ]
   },
   {
    "concept": "Eventual consistency",
    "section": "Eventual Consistency",
    "page": 370,
-   "explain": "Eventual consistency lets updates spread asynchronously. If no new updates arrive, all replicas eventually return the latest value. It states no time limit, which sounds weak but works well in practice, and many databases fall in this camp. When diverged replicas meet, a conflict-resolution rule such as last-write-wins or vector-clock comparison decides what the latest value is. It buys availability and lower latency by avoiding synchronisation, which the chapter says is expensive.",
+   "explain": "Eventual consistency lets updates spread asynchronously. The formal promise is narrow: if no new updates arrive for an item, every replica will sooner or later return its latest value. No deadline is stated, which sounds too weak to build on, yet it works well in practice and many databases describe themselves this way. When diverged replicas meet, a conflict-resolution rule such as last-write-wins or vector-clock comparison decides which value counts as latest, so 'latest' can depend on that rule. The payoff is availability and low latency, because replicas avoid the synchronisation that the chapter stresses is costly in both multiprocessors and distributed systems.",
    "example": "A like count on a social post that shows 1,203 on one phone and 1,201 on another for a few seconds, then converges.",
    "pitfall": "Last-write-wins silently discards one of two concurrent writes.",
    "remember": "Eventual consistency promises convergence once writes stop, not when or which value wins."
@@ -99,11 +110,15 @@
    "concept": "Tunable consistency: N, W, R",
    "section": "Tunable Consistency",
    "page": 371,
-   "explain": "Many eventually consistent stores let you pick three numbers: N, the number of replicas holding a record; W, how many must acknowledge a write; R, how many must answer a read. If R + W > N, every read set overlaps every write set in at least one node, so a read sees the latest completed write. With N=3, W=2, R=2 one node may fail. Choices W=1, R=N favour fast writes but reads need every replica; W=N, R=1 does the opposite. Raising W or R adds latency and needs more nodes alive; lowering them improves availability and loses consistency. The coordinator sends to all N but waits only for W (or R). A quorum is a majority, floor(N/2)+1, tolerating f failures in a 2f+1 cluster. Quorums still do not guarantee monotonic reads after a partial write; blocking read repair is needed.",
+   "explain": "Many eventually consistent stores let you pick three numbers: N, the number of replicas holding a record; W, how many must acknowledge a write; R, how many must answer a read. If R + W > N, every read set overlaps every write set in at least one node, so a read sees the latest completed write. With N=3, W=2, R=2 one node may fail. Choices W=1, R=N favour fast writes but reads need every replica; W=N, R=1 does the opposite. Raising W or R adds latency and needs more nodes alive; lowering them improves availability and loses consistency. The coordinator sends to all N but waits only for W acks (W-1 if it is itself a replica), or R replies; some databases send speculative extra reads so a slow replica need not hold up the response. A quorum is a majority, floor(N/2)+1, tolerating f failures in a 2f+1 cluster. Quorums still do not guarantee monotonic reads after a partial write; blocking read repair is needed.",
    "example": "Worked example: N=3, W=2. A write lands on nodes 1 and 2. A read with R=2 might contact {2,3}, {1,3} or {1,2}; each includes node 1 or 2, so the newest value is found. With R=1 reading node 3 returns stale data.",
    "diagram": "  N=3  nodes: [1] [2] [3]\n  write W=2 -> acked by 1,2   [3] lags\n  read  R=2 -> {1,2} {1,3} {2,3}  always one fresh node\n  read  R=1 -> {3}  stale (R+W = 3, not > 3)",
    "pitfall": "An incomplete write that reached one replica can make quorum reads flip between old and new values.",
-   "remember": "R + W > N guarantees the read and write sets overlap."
+   "remember": "R + W > N guarantees the read and write sets overlap.",
+   "more_examples": [
+    "For example, a learner-session store with N=3 across three zones: W=2, R=2 keeps working with one zone down; if two zones fail, both reads and writes stop because no majority is reachable.",
+    "A write-heavy telemetry log might choose W=1, R=3: ingest never waits, but any single dead replica blocks the occasional audit read."
+   ]
   },
   {
    "concept": "Witness replicas",
@@ -112,17 +127,25 @@
    "explain": "Majorities need many replicas, but storing a full copy on each is costly. Witness replicas split the group into copy replicas that hold full data and witnesses that normally store only a note that a write happened. If a copy replica is down or times out, a witness temporarily holds the real record in its place; repair later brings the copy up to date and clears the witness. Any majority still works, provided it contains at least one copy replica, so n copies plus m witnesses behave, for availability, like n + m copies. Spanner and Cassandra use the idea.",
    "example": "With [1c, 2c, 3w], a write while 2c is down goes to 1c and 3w. A later read from [2c, 3w] finds the record on 3w and repairs 2c.",
    "pitfall": "A majority made only of witnesses, with no copy replica, could not serve data; the copy rule is essential.",
-   "remember": "Witnesses give majority-quorum availability at lower storage cost, if every quorum includes a copy."
+   "remember": "Witnesses give majority-quorum availability at lower storage cost, if every quorum includes a copy.",
+   "more_examples": [
+    "The chapter's larger case: 3 copy and 2 witness replicas. If two copies fail, a majority of 3 is still available as one copy plus two witnesses, and storage is about 3 full copies instead of 5.",
+    "For example, a 2 TB catalogue with N=5 needs 10 TB as full copies but roughly 6 TB with 3 copies and 2 witnesses (illustrative arithmetic)."
+   ]
   },
   {
    "concept": "Strong eventual consistency and CRDTs",
    "section": "Strong Eventual Consistency and CRDTs",
    "page": 375,
-   "explain": "Strong eventual consistency sits between linearizability and plain eventual consistency: updates may arrive late or out of order, but once all have arrived every replica merges to the same valid state, with no conflict left to resolve. CRDTs are data types built for this: their operations commute, so order does not matter. A grow-only counter keeps one slot per node; each node increments only its own slot; merge takes the per-slot maximum and the value is the sum. A PN-counter uses two such vectors, one for increments and one for decrements. An LWW register keeps the value with the larger timestamp. A G-Set only adds, and a two-set design supports removal when only added items can be removed. Redis uses CRDTs for some features.",
+   "explain": "Strong eventual consistency sits between linearizability and plain eventual consistency: updates may arrive late or out of order, but once all have arrived the merge rule settles any conflict deterministically and every replica ends in the same valid state. CRDTs are data types built for this. The chapter's operation-based form needs operations that commute (order does not matter), are free of side effects, and are causally ordered (delivered only once their precondition holds). A grow-only counter keeps one slot per node; each node increments only its own slot; merge takes the per-slot maximum and the value is the sum. A PN-counter uses two such vectors, one for increments and one for decrements. An LWW register keeps the value with the larger timestamp. A G-Set only adds, and a two-set design supports removal when only added items can be removed. Redis uses CRDTs for some features.",
    "example": "Worked example: three nodes start at [0,0,0]. Node 1 increments to [1,0,0], node 3 to [0,0,1] during a partition. Merging gives [1,0,1] on every node, and the counter value is 2. No increment is lost, and merge order or duplicates do not matter.",
    "diagram": "  N1 [1,0,0]   N2 [0,0,0]   N3 [0,0,1]   (partitioned)\n  heal: merge = per-slot max\n  N1 -> [1,0,1]  N2 -> [1,0,1]  N3 -> [1,0,1]\n  value = sum = 2",
    "pitfall": "CRDT merging avoids conflicts only for types designed that way; an LWW register still discards one of two concurrent writes.",
-   "remember": "CRDTs make merge order irrelevant, so replicas converge without coordination."
+   "remember": "CRDTs make merge order irrelevant, so replicas converge without coordination.",
+   "more_examples": [
+    "The chapter also mentions a JSON CRDT that lets clients insert, delete and assign inside nested lists and maps, merging on the client side without any delivery order.",
+    "For a big cluster, counter vectors get long; super-peers can hold and replicate counter state so ordinary nodes avoid chattering with every peer."
+   ]
   }
  ],
  "tradeoffs": [
@@ -293,6 +316,21 @@
    "term": "PN-counter",
    "meaning": "CRDT counter with separate increment and decrement vectors.",
    "page": 377
+  },
+  {
+   "term": "Strong eventual consistency",
+   "meaning": "Updates may arrive late or out of order, but replicas that received the same updates merge to the same state.",
+   "page": 375
+  },
+  {
+   "term": "Read-own-writes",
+   "meaning": "Session guarantee: a client's later reads, on any replica, reflect its own earlier writes.",
+   "page": 368
+  },
+  {
+   "term": "Monotonic reads",
+   "meaning": "Session guarantee: after seeing a value, a client never later sees an older one.",
+   "page": 368
   }
  ],
  "cards": [
@@ -347,6 +385,13 @@
    "type": "basic",
    "front": "Why is yield not the same as uptime?",
    "back": "A node that is up but overloaded may fail some requests. Yield counts completed requests out of attempted ones, so it catches this, while uptime does not.",
+   "page": 347,
+   "tag": "harvest-yield"
+  },
+  {
+   "type": "basic",
+   "front": "Search fans out to 10 shards and 1 is down. Compare harvest and yield for 'fail the query' vs 'answer from 9 shards'.",
+   "back": "Failing gives yield 0% for those searches but full harvest when it works. Answering from 9 keeps yield near 100% with harvest about 90%.",
    "page": 347,
    "tag": "harvest-yield"
   },
@@ -543,9 +588,16 @@
    "tag": "witness"
   },
   {
+   "type": "cloze",
+   "text": "With 3 copy and 2 witness replicas, if two copies fail the surviving majority is {{c1::one copy plus two witnesses}}.",
+   "extra": "Witnesses temporarily store the record; repair later restores the copies.",
+   "page": 373,
+   "tag": "witness"
+  },
+  {
    "type": "basic",
    "front": "What is strong eventual consistency?",
-   "back": "Updates may arrive late or out of order, but once all have arrived, replicas deterministically merge to the same valid state without conflicts. It sits between plain eventual consistency and linearizability.",
+   "back": "Updates may arrive late or out of order, but once all have arrived, every replica deterministically merges them into the same valid state. It sits between plain eventual consistency and strong models such as linearizability.",
    "page": 375,
    "tag": "crdt"
   },
@@ -579,7 +631,7 @@
   {
    "type": "basic",
    "front": "What risk arises from stacking a weakly consistent system on a strongly consistent one?",
-   "back": "The overall guarantee is only as strong as the weakest layer. Ignoring the underlying model can lead to unrecoverable inconsistencies and data loss.",
+   "back": "Each system's guarantees hold only inside that system. Building weaker layers on stronger ones, or ignoring what the lower layer promises, can cause inconsistencies and data loss that cannot be recovered.",
    "page": 380,
    "tag": "models"
   }
@@ -626,6 +678,13 @@
    "hint": "Which operations are ordered by real time?",
    "answer": "No. The write finished before the read started, so the read must see 1 or a later value. Returning the initial value is a stale read, which linearizability forbids. It could still be sequentially consistent, since that model may place the read before the write in the agreed order, provided it respects P2's own program order.",
    "page": 356
+  },
+  {
+   "level": "apply",
+   "q": "A search tier gets 1,000,000 queries an hour over 20 shards; 2 shards are down for an hour. Compute yield and harvest if (a) every query fans out to all shards and must be complete, (b) fan-out queries answer from live shards, (c) profile lookups hit one shard each and must be complete.",
+   "hint": "Yield = served / attempted; harvest = share of the full answer returned.",
+   "answer": "(a) Every query touches a dead shard, so all fail: yield 0%, and harvest is moot. (b) All queries are served: yield about 100%, harvest about 18/20 = 90% of matching rows. (c) About 2/20 = 10% of lookups land on a dead shard: yield about 90% (100,000 failures), harvest 100% for the rest. The choice is per feature: browsing can take (b), certificate checks need (c).",
+   "page": 347
   },
   {
    "level": "design",
@@ -769,6 +828,30 @@
    "answer": 2,
    "why": "It records the result of an already-executed request so that a retry returns it instead of re-executing.",
    "page": 359
+  },
+  {
+   "q": "A search over 10 shards keeps answering from 9 when one shard dies, with a note that results may be incomplete. Which trade is it making?",
+   "options": [
+    "Lower harvest to keep yield high",
+    "Lower yield to keep harvest high",
+    "Giving up partition tolerance",
+    "Switching from AP to CP"
+   ],
+   "answer": 0,
+   "why": "Every request still succeeds (yield) but answers miss about 10% of rows (harvest).",
+   "page": 347
+  },
+  {
+   "q": "N=5 with 3 copy and 2 witness replicas. Two copy replicas fail. Can majority reads and writes continue?",
+   "options": [
+    "Yes: one copy plus two witnesses is a majority that contains a copy",
+    "No: witnesses never store data",
+    "Only reads, because writes need all copies",
+    "Only if R + W equals N"
+   ],
+   "answer": 0,
+   "why": "Witnesses can temporarily hold records, and the rules are majority quorums with at least one copy in each.",
+   "page": 373
   }
  ],
  "quick_revision": [
@@ -932,6 +1015,370 @@
     "G-counter, PN-counter, sets, registers",
     "LWW drops concurrent writes"
    ]
+  },
+  {
+   "q": "What breaks if you use W=1, R=1 on a 3-replica store for login sessions?",
+   "points": [
+    "R+W=2 is not above 3, so reads can miss the write",
+    "User logs in, next request hits a lagging node: logged out",
+    "One node loss can lose an acknowledged write",
+    "Fix: W=2 with R=2 for sessions, or sticky routing plus read-own-writes",
+    "Trade-off: extra latency and read load for correctness"
+   ]
+  },
+  {
+   "q": "Why not make every service linearizable to be safe?",
+   "points": [
+    "Needs consensus or coordination on every operation",
+    "Pays latency even without partitions (PACELC)",
+    "Minority side becomes unavailable in a split",
+    "Single objects compose, but multi-object operations still need transactions",
+    "Reserve it for invariants: balances, locks, uniqueness, seats"
+   ]
+  },
+  {
+   "q": "What breaks if clients retry writes without idempotency?",
+   "points": [
+    "Lost acknowledgement leads to double application",
+    "Retry can overwrite a newer write from another client",
+    "Linearizability is lost even on a linearizable store",
+    "Fix: client id plus sequence number and stored completion records (RIFL idea)",
+    "Cost: storing and expiring completion records with leases"
+   ]
+  },
+  {
+   "q": "Why not rely on vector clocks alone to handle concurrent writes?",
+   "points": [
+    "They detect concurrency, not the right merge",
+    "Siblings accumulate if the application never resolves",
+    "Metadata grows with the number of writers",
+    "Alternatives: LWW (loses data), CRDTs (automatic but limited types), application merge",
+    "Pick by how costly a lost write is"
+   ]
+  },
+  {
+   "q": "Two data centres, one database: what breaks in a partition and how do you avoid it?",
+   "points": [
+    "No side has a majority, so a CP system stops",
+    "Letting both sides write risks split brain and conflicts",
+    "Add a third voter site or witness to keep a majority",
+    "Or partition data ownership so each side owns distinct keys",
+    "Harvest/yield: serve partial or read-only where acceptable"
+   ]
+  }
+ ],
+ "scenarios": [
+  {
+   "title": "Learner edits profile, sees old version",
+   "concept": "Session guarantees (read-own-writes, monotonic reads)",
+   "page": 368,
+   "situation": "A large government learning portal (1 crore learners) runs one primary database and 3 read replicas. Replica lag is under 1 s normally but reaches 20-30 s during launch-day spikes. About 5% of page views come within 10 s of the same learner's own write (enrolment, profile edit), and support tickets say 'my enrolment vanished'.",
+   "question": "How do you give each learner read-own-writes and monotonic reads without sending all reads to the primary?",
+   "approaches": [
+    {
+     "name": "Primary reads after a write",
+     "how": "When a learner writes, the app sets a short-lived session flag (say 30 s, above worst-case lag). While it is set, that learner's reads go to the primary; everyone else keeps using replicas. Only about 5% of reads move, so primary load rises modestly even on launch day.",
+     "pros": "Simple to build; no replica changes; covers the 'just enrolled' moment completely if the window exceeds lag.",
+     "cons": "Window is a guess; if lag exceeds 30 s the bug returns. Primary load spikes when many learners write at once.",
+     "seen_in": "Common pattern in web frameworks with read/write splitting (illustrative)"
+    },
+    {
+     "name": "Version token, replica waits",
+     "how": "The write returns its commit position (log sequence number or version). The client carries it in a cookie or header. A replica answers only once it has applied at least that position; otherwise it waits briefly or redirects to the primary. Monotonic reads follow by keeping the highest position seen.",
+     "pros": "Exact: no guessed window; works across any replica; also gives monotonic reads.",
+     "cons": "Needs the database to expose replay positions and app plumbing for tokens; waiting adds latency when lag is high.",
+     "seen_in": "Causal-token features in several managed databases; WAL-position checks on Postgres replicas (illustrative)"
+    },
+    {
+     "name": "Sticky replica per session",
+     "how": "A load balancer hashes the session id to one replica, so a learner always reads from the same copy. Values never go backwards for that learner, giving monotonic reads. Combine with writing to the primary and waiting for that one replica, or with approach 1, to get read-own-writes.",
+     "pros": "Cheap monotonic reads; good cache locality.",
+     "cons": "Alone it does not give read-own-writes; a replica failure moves sessions and can show older data once.",
+     "seen_in": "Session affinity in load balancers (illustrative)"
+    }
+   ],
+   "recommended": "With only 5% of reads following a write and lag of 1-30 s, start with primary reads for a window just above measured p99 lag, plus a sticky replica for monotonic reads. If launch-day lag can exceed the window, or the primary cannot absorb the extra reads, move to version tokens: they are exact and keep the primary free. Global linearizability is not needed; the guarantee only has to hold per learner, but it must hold for every learner.",
+   "follow_ups": [
+    {
+     "q": "Why not just make replication synchronous?",
+     "a": "Every write would wait for all replicas, so one slow or failed replica slows or blocks writes for everyone. That is paying a global coordination cost to fix a per-session problem. Session guarantees cost far less and match what the user actually notices."
+    },
+    {
+     "q": "What about the cache in front of the database?",
+     "a": "The same rule applies: after a write, invalidate or update that learner's cached entries, or bypass the cache for the session window. Otherwise the cache becomes another lagging replica that breaks read-own-writes."
+    }
+   ]
+  },
+  {
+   "title": "Counting enrolments across three regions",
+   "concept": "CRDTs and strong eventual consistency",
+   "page": 376,
+   "situation": "A national dashboard counts enrolments and completions. Writes arrive in three regional data centres at up to 2,000 increments per second combined at peak. The inter-region link fails a few times a month for 5-30 minutes. Totals must never lose an increment, but a lag of a minute on the public dashboard is acceptable.",
+   "question": "How do you design the counter so that no increment is lost or double-counted during splits?",
+   "approaches": [
+    {
+     "name": "Single writer region",
+     "how": "All increments are sent (through a durable queue) to one home region that owns the counter in one database row or table. Other regions buffer events during a split and replay them when the link returns, with event ids to avoid double counting.",
+     "pros": "One authoritative number; easy to reason about and audit.",
+     "cons": "Home region is a bottleneck and a single point of failure; remote increments are delayed during splits; needs deduplication of replays.",
+     "seen_in": "Typical primary-region designs (illustrative)"
+    },
+    {
+     "name": "G-counter or PN-counter CRDT",
+     "how": "Each region owns one slot and increments only its own slot locally. Regions exchange state; merge takes the per-slot maximum and the total is the sum. Withdrawals use a PN-counter (separate decrement vector). Splits only delay convergence; nothing is lost and duplicate state messages are harmless.",
+     "pros": "Every region keeps accepting writes in a partition; merge is order-free and idempotent.",
+     "cons": "Counts only; no uniqueness or 'max 100' limits; the dashboard shows each region's view until merge.",
+     "seen_in": "Counter CRDTs in Redis-based active-active setups and Riak data types"
+    },
+    {
+     "name": "Sharded counter rows, summed",
+     "how": "Within one strongly consistent database, the counter is split into, say, 20 rows; each increment picks a random row to avoid hot-row contention, and reads sum the rows. Cross-region writes still go to that database. At 2,000 increments a second, 20 rows cut contention per row to about 100 a second.",
+     "pros": "Removes hot-row locking at high rates; stays strongly consistent.",
+     "cons": "Does not help with region splits; reads cost more; still a single home database.",
+     "seen_in": "Sharded-counter pattern documented for several cloud document stores"
+    }
+   ],
+   "recommended": "Because writes must continue in every region during 5-30 minute splits and a minute of lag is fine, a per-region G-counter (PN-counter if withdrawals subtract) fits best. Use idempotent event ids at ingestion so partner retries are not counted twice; the CRDT handles replica merges, not duplicate business events. If counts instead had to enforce a hard limit (seats, quota), move to a single writer or consensus, because CRDT counters cannot enforce invariants.",
+   "follow_ups": [
+    {
+     "q": "Why not last-write-wins on a single number?",
+     "a": "Two regions both read 1,000 and write 1,001; LWW keeps one and drops an increment. The chapter's LWW register always discards one of two concurrent writes, which is exactly wrong for counts."
+    },
+    {
+     "q": "How do you report a closed month?",
+     "a": "Freeze the reporting period after all regions have merged (every slot stable past the cutoff), then store that total as an immutable snapshot rather than reading the live counter."
+    }
+   ]
+  },
+  {
+   "title": "Booking seats during a network split",
+   "concept": "CAP: CP vs AP choice",
+   "page": 343,
+   "situation": "An exam-slot booking service runs in two data centres with 50,000 seats across 400 centres. At registration opening, 3,000 bookings a second arrive. A link failure splits the sites for 10 minutes. Overbooking a seat means a candidate turns up with no seat, which is unacceptable; a few minutes of 'try again' is tolerable.",
+   "question": "During the split, should the system keep booking on both sides, refuse on one side, or something else?",
+   "approaches": [
+    {
+     "name": "CP: majority side only",
+     "how": "Seat inventory sits in a consensus group across three sites (the two data centres plus a small tie-breaker site). In a split, only the side holding a majority keeps committing bookings; the minority refuses writes and shows 'try again'. Every booking pays one cross-site round trip to reach the majority.",
+     "pros": "No overbooking ever; simple correctness story.",
+     "cons": "Users on the minority side get errors for 10 minutes; cross-site commit adds latency to every booking.",
+     "seen_in": "Consensus-backed stores such as etcd-style and Spanner-style systems"
+    },
+    {
+     "name": "AP: book anywhere, reconcile",
+     "how": "Both sides keep booking from local copies and reconcile after healing; conflicting bookings for the same seat are resolved by a rule, and the loser is moved or refunded. With 3,000 bookings a second and popular centres, two sides selling the last seats of the same centre during 10 minutes is near certain.",
+     "pros": "Full availability; lowest latency.",
+     "cons": "Guarantees some overbooking under contention; apologies and manual fixes; unacceptable here.",
+     "seen_in": "Airline-style overbooking with compensation (illustrative)"
+    },
+    {
+     "name": "Split the inventory (escrow)",
+     "how": "Before opening, assign each data centre its own share of seats per centre, for example 25,000 each. Each side books only from its share, needing no cross-site coordination even in a split. Unsold shares are rebalanced when the link is healthy.",
+     "pros": "Both sides stay available and overbooking is impossible.",
+     "cons": "A side can run out while the other has seats; rebalancing logic; uneven demand wastes capacity.",
+     "seen_in": "Escrow and quota-splitting designs in inventory systems (illustrative)"
+    }
+   ],
+   "recommended": "Overbooking is unacceptable, so pure AP is out. If demand is even across sites, escrow keeps both sides selling with no risk; the cost is some stranded seats near the end, fixed by rebalancing after healing. If demand is lopsided or seat counts per centre are small (say under 20), escrow strands too much, so use CP with a tie-breaker site and accept 10 minutes of errors on the minority side.",
+   "follow_ups": [
+    {
+     "q": "Why does the tie-breaker matter with only two sites?",
+     "a": "With two equal sites neither side holds a majority in a split, so a CP system stops everywhere. A third, small site (it can be a witness-style voter that stores little data) lets one side keep a majority."
+    },
+    {
+     "q": "Does PACELC change anything when there is no split?",
+     "a": "Yes: every CP booking pays a cross-site round trip even on good days. Escrow avoids that latency, which is another reason it suits a rush of 3,000 bookings a second."
+    }
+   ]
+  },
+  {
+   "title": "Choosing W and R for three nodes",
+   "concept": "Tunable consistency and quorums",
+   "page": 371,
+   "situation": "A learner-session and preferences store runs on 3 nodes, one per availability zone. Load is 20,000 reads and 500 writes per second. One zone sometimes becomes slow (p99 rises from 5 ms to 200 ms) without failing. A stale preference for a second is harmless, but a lost session after login is not.",
+   "question": "What W and R would you choose, and how do you handle the slow zone?",
+   "approaches": [
+    {
+     "name": "Majority quorums W=2, R=2",
+     "how": "Writes wait for 2 of 3 acks, reads ask 2 of 3 and take the newest. R+W=4>3, so every read overlaps the latest completed write. With one slow zone, the coordinator waits for the two fast nodes; speculative extra reads help if the slow node was picked first.",
+     "pros": "Fresh reads; tolerates one failed or slow node on both paths.",
+     "cons": "Every read touches 2 nodes, doubling read load; a second failed zone stops everything.",
+     "seen_in": "QUORUM consistency levels in Dynamo-style stores"
+    },
+    {
+     "name": "Write all, read one",
+     "how": "W=3, R=1: reads are cheap and fresh from any node. But every write waits for the slowest node, so the slow zone drags all writes to 200 ms and a failed node blocks writes.",
+     "pros": "Cheapest reads (1 node); fresh.",
+     "cons": "Write latency equals the slowest zone; any node down blocks logins.",
+     "seen_in": "Read-heavy configurations (illustrative)"
+    },
+    {
+     "name": "W=2, R=1 with repair",
+     "how": "Writes are durable on 2 nodes; reads hit 1 node. R+W=3 is not above 3, so about one read in three may land on the lagging node until anti-entropy or read repair catches it up. Sessions can be read at R=2 while preferences use R=1.",
+     "pros": "Low read cost and latency; writes survive one node loss.",
+     "cons": "Stale reads possible; needs per-operation consistency choice and discipline.",
+     "seen_in": "Per-query consistency levels in Dynamo-style stores (illustrative)"
+    }
+   ],
+   "recommended": "Use W=2 for everything so a session survives one node loss and the slow zone never sits on the write path. Read sessions at R=2 (fresh, since 2+2>3) and preferences at R=1, which halves read load for the 20,000 reads a second where a second of staleness is harmless. If reads were rare, W=2, R=2 everywhere is the simplest; if the slow zone became the norm, consider moving that replica.",
+   "follow_ups": [
+    {
+     "q": "Can a W=2, R=2 read still see values flip?",
+     "a": "Yes. If a write failed after reaching only one node, some quorums include it and some do not, so repeated reads can alternate. Blocking read repair, which writes the newest value back before replying, restores monotonic reads at some availability cost."
+    }
+   ]
+  }
+ ],
+ "field_notes": [
+  {
+   "title": "Database testing finds stale reads during partitions",
+   "concept": "Linearizability vs claimed guarantees",
+   "page": 355,
+   "source": "Well-known public analysis (Jepsen, 2015, of a widely used document database)",
+   "what_happened": "An independent test harness partitioned a replicated cluster while clients wrote with majority acknowledgement and read from the primary. Some reads returned values that were stale, and some returned values that were later rolled back.",
+   "why": "During the partition, an old primary that had not yet stepped down kept serving reads while a new primary was elected on the majority side. Reads from one node are not linearizable: nothing checked that the node was still the legitimate leader.",
+   "fix": "The vendor added stronger read options, including a majority read level and a linearizable read mode that confirms leadership with a quorum before answering.",
+   "lesson": "Majority writes alone do not make reads linearizable; reads need quorum or leadership confirmation too."
+  },
+  {
+   "title": "Object store switches to strong read-after-write",
+   "concept": "Eventual consistency and session guarantees",
+   "page": 370,
+   "source": "Public announcement by a large cloud provider (December 2020)",
+   "what_happened": "For years the provider's object store was eventually consistent for overwrites, deletes and listings, so a job could write a file and then fail to see it in a listing. Big-data frameworks built side metadata tables to paper over missing or stale listings.",
+   "why": "Listings and overwrites were served from replicas that converged asynchronously; read-own-writes and monotonic reads were not guaranteed for those operations.",
+   "fix": "The store moved to strong read-after-write consistency for all reads, writes and listings at no extra cost, and the frameworks retired their workaround tables.",
+   "lesson": "Weak guarantees push complexity into every client; stronger guarantees in the platform can delete whole subsystems."
+  },
+  {
+   "title": "Clock skew makes last-write-wins drop updates",
+   "concept": "Last-write-wins conflict resolution",
+   "page": 367,
+   "source": "Common production pattern (illustrative)",
+   "what_happened": "In an eventually consistent store using LWW, a user's profile changes intermittently 'did not save'. The write was acknowledged, yet reads kept showing the older value. Only writes routed through one application server were affected.",
+   "why": "That server's clock ran about 40 seconds ahead, so its earlier writes carried later timestamps. LWW kept the higher timestamp and silently discarded the genuinely newer writes, exactly the loss the chapter warns about.",
+   "fix": "Clock synchronisation alarms on every host; server-side timestamps; and, for data where losing a write matters, version checks or CRDTs instead of plain LWW.",
+   "lesson": "LWW trusts clocks; skew turns it into silent data loss."
+  },
+  {
+   "title": "Unresolved siblings grow until reads slow",
+   "concept": "Vector clocks detect conflicts, apps must resolve",
+   "page": 366,
+   "source": "Common production pattern, described in public documentation of Dynamo-style stores (illustrative)",
+   "what_happened": "A key-value store kept all concurrent versions (siblings) when vector clocks showed a conflict. One frequently updated key was written by many clients that never merged siblings, so the object grew to hundreds of versions and reads of it became very slow.",
+   "why": "Vector clocks only report that histories diverged; resolution was left to the application, which ignored it. Each blind write without the latest context added another sibling.",
+   "fix": "Clients read before writing and pass back the causal context, a merge function runs on every read, or the data is modelled as a CRDT so merges happen automatically.",
+   "lesson": "If you keep conflicts for the application, the application must resolve them every time."
+  }
+ ],
+ "qa": [
+  {
+   "level": "basic",
+   "q": "What is a consistency model?",
+   "a": "It is a contract between the data store and its clients. It says which values a read may return when there are several copies and concurrent operations, so developers know what they can rely on and replicas know what they must do to honour it.",
+   "page": 352
+  },
+  {
+   "level": "basic",
+   "q": "What does CAP actually say?",
+   "a": "When the network is partitioned, a system cannot both give linearizable answers and have every non-failed node respond. You either refuse some requests to stay consistent (CP) or keep answering and risk stale or conflicting data (AP). Without a partition you can have both.",
+   "page": 343
+  },
+  {
+   "level": "basic",
+   "q": "What are harvest and yield?",
+   "a": "Harvest is how complete an answer is, for example 99 of 100 rows. Yield is the share of attempted requests that succeed. They let you degrade gracefully, returning partial answers instead of failing outright, which CAP's all-or-nothing view hides.",
+   "page": 347
+  },
+  {
+   "level": "basic",
+   "q": "What is linearizability in one line?",
+   "a": "Every operation appears to take effect at a single instant between when it started and when it finished, in an order that respects real time, so the replicated store behaves like one copy and never shows an older value after a newer one.",
+   "page": 355
+  },
+  {
+   "level": "basic",
+   "q": "What is eventual consistency?",
+   "a": "If writes to an item stop, all replicas eventually return the same latest value. There is no promise about how long that takes, and with concurrent writes a resolution rule such as last-write-wins decides what 'latest' means.",
+   "page": 370
+  },
+  {
+   "level": "basic",
+   "q": "What do N, W and R mean?",
+   "a": "N is how many replicas hold each record, W is how many must acknowledge a write, and R is how many must answer a read. If R plus W is greater than N, every read overlaps the latest completed write.",
+   "page": 371
+  },
+  {
+   "level": "deeper",
+   "q": "How is sequential consistency different from linearizability?",
+   "a": "Both give one total order that keeps each process's own order. Linearizability also respects real time: a write that finished before a read began must be visible to it. Sequential consistency drops that, so readers may lag, but all must agree on the same order. Linearizability composes across objects; sequential consistency does not.",
+   "page": 361
+  },
+  {
+   "level": "deeper",
+   "q": "How do vector clocks show that two writes conflict?",
+   "a": "Each write carries a vector with one counter per process. If one vector is less than or equal to the other in every slot, it happened before. If each is larger in some slot, neither saw the other, so the writes are concurrent and conflict. The clock detects this but the application or a rule must resolve it.",
+   "page": 366
+  },
+  {
+   "level": "deeper",
+   "q": "Why can a quorum system with R+W>N still give non-monotonic reads?",
+   "a": "If a write failed after reaching only one replica, it is neither committed nor gone. Different read quorums may or may not include that replica, so successive reads can return new, then old, then new. Blocking read repair fixes this by writing the newest value back before answering.",
+   "page": 372
+  },
+  {
+   "level": "deeper",
+   "q": "What problem do witness replicas solve and what rule keeps them safe?",
+   "a": "Majority quorums need many replicas, which multiplies storage. Witnesses normally keep only a note that a write happened and store the record only when a copy replica is missing. It stays correct if operations use majorities and every majority includes at least one copy replica.",
+   "page": 373
+  },
+  {
+   "level": "deeper",
+   "q": "Why does a retry threaten linearizability, and how does RIFL help?",
+   "a": "If an acknowledgement is lost and the client retries, the write can be applied twice, possibly after another client's newer write, overwriting it. RIFL tags requests with a leased client id and sequence number and stores a completion record atomically with the data, so a retry returns the original result instead of re-executing.",
+   "page": 359
+  },
+  {
+   "level": "deeper",
+   "q": "What are the four session guarantees and when do users notice them?",
+   "a": "Read-own-writes: I see my changes. Monotonic reads: I never go back to older data. Monotonic writes: my writes land in my order. Writes-follow-reads: what I write is ordered after what I read. Users notice them as vanished edits, flickering lists and replies appearing before the posts they answer.",
+   "page": 368
+  },
+  {
+   "level": "senior",
+   "q": "When would you deliberately choose AP over CP?",
+   "a": "When a stale or merged answer is cheaper than an error: catalogues, feeds, likes, carts, telemetry. I would pair it with session guarantees for the writer and a clear merge rule, ideally a CRDT. I avoid AP where invariants matter, such as balances, seat counts or uniqueness, because AP cannot enforce them during a split.",
+   "page": 344
+  },
+  {
+   "level": "senior",
+   "q": "What breaks if you put an eventually consistent cache on top of a linearizable database?",
+   "a": "Clients now see the cache's guarantee, not the database's. A read after a write can hit an old entry, and two clients can see different values, so code that assumed linearizable reads, such as uniqueness checks, quietly breaks. The chapter warns that stacking weaker layers on stronger ones can cause unrecoverable inconsistency.",
+   "page": 380
+  },
+  {
+   "level": "senior",
+   "q": "Why not use last-write-wins everywhere? It is simple.",
+   "a": "LWW always throws away one of two concurrent writes, and it depends on clocks, so skew can make an older write win. That is fine for a profile photo, but wrong for counters, carts or anything where both writes carry meaning. Use CRDTs or application merges there.",
+   "page": 377
+  },
+  {
+   "level": "senior",
+   "q": "How would you explain PACELC to a product owner?",
+   "a": "Even on a good day, keeping copies in step takes a network round trip, so strong consistency costs latency. During an outage, the choice becomes error versus possibly stale answer. So we choose per feature: payments pay the latency and refuse during splits, browsing takes fast, slightly stale reads.",
+   "page": 344
+  },
+  {
+   "level": "senior",
+   "q": "A team says 'we use quorums, so we are linearizable'. What do you challenge?",
+   "a": "Quorum overlap gives freshness for completed writes, but incomplete writes, sloppy quorums, clock-based conflict rules and missing read repair can still produce stale or flipping reads. Linearizability also needs real-time ordering and protection from duplicate retries. I would ask for a test under partitions before trusting the claim.",
+   "page": 372
+  },
+  {
+   "level": "senior",
+   "q": "Where do CRDTs not help?",
+   "a": "They converge without coordination, but they cannot enforce global invariants such as 'no more than 100 seats' or 'username unique', because each replica acts alone. They also add metadata, such as per-node vectors that grow with cluster size. For invariants you still need consensus or a single owner.",
+   "page": 376
   }
  ]
 }
