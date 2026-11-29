@@ -17,7 +17,11 @@
    "explain": "Every page starts with a small header: flags saying what the page holds, how many cells it has, and where the free space begins and ends. Real engines add their own fields, such as a layout version, a tree level or a rightmost pointer. Many headers also carry a magic number, a fixed byte pattern such as the hex for the word PAGE. When a page is read, the engine compares those bytes with what it expects. A random misaligned offset almost never matches, so a match is strong evidence the page was loaded from the right place and is the right kind and version.",
    "example": "For example, if a read lands 3 bytes off because of a bug, the first four bytes will not spell PAGE and the engine can refuse the page instead of returning garbage.",
    "pitfall": "A magic number detects wrong-offset reads; it does not prove the contents are uncorrupted.",
-   "remember": "The header tells the engine what a page is and where its free space lives."
+   "remember": "The header tells the engine what a page is and where its free space lives.",
+   "more_examples": [
+    "For example, a file-recovery tool scanning a disk image can recognise the start of a page by its constant bytes, much as a file-type signature identifies a picture file.",
+    "In a failure case, a restored backup that was shifted by a few bytes would be rejected on the first page read instead of quietly serving wrong data."
+   ]
   },
   {
    "concept": "Sibling links between pages",
@@ -47,7 +51,11 @@
    "example": "For example, a 3 KB comment in a table with 4 KB pages keeps its first slice in the leaf and the remaining bytes in an overflow page.",
    "pitfall": "Overflow pages need their own free-space tracking and reclaiming, like any other page.",
    "remember": "Oversize values spill into chained pages so fixed-size nodes keep working.",
-   "diagram": "  [primary page]--> [overflow 1]--> [overflow 2]\n   key + first      next bytes      last bytes\n   part of value"
+   "diagram": "  [primary page]--> [overflow 1]--> [overflow 2]\n   key + first      next bytes      last bytes\n   part of value",
+   "more_examples": [
+    "For example, a certificate record in a portal has a few hundred bytes of metadata and a scanned PDF of 800 KB; the PDF belongs in overflow or object storage, not in the leaf.",
+    "In everyday life, a hospital file keeps the summary sheet on top and puts bulky scans in an attached folder."
+   ]
   },
   {
    "concept": "Binary search with indirection",
@@ -56,7 +64,11 @@
    "explain": "Inside a node, keys are found by binary search, which only works on sorted data, so the sorted order is an invariant. Search returns a position when the key exists, or a negative number that encodes the insertion point, the first element greater than the key. Internal nodes rarely hit exactly; there we want the first greater key and follow its child. In a slotted page, cells sit in insertion order and only the offset array is sorted, so each probe reads an offset and then follows it to the cell to compare keys.",
    "example": "For example, with 200 keys in a page, at most about 8 probes are needed, each one an offset read plus a cell read.",
    "pitfall": "Binary search on cells in insertion order is wrong; you must go through the sorted offset array.",
-   "remember": "Binary search runs over the sorted offsets, then dereferences each probed cell."
+   "remember": "Binary search runs over the sorted offsets, then dereferences each probed cell.",
+   "more_examples": [
+    "For example, looking up a name in a printed phone book by opening near the middle and halving the range is the same idea; a page with 1,000 cells needs about 10 probes.",
+    "For example, a missing roll number returns the slot where it would be inserted, which a sorted register uses to add the new line."
+   ]
   },
   {
    "concept": "Parent pointers versus breadcrumbs",
@@ -84,7 +96,11 @@
    "explain": "With auto-increment keys every insert lands in the rightmost leaf, so splits happen only along the right edge. A normal half split would leave a left page half empty forever, since nothing ever inserts there again. Engines exploit this. PostgreSQL has a fastpath: if the new key is larger than the first key on the cached rightmost page and it fits, insert directly and skip the descent. SQLite has quickbalance: if the rightmost page is full, just allocate a new rightmost page and link it, leaving it nearly empty because it will fill soon.",
    "example": "For example, an orders table keyed by a running order number keeps filling its last leaf and rarely touches older pages.",
    "pitfall": "This optimisation helps only monotonic keys; random keys such as UUIDs spread inserts across all leaves.",
-   "remember": "Monotonic keys let the tree skip splitting and append into a fresh rightmost page."
+   "remember": "Monotonic keys let the tree skip splitting and append into a fresh rightmost page.",
+   "more_examples": [
+    "For example, a bank that numbers each cheque in sequence always writes at the end of the cheque register, so older pages stay full and unchanged.",
+    "In a failure case, a table keyed by a random token spreads inserts over every page, so a 100 GB index needs all of it in memory to stay fast."
+   ]
   },
   {
    "concept": "Bulk loading sorted data",
@@ -94,7 +110,11 @@
    "example": "For example, rebuilding a fragmented index nightly from a sorted scan produces a dense tree in one pass.",
    "pitfall": "Bulk loading assumes sorted input; unsorted input must be sorted first.",
    "remember": "Sorted input lets you build the tree bottom-up with no splits.",
-   "diagram": "sorted: 1 2 3 | 4 5 6 | 7 8 9    <- leaves in order\n              [4  |  7]           <- parent: first keys"
+   "diagram": "sorted: 1 2 3 | 4 5 6 | 7 8 9    <- leaves in order\n              [4  |  7]           <- parent: first keys",
+   "more_examples": [
+    "For example, a pre-sorted list of 3 crore citizens can be loaded into an index in a single pass, filling each leaf completely, instead of three crore separate descents.",
+    "In everyday life, a librarian shelving a sorted donation box builds each shelf in order and only then writes the aisle labels."
+   ]
   },
   {
    "concept": "Page-wise compression trade-offs",
@@ -113,7 +133,11 @@
    "example": "For example, after deleting two 20-byte cells in different places, a 30-byte insert still fails until compaction joins the gaps.",
    "pitfall": "Free space total is not the same as usable contiguous space.",
    "remember": "Deletes leave garbage; background vacuum rewrites pages to recover contiguous space.",
-   "diagram": "[hdr][off][ free ][live][DEAD][live][DEAD][ free ]\n total free = 3 gaps, none big enough for a big cell\n after vacuum: [hdr][off][live][live][ one big free ]"
+   "diagram": "[hdr][off][ free ][live][DEAD][live][DEAD][ free ]\n total free = 3 gaps, none big enough for a big cell\n after vacuum: [hdr][off][live][live][ one big free ]",
+   "more_examples": [
+    "For example, a busy ticketing table that deletes cancelled bookings every hour leaves pages with many small holes; a night compaction makes them whole again.",
+    "In everyday life, a cupboard with many gaps cannot fit a big suitcase until someone repacks it, even though the total free space is enough."
+   ]
   }
  ],
  "tradeoffs": [
@@ -853,6 +877,344 @@
     "Minimal memory: only parents of the current leaf",
     "Pack fully if immutable"
    ]
+  }
+ ],
+ "scenarios": [
+  {
+   "title": "Choosing a key for 5,000 inserts a second",
+   "concept": "Right-only appends",
+   "page": 130,
+   "situation": "A progress-events table takes about 5,000 inserts per second after a launch, and will hold 20 crore rows within a year. The index fits in memory today but will not in six months. The team must pick the primary key type before the first migration.",
+   "question": "Which key would you give this table, and what do you watch once it is live?",
+   "approaches": [
+    {
+     "name": "Auto-increment integer",
+     "how": "Use a database sequence. Every insert goes to the rightmost leaf, so the engine can take its append shortcut, and older pages stay dense and cold on disk. Only the newest few pages need to be cached, so memory pressure stays low even when the index is huge.",
+     "pros": "Smallest keys, densest pages, best cache behaviour, easy to read in logs.",
+     "cons": "One hot right edge under heavy concurrency; guessable IDs; awkward when several writers or regions must generate IDs.",
+     "seen_in": "MySQL InnoDB default advice, PostgreSQL serial and identity columns"
+    },
+    {
+     "name": "Random UUID",
+     "how": "Generate a random 128-bit ID in each app server. Inserts land on random leaves, so every insert may read a cold page, dirty it and sometimes split it. Pages settle at lower fill and the whole index becomes the working set.",
+     "pros": "No central coordination, no hot edge, safe to expose.",
+     "cons": "Poor locality, lower page fill, bigger index, more writes per insert once the index outgrows memory.",
+     "seen_in": "Many apps by default (illustrative)"
+    },
+    {
+     "name": "Time-ordered ID",
+     "how": "Use an ID whose leading bits are a timestamp and the rest random, for example a ULID-style or UUIDv7-style value. Inserts still concentrate near the right edge, yet several servers can create IDs without asking the database.",
+     "pros": "Keeps append behaviour and offline generation; sortable by creation time.",
+     "cons": "Wider than an integer; the right edge is hot again; clocks that jump back cause small out-of-order inserts.",
+     "seen_in": "Newer systems that moved off random UUIDs (illustrative)"
+    },
+    {
+     "name": "Hash-prefixed key",
+     "how": "Put a small hash or shard number before the sequence so writes spread over a few insertion points, accepting that range scans must visit each bucket.",
+     "pros": "Removes the single hot leaf without full randomness.",
+     "cons": "Range queries become several scans; more complex code; every bucket still needs its own fill management.",
+     "seen_in": "Hot-key spreading in sharded stores (illustrative)"
+    }
+   ],
+   "recommended": "At 5,000 inserts per second one rightmost leaf is nowhere near a limit, because a page holds hundreds of rows and is touched in memory. So start with an integer or a time-ordered ID. Choose the time-ordered form if several services create IDs. Use a random UUID only when exposing ordering is a real risk, and then keep it as a secondary public ID, not the clustering key. Revisit hash prefixes only if page latch waits show up in monitoring at tens of thousands of inserts per second.",
+   "follow_ups": [
+    {
+     "q": "How would you notice that the right edge has become the bottleneck?",
+     "a": "Look for lock or latch waits concentrated on one index, flat throughput while CPU and disk are idle, and insert latency that rises with concurrency but not with data size. Your engine's wait-event view usually names the index page. If that shows up, spread the writes, for example with a few insertion points."
+    },
+    {
+     "q": "Why not use a UUID so servers never need the database for IDs?",
+     "a": "You can, but with random values you pay on every insert once the index is larger than memory: cold-page reads and half-filled pages. A time-ordered ID gives the same independence while keeping inserts near the right edge, so most of that cost stays away."
+    }
+   ]
+  },
+  {
+   "title": "Partner payloads from 2 KB to 500 KB",
+   "concept": "Overflow pages for big values",
+   "page": 120,
+   "situation": "A government learning portal keeps the raw JSON a partner sends with every progress update, for audit and replay. Most payloads are 2 to 5 KB, but a few partners send 200 to 500 KB with embedded activity logs. The table has 10 crore rows and the pages are 8 KB.",
+   "question": "Where do you store these payloads, and how do you keep the main table fast?",
+   "approaches": [
+    {
+     "name": "Leave it to the overflow",
+     "how": "Keep the payload as a normal column. The engine keeps a small slice in the leaf and chains the rest into overflow pages, so rows stay small enough that leaves hold their normal count of items.",
+     "pros": "Zero extra code; transactions cover the payload automatically.",
+     "cons": "Reading a big payload follows a chain; deletes leave scattered overflow pages; big values still bloat backups and replication.",
+     "seen_in": "SQLite and InnoDB overflow handling, PostgreSQL out-of-line storage"
+    },
+    {
+     "name": "Split into a side table",
+     "how": "Keep the row's metadata (IDs, status, time) in the main table and move the payload to a second table keyed by the same ID. Queries that do not need the payload never touch it.",
+     "pros": "Main index stays dense and cacheable; the payload table can be compressed or partitioned on its own.",
+     "cons": "Two writes per event; a join when you need both; you must keep the two in step.",
+     "seen_in": "Common design for audit trails (illustrative)"
+    },
+    {
+     "name": "Object store with a reference",
+     "how": "Write payloads over a size threshold to object storage and keep only a path and checksum in the row. The database then holds small rows only.",
+     "pros": "Cheapest storage per GB; the database stays small and fast to back up.",
+     "cons": "Two systems to keep consistent; orphaned objects after failures; no transaction spans both.",
+     "seen_in": "Document and image handling across the industry"
+    }
+   ],
+   "recommended": "With 10 crore rows, the payload bytes dominate everything else: even at 4 KB that is about 400 GB, mostly read rarely. Split metadata from payload at minimum. Keep payloads up to a few tens of KB in a side table, and send the rare 200 KB or larger ones to object storage with a checksum, using an hourly job to find orphans. If nearly every payload were large, move all of them out. If the audit window is short, plain overflow is enough.",
+   "follow_ups": [
+    {
+     "q": "Why is a very wide row bad for the index even if the payload is an overflow value?",
+     "a": "The in-page slice and the key still sit in the leaf. Wide rows mean fewer cells per page, so a lower fanout, a deeper tree and more pages to cache. Pushing the payload out keeps leaves dense, so lookups touch fewer pages."
+    },
+    {
+     "q": "How do you delete a month of payloads without leaving gaps?",
+     "a": "If the side table is partitioned by month, drop the whole partition and the space returns at once. Row-by-row deletes only free offsets and leave fragmentation that needs vacuum, plus overflow pages that must be reclaimed later."
+    }
+   ]
+  },
+  {
+   "title": "Compressing a 3 TB audit table",
+   "concept": "Page-wise compression trade-offs",
+   "page": 132,
+   "situation": "A large government portal appends audit rows to one table that has grown to 3 TB in two years. Only the last 30 days are queried often; older months are read a few times a year for inquiries. Storage costs and backup windows keep rising, and the database CPU already runs at 60 percent at peak.",
+   "question": "How would you cut storage and backup time without slowing the live portal?",
+   "approaches": [
+    {
+     "name": "Page compression in place",
+     "how": "Turn on the engine's page-level compression for the table. Each page is compressed on flush and decompressed on load, so the application sees no change.",
+     "pros": "One setting; no code change; usually halves text-heavy data.",
+     "cons": "Extra CPU at peak; block padding limits savings when pages shrink only part of a block; recent hot data pays the CPU cost too.",
+     "seen_in": "MySQL InnoDB page compression, several commercial engines"
+    },
+    {
+     "name": "Compress records or columns",
+     "how": "Compress only the large text fields, either in the application or with column-level options, and keep page handling unchanged.",
+     "pros": "Targets the bytes that compress well; hot narrow columns stay raw.",
+     "cons": "Per-record CPU on reads; code changes; cannot compress across rows, so ratios are lower.",
+     "seen_in": "PostgreSQL compression of large values, application-side gzip (illustrative)"
+    },
+    {
+     "name": "Tier by age",
+     "how": "Partition by month. Keep the last 30 days uncompressed on fast storage, and move older partitions to compressed or archive tables or files that nobody writes to again.",
+     "pros": "Hot data pays no CPU; old data can be packed fully because it never changes.",
+     "cons": "More operations work: partition jobs, retention rules, and slower queries on cold data.",
+     "seen_in": "Time-series and log platforms commonly (illustrative)"
+    }
+   ],
+   "recommended": "Because only about 1 percent of the data is hot and CPU is already tight, compress by age. Leave current partitions raw. Compress or rebuild each partition once it closes, since a read-only partition can be packed full with no spare room, as in an immutable tree. Test one old partition first and measure real ratio and query time. If CPU had plenty of headroom and the table were small, plain page compression would be simpler.",
+   "follow_ups": [
+    {
+     "q": "Why might page compression save less than the ratio on a benchmark suggests?",
+     "a": "Because transfers happen in whole disk blocks. A page that compresses from 16 KB to 6 KB may still occupy a full block or two, so the space and read savings are less than the arithmetic says. Always measure on your own pages."
+    },
+    {
+     "q": "What should be true before you compress a partition?",
+     "a": "Nobody should still write to it, the closing step must have finished, and a verified copy must exist. Then the rebuild can fill pages completely, and you can compare row counts and checksums before dropping the old copy."
+    }
+   ]
+  },
+  {
+   "title": "Indexing long text keys",
+   "concept": "Overflow pages and key prefixes",
+   "page": 122,
+   "situation": "A directory table holds 3 crore learner and institution records and needs fast lookups by email address or website URL, which average 40 bytes but can reach 250 bytes. With 8 KB pages the team sees the index on this column is nearly as large as the table, and lookups are getting slower.",
+   "question": "How do you index these keys without a bloated, deep tree?",
+   "approaches": [
+    {
+     "name": "Index the column as it is",
+     "how": "Create a normal index on the text column. Long keys mean fewer entries per page, a lower fanout and more levels.",
+     "pros": "Simple, supports range and prefix queries.",
+     "cons": "Large index, deeper tree, more cache needed; very long keys may be trimmed or rejected by the engine.",
+     "seen_in": "Default in most relational databases"
+    },
+    {
+     "name": "Index a normalised hash",
+     "how": "Store a short hash of the lowercased value in a column and index that, then check the real value after the lookup. Equality lookups only.",
+     "pros": "Small fixed-size keys, high fanout, shallow tree.",
+     "cons": "No range or prefix search; a collision check is needed; one more column to keep right.",
+     "seen_in": "Hash-index and checksum-column patterns (illustrative)"
+    },
+    {
+     "name": "Index a prefix",
+     "how": "Index only the first 20 to 30 characters. Most values differ early, so the prefix narrows the search to a few rows and the engine checks the rest.",
+     "pros": "Much smaller; still supports some range queries.",
+     "cons": "Weak when many values share a prefix, such as a common domain or URL stem; the engine must still fetch rows to confirm.",
+     "seen_in": "MySQL prefix indexes; keys trimmed in node pages by many engines"
+    },
+    {
+     "name": "Surrogate ID plus lookup table",
+     "how": "Store each unique string once in a small table with an integer ID, and use the integer in the big table and its indexes.",
+     "pros": "Large tables carry only small integer keys.",
+     "cons": "Extra join and write path; the lookup table becomes a shared hot spot.",
+     "seen_in": "Dictionary or reference tables in warehouses (illustrative)"
+    }
+   ],
+   "recommended": "For emails, equality lookups dominate, so a hash of the lowercased value is the best fit: an 8-byte key lets a page hold several times more entries than a 40-byte one. For URLs, where people search by domain, a reversed-domain prefix works better because many URLs share a start. Reserve a surrogate table for values repeated across billions of rows. Measure index size and tree height before and after; if the table is under a few lakh rows, leave it alone.",
+   "follow_ups": [
+    {
+     "q": "Why does key length affect tree height?",
+     "a": "A page has fixed bytes, so longer keys mean fewer separators per node. Fewer children per node means more levels for the same row count. Each extra level can be one more page read on a cold lookup, so shorter keys pay off most when the index does not fit in memory."
+    },
+    {
+     "q": "What is the risk of hashing for lookups?",
+     "a": "Two different values can share a hash, so the query must compare the real value after the index lookup. And a hash cannot answer range or prefix questions, so if the product later needs a type-ahead search, you will need another structure."
+    }
+   ]
+  }
+ ],
+ "field_notes": [
+  {
+   "title": "The database file that never shrank",
+   "concept": "Fragmentation, vacuum and the freelist",
+   "page": 138,
+   "source": "Documented SQLite behaviour; widely reported by users (public docs)",
+   "what_happened": "A team purged most rows from a large SQLite database on an embedded device and expected the file to shrink. The file size stayed the same, and later inserts reused space quietly, but the device storage alert never cleared.",
+   "why": "Deleted pages go onto the freelist, to be reused inside the file; they are not returned to the operating system. Only a rewrite (the VACUUM command) or incremental auto-vacuum mode gives the space back, much as the chapter describes pages being rewritten and freed IDs being tracked.",
+   "fix": "Run a vacuum after big purges, or enable an auto-vacuum mode at creation time, and plan for the temporary extra disk space and time the rewrite needs.",
+   "lesson": "Free space inside a file is not free space on disk; plan the reclaim step."
+  },
+  {
+   "title": "Random keys and half-empty pages",
+   "concept": "Right-only appends",
+   "page": 130,
+   "source": "Vendor documentation on clustered indexes and common migration experience (public docs; figures from memory)",
+   "what_happened": "A team that switched a busy table's primary key from a counter to random identifiers saw the table and index grow noticeably larger for the same rows. Insert speed fell once the index no longer fitted in memory, and checkpoints wrote more pages than before.",
+   "why": "Random keys land in any leaf. Full leaves split in the middle, leaving two pages about half full, and the old halves are rarely refilled. Sequential keys fill the rightmost page nearly completely, which is why documentation for some engines quotes much higher fill for sequential inserts.",
+   "fix": "Move to a time-ordered ID, or keep the random ID as a secondary unique column, and rebuild the index from sorted data to recover density.",
+   "lesson": "Key order sets page fill; choose keys with the write pattern in mind."
+  },
+  {
+   "title": "Cleanup that fell behind and stopped writes",
+   "concept": "Fragmentation, vacuum and the freelist",
+   "page": 134,
+   "source": "Public postmortems of transaction-ID wraparound outages at an email-sending platform (2019) and others; details from memory",
+   "what_happened": "A busy PostgreSQL-backed service was taken offline for many hours. The database had refused writes to protect itself, and recovery needed a long, single-user cleanup of very large tables before service resumed.",
+   "why": "The database relies on background vacuum to freeze old row versions and recycle space. The vacuum workers could not keep up with a very high write rate on huge tables, and nobody had alarms on the age counter. This is the chapter's maintenance idea at its most extreme.",
+   "fix": "Teams now alert on the age of the oldest unfrozen transaction, tune vacuum to run more aggressively on hot tables, and partition large tables so each vacuum pass is smaller.",
+   "lesson": "Background cleanup is a production dependency; monitor it like a service."
+  },
+  {
+   "title": "One long report holds back all cleanup",
+   "concept": "Vacuum and multiversion cells",
+   "page": 136,
+   "source": "Common production pattern (illustrative)",
+   "what_happened": "A reporting query left running for hours on the primary database, and during that time a busy table kept growing even though rows were being deleted and updated. Vacuum ran but reclaimed little, and index size grew until queries slowed down.",
+   "why": "With multiversion concurrency, old cells must stay until no running transaction could still see them. The long transaction made every old version potentially visible, so garbage could not be collected and pages filled with dead cells.",
+   "fix": "Move long reports to a read replica or a snapshot, set a statement and idle-in-transaction timeout, and alert on the age of the oldest open transaction.",
+   "lesson": "A long-open transaction blocks garbage collection for the whole table."
+  }
+ ],
+ "qa": [
+  {
+   "level": "basic",
+   "q": "What is in a page header and why does it matter?",
+   "a": "It holds flags saying what the page is, the number of cells, and the lower and upper offsets that mark free space. Engines add things like a layout version, tree level or a rightmost pointer. Without it the engine could not append cells, find free space or tell what kind of page it just read.",
+   "page": 112
+  },
+  {
+   "level": "basic",
+   "q": "What does a magic number do?",
+   "a": "It is a fixed byte pattern in the header, such as the bytes for the word PAGE. On a read the engine compares the bytes with the expected value. A read at a wrong offset, or of the wrong kind or version of page, almost never matches. It is a cheap sanity check, not a guarantee that the contents are intact.",
+   "page": 113
+  },
+  {
+   "level": "basic",
+   "q": "Why do B-Trees sometimes keep sibling links?",
+   "a": "They let a scan hop from one leaf to the next without climbing to the parent and coming back down. That makes range scans cheap. The price is that a split or merge must also rewrite the neighbour's pointer, which is a page you otherwise would not touch, and in concurrent trees it may need another lock.",
+   "page": 114
+  },
+  {
+   "level": "basic",
+   "q": "Why does a node have one more pointer than keys?",
+   "a": "Keys are separators. N separators cut the key range into N+1 intervals, and each interval needs its own subtree pointer. The last pointer, for keys above the last separator, has no key beside it, so engines either store it separately, for example in the header, or add a high key to pair it.",
+   "page": 116
+  },
+  {
+   "level": "basic",
+   "q": "What is an overflow page and when is it used?",
+   "a": "Pages are fixed in size but values are not. If a value is too large to keep in the node, a capped slice stays in the node and the rest goes to chained overflow pages. The header holds the first overflow page ID, and each overflow page points to the next. It lets fixed pages carry big values.",
+   "page": 120
+  },
+  {
+   "level": "basic",
+   "q": "What does a delete physically do to a leaf page?",
+   "a": "Usually it only removes the cell's offset from the slot array. The bytes stay where they are, but nothing points to them, so they are garbage. That is fast, because nothing is zeroed or shifted, but it leaves scattered gaps that background vacuum has to deal with later.",
+   "page": 136
+  },
+  {
+   "level": "deeper",
+   "q": "Why does binary search in a slotted page need two reads per probe?",
+   "a": "Cells are stored in the order they arrived, so only the offset array is sorted. Each probe reads an offset from the array and then follows it to the cell to compare the key. For 200 keys that is about eight probes, so sixteen small reads, all in the same page and usually in cache.",
+   "page": 124
+  },
+  {
+   "level": "deeper",
+   "q": "When would you choose parent pointers over breadcrumbs?",
+   "a": "Parent pointers suit long-lived traversals, such as walking leaves without sibling links, because the path up is always there. They must be updated whenever separators move. Breadcrumbs cost nothing to maintain and suit short inserts and deletes, but the remembered path can go stale if another writer changed a parent meanwhile.",
+   "page": 126
+  },
+  {
+   "level": "deeper",
+   "q": "Why must the descent record breadcrumbs even if no split happens?",
+   "a": "You cannot know whether a leaf will overflow until you reach it, and by then the way back up is gone unless you recorded it. So every insert or delete pushes the node and child index at each level. It is a small in-memory stack, cheap compared with the page reads it accompanies.",
+   "page": 126
+  },
+  {
+   "level": "deeper",
+   "q": "How does rebalancing improve a B-Tree, and what does it cost?",
+   "a": "Instead of splitting a full node, you push some items into a less full sibling, and on delete you borrow rather than merge. That raises average fill and can keep the tree one level shorter, so lookups read fewer pages. The costs are extra logic, extra writes to siblings, and the parent separator must be fixed every time.",
+   "page": 128
+  },
+  {
+   "level": "deeper",
+   "q": "Why is right-only append a good idea for increasing keys?",
+   "a": "All inserts land in the rightmost leaf. A normal half-and-half split would leave the left page half empty for ever, because nothing is inserted there again. Allocating a fresh rightmost page instead leaves the old page full and the new one soon filling. PostgreSQL's fastpath also skips the descent by using a cached rightmost leaf.",
+   "page": 130
+  },
+  {
+   "level": "deeper",
+   "q": "Why is bulk loading faster than inserting rows one by one?",
+   "a": "With sorted input you write leaf pages full, left to right, and push each leaf's first key into parents. No splits or merges happen on disk, there is no repeated descent from the root, and memory only holds the parents of the leaf being filled. The result is also denser than an index grown by random inserts.",
+   "page": 131
+  },
+  {
+   "level": "deeper",
+   "q": "Why is a page's total free space not the same as usable space?",
+   "a": "A new cell needs one contiguous gap. After deletes and updates the free bytes are spread in small holes, so a page can have plenty free in total yet reject an insert. Fixing it means rewriting the page so live cells are packed in key order, which is what compaction does.",
+   "page": 136
+  },
+  {
+   "level": "senior",
+   "q": "Your enrolment table uses random UUID keys and inserts have slowed as it grew. How do you diagnose it?",
+   "a": "I would first compare index size with row count, because half-filled pages show up as an oversized index. Then check cache hit ratio and the number of pages dirtied per insert. If the index no longer fits in memory and writes are scattered, the key is the likely cause. The remedy is a time-ordered key, then a rebuild from sorted data.",
+   "page": 130
+  },
+  {
+   "level": "senior",
+   "q": "How would you decide between an in-database overflow, a side table and object storage for large values?",
+   "a": "I look at the size distribution, access pattern and retention. If values are mostly small with rare large ones, overflow is fine. If payloads dominate bytes and are rarely read, split them out so the main index stays dense. If most values are large or must be served as files, use object storage with a checksum, and plan for orphan cleanup.",
+   "page": 120
+  },
+  {
+   "level": "senior",
+   "q": "What would you monitor to be sure background vacuum is healthy?",
+   "a": "Dead-cell ratio per table and index, the age of the oldest open transaction, vacuum run duration and lag, free-space ratio, and file growth against live data. The long-open transaction is the classic blocker. I would alert before disk or the safety limits are reached, not after, and keep a manual compaction runbook for off-peak.",
+   "page": 136
+  },
+  {
+   "level": "senior",
+   "q": "What should you check before turning on page compression for a busy table?",
+   "a": "CPU headroom at peak, since every page load and flush now costs cycles, and the real ratio on your own data, not a benchmark. Also block padding, because a page that shrinks to a fraction of a block still reads a whole block. I would pilot on one partition and compare latency percentiles, not averages.",
+   "page": 132
+  },
+  {
+   "level": "senior",
+   "q": "How would you rebuild a heavily fragmented index on a live portal with no downtime?",
+   "a": "Build a fresh index beside the old one from a sorted scan, so it is written bottom-up and densely packed. Keep writes flowing during the build by catching up on changes that arrived meanwhile. Then switch the planner to the new index and drop the old one, which sends its pages to the freelist. Do it off-peak, and watch disk space and replication lag.",
+   "page": 131
+  },
+  {
+   "level": "senior",
+   "q": "A reviewer says a high-fanout, shallow tree makes key size irrelevant. How do you respond?",
+   "a": "Key size drives fanout directly. A page holds a fixed number of bytes, so longer keys mean fewer children per node and more levels for the same rows. One extra level costs a page read on every cold lookup and enlarges the cache needed. So shortening keys, with prefixes, hashes or surrogate IDs, can matter a lot at scale.",
+   "page": 122
   }
  ]
 }
