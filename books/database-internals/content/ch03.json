@@ -1,0 +1,838 @@
+{
+ "id": "ch03",
+ "title": "File Formats",
+ "pages": [
+  86,
+  110
+ ],
+ "minutes": 30,
+ "big_idea": "An on-disk structure is a carefully designed byte layout: fixed-size primitives, length-prefixed variable data, pages with headers, slotted cells that give stable references, versions and checksums. The key trick, the slotted page, sorts small pointers while cells stay where they land.",
+ "why_it_matters": "Every database engine, log, cache file and wire protocol needs these ideas. Design interviews on storage engines often probe page layout, free-space handling, format evolution and corruption detection.",
+ "eli5": "Think of a hostel register book. Each page has an index of line numbers at the top and the entries are written from the bottom up as people arrive. To read names in alphabetical order, you reorder only the index, not the entries. If someone leaves, you cross out the entry and later reuse the gap. Each page has a stamp that tells whether it was damaged, and the cover says which edition of the register it is.",
+ "walkthrough": [
+  {
+   "concept": "Disk is not memory",
+   "section": "Motivation",
+   "page": 87,
+   "explain": "Programs treat memory as a flat space reached by addresses, with an allocator hiding free space and fragmentation. Disk offers only reads and writes at file offsets, via system calls, and what comes back is raw bytes that must be turned into usable structures. So a database that keeps data on disk must design its own layout: where each thing sits, how to allocate and free, how to avoid fragmentation, and how to serialize quickly. The chapter views an on-disk B-Tree as a page management system: algorithms compose pages and place pointers between them. The same principles apply to any file format or network protocol.",
+   "example": "A browser can just build a list in memory. A database storing that list on disk must decide how many bytes each item takes and where the next one starts.",
+   "pitfall": "Assuming the filesystem solves layout; it only gives you blocks and offsets.",
+   "remember": "On disk you design layout, allocation and fragmentation yourself; memory hides all three."
+  },
+  {
+   "concept": "Primitive types and endianness",
+   "section": "Binary Encoding",
+   "page": 90,
+   "explain": "Every record is built from primitives: bytes, 2-byte shorts, 4-byte ints, 8-byte longs and IEEE 754 floats. Numbers larger than one byte can be ordered two ways. Big-endian writes the most significant byte first; little-endian writes the least significant byte first. The writer and the reader must agree, otherwise a value is silently decoded as a different number. Floats store sign, exponent and fraction, so they are approximations. Disks and networks carry only bytes, so records are serialized on write and deserialized on read. Engines such as RocksDB include code that checks platform byte order and reverses bytes when needed.",
+   "example": "0xAABBCCDD is stored as AA BB CC DD in big-endian and DD CC BB AA in little-endian.",
+   "diagram": "value 0xAABBCCDD\naddress:   a   a+1  a+2  a+3\nbig:       AA   BB   CC   DD\nlittle:    DD   CC   BB   AA",
+   "pitfall": "Forgetting that files moved between machines may carry a different byte order than the reader expects.",
+   "remember": "Writer and reader must use the same byte order, or numbers decode wrongly."
+  },
+  {
+   "concept": "Strings and variable-size data",
+   "section": "Strings and Variable-Size Data",
+   "page": 92,
+   "explain": "Fixed-size primitives are easy to place; strings and arrays are not, since their length varies. The common solution is to write the length first and the data after it, known as a Pascal or UCSD string. The reader reads the length, then slices exactly that many bytes. Length lookup is constant time, and the bytes can be handed straight to a string constructor. The alternative, a null terminator, forces a scan to find the end and makes the length unknown until then. The same length-then-data pattern works for any array of fixed-size items.",
+   "example": "The name 'Asha' becomes 00 04 followed by the four bytes of Asha.",
+   "pitfall": "Using a length field too small for the data, such as 2 bytes for something that may exceed 65,535 bytes.",
+   "remember": "Variable-size data is stored as a length followed by that many bytes."
+  },
+  {
+   "concept": "Bit-packed booleans, enums, flags",
+   "section": "Bit-Packed Data",
+   "page": 93,
+   "explain": "A boolean needs one bit, so spending a byte per boolean wastes space; eight can share one byte. Enums store one of a few mutually exclusive choices as a small integer, such as a node type of root, internal or leaf. Flags combine the two ideas: several independent yes-or-no properties, each owning one bit, so they can be on together. Masks must be powers of two so each has a single bit set. Set a flag with OR, clear it with AND and the negated mask, and test it by ANDing with the mask and comparing to zero.",
+   "example": "A page header byte could carry: is-leaf = bit 0, variable-size values = bit 1, has-overflow-pages = bit 2.",
+   "diagram": "flags byte:  0000 0101\n bit0 IS_LEAF    = 1\n bit1 VARIABLE   = 0\n bit2 OVERFLOW   = 1\nset:   flags |= mask\nclear: flags &= ~mask\ntest:  (flags & mask) != 0",
+   "pitfall": "Using non-power-of-two mask values, which overlap bits and corrupt other flags.",
+   "remember": "Flags pack independent options into single bits using OR, AND and masks."
+  },
+  {
+   "concept": "File layout: header, pages, trailer",
+   "section": "General Principles",
+   "page": 95,
+   "explain": "Designing a format starts with addressing: is the file split into equal pages, each one or more blocks? In-place update structures prefer equal pages because reads and writes become simple; append-only ones also write page by page as buffers fill. A fixed-size header, and sometimes a trailer, carry facts needed quickly or needed to decode the rest. With a fixed schema, fields are known by position, so names are not repeated. Within a record, put fixed-size fields first; variable-size ones follow, and storing their offsets and lengths in the fixed part lets you jump to any of them directly. Structures nest: fields, cells, pages, sections, regions.",
+   "example": "An employee record holds id, tax number, date and name lengths first, then first and last name bytes.",
+   "diagram": "+--------+--------+--------+-----+--------+---------+\n| header | page 0 | page 1 | ... | page n | trailer |\n+--------+--------+--------+-----+--------+---------+\nrecord: [fixed fields + lengths][variable bytes ...]",
+   "pitfall": "Making readers sum many variable lengths to find one field when offsets could be stored.",
+   "remember": "Fixed header, equal pages, optional trailer; fixed fields first, variable fields after."
+  },
+  {
+   "concept": "Why slotted pages exist",
+   "section": "Page Structure and Slotted Pages",
+   "page": 98,
+   "explain": "Pages are fixed-size units, usually 4 to 16 KB, holding a B-Tree node. The textbook layout simply concatenates key, value and pointer triples. That is simple, but inserting in the middle shifts everything, and it cannot hold variable-size records efficiently. Variable-size records bring a free-space problem: a freed hole of size m rarely fits a new record exactly, so space is lost. Cutting pages into fixed segments wastes the rest of a segment. The slotted page fixes this with two regions: a pointer array on one side and cells on the other. Removing or reordering touches only pointers, space is reclaimed by rewriting the page, and outsiders use slot IDs.",
+   "example": "PostgreSQL uses this style of page for table data.",
+   "diagram": "+--------+---------------+-------------+-----------+\n| header | pointers ->   | free space  | <- cells  |\n+--------+---------------+-------------+-----------+\n ptr[0] -> cell C        (cells sit in arrival order)\n ptr[1] -> cell B",
+   "pitfall": "Thinking cell order in memory equals key order; only the pointer order is sorted.",
+   "remember": "Slotted pages separate sorted pointers from freely placed cells to handle variable-size records."
+  },
+  {
+   "concept": "Cell layout: key and key-value cells",
+   "section": "Cell Layout",
+   "page": 101,
+   "explain": "A cell is the unit inside a page. Key cells, used in internal nodes, hold a separator key and the ID of a child page. Key-value cells, used in leaves, hold the key and the data record. Cells in one page are kept uniform, so the page header describes them once instead of each cell repeating its shape. A variable-size cell begins with a fixed header (flags and sizes), then the key bytes, then the value bytes. Fixed fields at static offsets are cheap to read, and only the variable part needs arithmetic. Child references are page IDs, translated to file offsets by a lookup, while cell offsets are page-local and can use small integers.",
+   "example": "Key cell: key_size (4 bytes), page_id (4 bytes), key bytes.",
+   "diagram": "key cell:\n| key_size | page_id | key bytes |\nkey-value cell:\n| flags | key_size | value_size | key | record |",
+   "pitfall": "Confusing a page ID (file-level, via lookup) with a cell offset (inside one page).",
+   "remember": "Internal cells hold key plus child page ID; leaf cells hold key plus record."
+  },
+  {
+   "concept": "Inserting into a slotted page",
+   "section": "Combining Cells into Slotted Pages",
+   "page": 103,
+   "explain": "Pointers start at the left of the page and grow rightwards; cells are appended from the right end and grow leftwards. A new cell goes at the boundary of the free space, so no existing cell moves on insert, update or delete. To keep keys searchable by binary search, the pointer array is kept in key order. Adding Ron after Tom and Leslie places Ron's cell physically last, but its pointer is slotted between Leslie and Tom, shifting the later pointers by one. Cheap pointer shifts replace expensive cell moves, since pointers are small.",
+   "example": "Insert order Tom, Leslie, Ron gives logical order Leslie, Ron, Tom while the cells stay as inserted.",
+   "diagram": "insert Tom, Leslie, Ron\nptrs:  [Leslie][Ron][Tom] ->    free    <- cells\ncells (right to left): Tom, Leslie, Ron\nbinary search runs over ptrs, not over cells",
+   "pitfall": "Expecting a binary search over the cells themselves; it runs on the sorted pointers.",
+   "remember": "Cells land wherever there is space; sorted pointers give the key order."
+  },
+  {
+   "concept": "Free space, fragmentation, overflow",
+   "section": "Managing Variable-Size Data",
+   "page": 105,
+   "explain": "Deleting need not erase or shift cells. The cell is marked deleted, and an in-memory availability list records the offset and size of each freed segment. A new cell first looks for a segment where it fits. First fit takes the first adequate hole but may leave a remainder too small to ever reuse; best fit picks the hole leaving the smallest remainder. SQLite calls the holes freeblocks, keeps a pointer to the first one in the header, and tracks total free bytes. If no single hole fits but total free bytes do, live cells are rewritten to defragment the page. If still too small, an overflow page is used.",
+   "example": "Three deleted 20-byte holes cannot take a 50-byte cell until defragmentation merges them.",
+   "pitfall": "Assuming free bytes in a page can always be used; they may be scattered in useless holes.",
+   "remember": "Deletes leave holes; defragment when total space suffices, overflow when it does not."
+  },
+  {
+   "concept": "Versioning file formats",
+   "section": "Versioning",
+   "page": 107,
+   "explain": "Storage formats change as features arrive and bugs are fixed, yet old files remain on disk. An engine therefore supports the current format plus legacy ones, and first has to learn which version a file uses. Options: put a version prefix in the file name, as Cassandra does; store it in a separate file, as PostgreSQL does; or put it in the file header, in which case that header part must be encoded identically in every version. Some formats use magic numbers. Once the version is known, a version-specific reader interprets the rest.",
+   "example": "A Cassandra 4.0 data file name starts with the na prefix; 3.0 files use ma.",
+   "pitfall": "Changing the header encoding so that old readers cannot even find the version field.",
+   "remember": "Record the version where any reader can find it, then pick a matching reader."
+  },
+  {
+   "concept": "Checksums and CRCs for corruption",
+   "section": "Checksumming",
+   "page": 108,
+   "explain": "Disks and software can corrupt data. To avoid spreading bad data, compute a small number from the content when writing, store it, and recompute on read; a mismatch means corruption and the data must be discarded. Plain checksums (sum or XOR) are weak and can miss multi-bit damage. CRCs use polynomial division and catch burst errors, where consecutive bits are damaged, a common failure pattern. Neither is meant to prove tampering; use cryptographic hashes for that. Checksums are normally kept per page in the page header, so one bad page does not force discarding the whole file.",
+   "example": "A page whose stored CRC differs from the recomputed one is rejected and recovered from elsewhere (illustrative).",
+   "pitfall": "Using CRC as a security signature; an attacker can forge matching data.",
+   "remember": "Store a checksum with each page and verify it on every read."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Pascal strings vs null-terminated strings",
+   "page": 92,
+   "options": [
+    {
+     "name": "Length prefix (Pascal)",
+     "good": "Constant-time length; direct slicing",
+     "bad": "Needs a length field, which limits maximum size",
+     "use_when": "Binary storage formats with arbitrary bytes"
+    },
+    {
+     "name": "Null-terminated",
+     "good": "No length field to store",
+     "bad": "Length needs a scan; data cannot contain the terminator",
+     "use_when": "Simple text where scanning is acceptable"
+    }
+   ]
+  },
+  {
+   "topic": "First fit vs best fit for reusing freed space",
+   "page": 105,
+   "options": [
+    {
+     "name": "First fit",
+     "good": "Fast: stops at the first adequate hole",
+     "bad": "May leave remainders too small to reuse",
+     "use_when": "Insert speed matters more than perfect packing"
+    },
+    {
+     "name": "Best fit",
+     "good": "Leaves the smallest remainder, less waste",
+     "bad": "Has to examine more holes",
+     "use_when": "Space is tight and pages are scarce"
+    }
+   ]
+  },
+  {
+   "topic": "Checksum vs CRC vs cryptographic hash",
+   "page": 108,
+   "options": [
+    {
+     "name": "Simple checksum",
+     "good": "Very cheap to compute",
+     "bad": "Misses multibit errors",
+     "use_when": "Light sanity checks"
+    },
+    {
+     "name": "CRC",
+     "good": "Detects burst errors well",
+     "bad": "Does not resist deliberate tampering",
+     "use_when": "Detecting accidental corruption in pages"
+    },
+    {
+     "name": "Cryptographic hash",
+     "good": "Resists intentional changes",
+     "bad": "Costlier to compute",
+     "use_when": "Proving data was not altered by an attacker"
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Endianness",
+   "meaning": "Order in which the bytes of a multibyte number are stored: most-significant first (big) or least-significant first (little).",
+   "page": 90
+  },
+  {
+   "term": "Serialization",
+   "meaning": "Converting a record into a sequence of bytes that can be stored or sent and later reconstructed.",
+   "page": 91
+  },
+  {
+   "term": "Pascal string",
+   "meaning": "A string stored as a length prefix followed by that many data bytes.",
+   "page": 92
+  },
+  {
+   "term": "Bit-packing",
+   "meaning": "Storing several small values, such as booleans, in single bits of one byte or word.",
+   "page": 93
+  },
+  {
+   "term": "Enum",
+   "meaning": "Integer-coded choice among a small fixed set of mutually exclusive values.",
+   "page": 93
+  },
+  {
+   "term": "Flags",
+   "meaning": "Independent on/off options, each stored in one bit and manipulated with bit masks.",
+   "page": 93
+  },
+  {
+   "term": "Page",
+   "meaning": "Fixed-size unit of a database file, typically 4 to 16 KB, read and written as a whole.",
+   "page": 97
+  },
+  {
+   "term": "Slotted page",
+   "meaning": "Page with a pointer array on one side and variable-size cells on the other.",
+   "page": 98
+  },
+  {
+   "term": "Cell",
+   "meaning": "A unit inside a page holding a key and a child page ID or a key and a record.",
+   "page": 101
+  },
+  {
+   "term": "Availability list",
+   "meaning": "In-memory list of offsets and sizes of freed segments inside a page.",
+   "page": 105
+  },
+  {
+   "term": "Defragmentation",
+   "meaning": "Rewriting live cells of a page contiguously to merge scattered free space.",
+   "page": 106
+  },
+  {
+   "term": "Overflow page",
+   "meaning": "Extra page holding data that does not fit in the main page.",
+   "page": 106
+  },
+  {
+   "term": "Magic number",
+   "meaning": "Fixed value in a file used to identify its format or version.",
+   "page": 107
+  },
+  {
+   "term": "Checksum",
+   "meaning": "Small value derived from data to detect corruption; simple ones are weak against multibit errors.",
+   "page": 108
+  },
+  {
+   "term": "CRC",
+   "meaning": "Cyclic redundancy check: polynomial-based code that detects burst errors, not tampering.",
+   "page": 108
+  },
+  {
+   "term": "Header and trailer",
+   "meaning": "Fixed-size areas at the start and end of a file holding quickly needed information.",
+   "page": 95
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "Why must on-disk structures be designed differently from in-memory ones?",
+   "back": "Memory is reached through transparent virtual addresses, but disk is read and written at file offsets with system calls, and bytes must be converted to usable structures. Layout, allocation and fragmentation become your job.",
+   "page": 86,
+   "tag": "basics"
+  },
+  {
+   "type": "basic",
+   "front": "Who handles allocation and fragmentation on disk, compared with memory?",
+   "back": "The storage engine itself. In memory, an allocator and pointers hide the problem; on disk there is only read and write, so the engine tracks free space and defragments.",
+   "page": 87,
+   "tag": "basics"
+  },
+  {
+   "type": "cloze",
+   "text": "Big-endian puts the {{c1::most-significant}} byte at the lowest address; little-endian starts with the {{c2::least-significant}} byte.",
+   "page": 90,
+   "tag": "encoding"
+  },
+  {
+   "type": "basic",
+   "front": "What goes wrong if the writer and reader disagree on endianness?",
+   "back": "Multibyte numbers are decoded with bytes reversed, giving a wrong value silently. Example: 0xAABBCCDD read the other way becomes 0xDDCCBBAA.",
+   "page": 90,
+   "tag": "encoding"
+  },
+  {
+   "type": "basic",
+   "front": "What is serialization, and why is it needed?",
+   "back": "Converting a record into an interpretable byte sequence. Disks and networks carry only bytes, so records must be serialized to write or send, and deserialized to use.",
+   "page": 91,
+   "tag": "encoding"
+  },
+  {
+   "type": "basic",
+   "front": "Why is a floating-point value only an approximation?",
+   "back": "It is stored as sign, exponent and fraction bits (IEEE 754), so many decimal numbers cannot be represented exactly in binary.",
+   "page": 91,
+   "tag": "encoding"
+  },
+  {
+   "type": "basic",
+   "front": "How is a variable-size string stored in a Pascal-style layout?",
+   "back": "A length prefix (for example 2 bytes) followed by that many data bytes. The reader learns the size first, then slices exactly that much.",
+   "page": 92,
+   "tag": "strings"
+  },
+  {
+   "type": "basic",
+   "front": "Pascal string vs null-terminated string: which gives constant-time length and why?",
+   "back": "Pascal. The length is stored up front. A null-terminated string must be scanned byte by byte until the terminator is found.",
+   "page": 92,
+   "tag": "strings"
+  },
+  {
+   "type": "cloze",
+   "text": "A Pascal string is a {{c1::length}} field followed by the {{c2::data bytes}}.",
+   "page": 92,
+   "tag": "strings"
+  },
+  {
+   "type": "basic",
+   "front": "Why pack booleans into bits instead of one byte each?",
+   "back": "A boolean needs one bit; a whole byte wastes seven. Eight booleans fit in one byte, using bit masks to read and write them.",
+   "page": 93,
+   "tag": "bits"
+  },
+  {
+   "type": "basic",
+   "front": "Enum vs flags: what is the difference?",
+   "back": "An enum holds one of several mutually exclusive values (node type: root, internal, leaf). Flags are independent on/off options packed as bits, so several can be set together.",
+   "page": 93,
+   "tag": "bits"
+  },
+  {
+   "type": "cloze",
+   "text": "Flag masks must be {{c1::powers of two}} because each has exactly one bit set.",
+   "page": 93,
+   "tag": "bits"
+  },
+  {
+   "type": "basic",
+   "front": "Which bit operations set, clear and test a flag?",
+   "back": "Set with OR and the mask; clear with AND and the negated mask; test by ANDing with the mask and comparing to zero.",
+   "page": 94,
+   "tag": "bits"
+  },
+  {
+   "type": "basic",
+   "front": "What do a file header and trailer hold?",
+   "back": "Small fixed-size auxiliary information needed quickly or to decode the rest, such as version, layout details or a lookup table of part offsets.",
+   "page": 95,
+   "tag": "layout"
+  },
+  {
+   "type": "basic",
+   "front": "Why do fixed schemas shrink on-disk data?",
+   "back": "Fields are identified by position and type, so field names are not repeated in every record.",
+   "page": 95,
+   "tag": "layout"
+  },
+  {
+   "type": "basic",
+   "front": "In a record with variable-size fields, why store offset and length in the fixed area?",
+   "back": "Any variable field can then be found directly, without adding up the sizes of all earlier variable fields.",
+   "page": 96,
+   "tag": "layout"
+  },
+  {
+   "type": "basic",
+   "front": "Why are nodes and pages used almost interchangeably for B-Trees?",
+   "back": "Each node occupies one page (or a few linked pages), so node, page and sometimes block name the same unit.",
+   "page": 97,
+   "tag": "pages"
+  },
+  {
+   "type": "basic",
+   "front": "What two weaknesses does the original concatenated key-value-pointer page have?",
+   "back": "Inserting anywhere but the right end forces elements to shift, and it works only for fixed-size records, not variable-size ones.",
+   "page": 97,
+   "tag": "pages"
+  },
+  {
+   "type": "basic",
+   "front": "What three needs push us towards slotted pages?",
+   "back": "Store variable-size records with little overhead, reclaim space of deleted records, and let outsiders refer to a record without knowing its exact position.",
+   "page": 98,
+   "tag": "slotted"
+  },
+  {
+   "type": "basic",
+   "front": "How is a slotted page arranged?",
+   "back": "A fixed header, an array of pointers (offsets) growing from one side, and the cells themselves growing from the opposite side, with free space in between.",
+   "page": 98,
+   "tag": "slotted"
+  },
+  {
+   "type": "basic",
+   "front": "Why are slotted-page records referred to by slot ID?",
+   "back": "The cell may move during defragmentation, but its pointer slot stays. Outside references to the slot ID remain valid.",
+   "page": 100,
+   "tag": "slotted"
+  },
+  {
+   "type": "cloze",
+   "text": "In a slotted page, only the {{c1::pointers}} are re-sorted to keep key order; the cells stay in {{c2::insertion}} order.",
+   "page": 103,
+   "tag": "slotted"
+  },
+  {
+   "type": "basic",
+   "front": "Why store only a page ID, not a file offset, in a key cell?",
+   "back": "Pages have fixed size and a lookup translates ID to file offset. Small IDs keep cells compact, and the page can be relocated without rewriting references.",
+   "page": 101,
+   "tag": "cells"
+  },
+  {
+   "type": "basic",
+   "front": "Why does a page keep cells uniform (all fixed or all variable)?",
+   "back": "Metadata describing cell shape is then stored once in the page header instead of repeated in every cell.",
+   "page": 101,
+   "tag": "cells"
+  },
+  {
+   "type": "basic",
+   "front": "How do you locate the value in a key-value cell?",
+   "back": "Skip the fixed header, skip key_size bytes of key, then read value_size bytes.",
+   "page": 102,
+   "tag": "cells"
+  },
+  {
+   "type": "basic",
+   "front": "What does the availability list track, and where does it live?",
+   "back": "Offsets and sizes of freed cell segments in a page. It is kept in memory so new cells can reuse freed space without moving others.",
+   "page": 105,
+   "tag": "free-space"
+  },
+  {
+   "type": "basic",
+   "front": "First fit vs best fit for reusing a freed segment?",
+   "back": "First fit takes the first segment that is big enough and may leave an unusably small remainder. Best fit picks the one leaving the smallest remainder.",
+   "page": 105,
+   "tag": "free-space"
+  },
+  {
+   "type": "basic",
+   "front": "What happens when a new cell fits no single free segment?",
+   "back": "If total free bytes suffice, live cells are rewritten to defragment the page. If even that is not enough, an overflow page is created.",
+   "page": 106,
+   "tag": "free-space"
+  },
+  {
+   "type": "basic",
+   "front": "Name three places a file format version can be recorded.",
+   "back": "In the file name (version prefix), in a separate version file, or in the header, whose own encoding must stay stable across versions.",
+   "page": 107,
+   "tag": "versioning"
+  },
+  {
+   "type": "basic",
+   "front": "Why must a storage engine support more than one file format version?",
+   "back": "Formats evolve, but existing files must still be readable. The engine finds the version first, then uses a version-specific reader.",
+   "page": 107,
+   "tag": "versioning"
+  },
+  {
+   "type": "basic",
+   "front": "Checksum vs CRC: which finds burst errors?",
+   "back": "CRC, using polynomial division, detects multi-bit and consecutive-bit damage. Simple checksums (sum or XOR) are weaker and may miss multi-bit corruption.",
+   "page": 108,
+   "tag": "checksum"
+  },
+  {
+   "type": "basic",
+   "front": "Can a CRC prove that data was not maliciously altered?",
+   "back": "No. CRCs guard against accidental damage only; an attacker can adjust data to match. Use strong cryptographic hashes for tamper detection.",
+   "page": 108,
+   "tag": "checksum"
+  },
+  {
+   "type": "cloze",
+   "text": "Page checksums are stored in the page {{c1::header}}, so one bad page does not force discarding the {{c2::whole file}}.",
+   "page": 108,
+   "tag": "checksum"
+  },
+  {
+   "type": "basic",
+   "front": "Describe the checksum write and read routine.",
+   "back": "On write, compute the checksum of the data and store it with it. On read, recompute and compare; a mismatch means corruption and the data must not be used.",
+   "page": 108,
+   "tag": "checksum"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "Explain how a slotted page keeps keys searchable by binary search although cells are written in arrival order.",
+   "hint": "Which part gets sorted?",
+   "answer": "Cells are appended at the free-space boundary in insertion order and never move on insert. The pointer array holds each cell's offset and is kept in key order: on insert, pointers after the insertion point shift by one slot. Binary search runs over the pointer array and follows each pointer to compare the key. Shifting small pointers is far cheaper than moving variable-size cells, and slot IDs outside the page stay valid.",
+   "page": 103
+  },
+  {
+   "level": "recall",
+   "q": "List three ways to record a file's format version and one risk of the header method.",
+   "hint": "Name, separate file, header.",
+   "answer": "The version can be a prefix in the file name, as Cassandra does; it can be a separate file, as PostgreSQL does with PG_VERSION; or it can live in the file header. The risk with the header method is that the part holding the version must keep the same encoding across all versions. Otherwise an older or newer reader cannot even read the version field to choose the right decoder.",
+   "page": 107
+  },
+  {
+   "level": "apply",
+   "q": "A 4-byte integer 0x0000012C is written by a big-endian machine and read by a little-endian one without conversion. What value results?",
+   "hint": "Reverse the four bytes.",
+   "answer": "Big-endian bytes are 00 00 01 2C. Read as little-endian, the first byte is least significant, giving 0x2C010000, which is 738,263,040 in decimal rather than 300. Nothing fails loudly; the number is simply wrong. The fix is to fix one byte order in the file format spec and convert at both ends.",
+   "page": 90
+  },
+  {
+   "level": "apply",
+   "q": "Page flags: IS_LEAF=0x01, VARIABLE=0x02, OVERFLOW=0x04. The byte is 0x05. Which flags are set, and what is it after clearing OVERFLOW and setting VARIABLE?",
+   "hint": "Binary 0101.",
+   "answer": "0x05 is 0101 in binary, so IS_LEAF and OVERFLOW are set. Clearing OVERFLOW uses AND with the negated mask, giving 0001. Setting VARIABLE uses OR with 0x02, giving 0011, which is 0x03: IS_LEAF and VARIABLE set. Test any flag by ANDing with its mask and checking for non-zero.",
+   "page": 94
+  },
+  {
+   "level": "apply",
+   "q": "A page has 100 free bytes in total, split into holes of 40, 35 and 25 bytes. A 60-byte cell arrives. What does the engine do, and what if a 130-byte cell arrives instead?",
+   "hint": "Total free bytes versus consecutive bytes.",
+   "answer": "No single hole holds 60 bytes, but total free space does, so the engine defragments: it rewrites the live cells contiguously, leaving one 100-byte region, and then places the cell. For a 130-byte cell even defragmentation cannot help, so the data goes to an overflow page linked from the main page.",
+   "page": 106
+  },
+  {
+   "level": "design",
+   "q": "Design a binary page format for a ledger of payment entries (id, amount, timestamp, narration up to 500 bytes). Cover header, cell layout, versioning and corruption detection.",
+   "hint": "Think header fields, slotted pointers, checksum.",
+   "answer": "Use fixed 8 KB pages. Header: magic number, format version, page ID, flags, cell count, free-space start, free bytes, and CRC32 of the page. Cells: fixed part first (id 8 bytes, amount 8 bytes as integer paise, timestamp 8 bytes, narration length 2 bytes), then narration bytes, all big-endian. Cell pointers grow from the header, cells from the end; deletion marks holes in an availability list. Keep the version in an unchanging first 16 bytes. Verify the CRC on every read.",
+   "page": 95
+  },
+  {
+   "level": "design",
+   "q": "A learning portal stores per-learner progress cells of varying size. Propose a page design that supports updates without breaking references held in other tables.",
+   "hint": "What do outside references point to?",
+   "answer": "Use slotted pages. Other tables store (page ID, slot ID), never a byte offset. A progress update that grows a cell is written into free space or a hole, and only the slot's pointer changes, so references stay valid. Keep a header with free bytes and a pointer to the first free segment; defragment when scattered space adds up; use overflow pages for very large cells. Add a per-page CRC so a damaged page is detected and only that page restored from backup.",
+   "page": 98
+  },
+  {
+   "level": "design",
+   "q": "Your team must change a file format used by millions of existing files. How do you roll out the new version safely?",
+   "hint": "Detect, read both, convert.",
+   "answer": "Make the version discoverable in a stable header region or file name. Ship readers that handle both old and new versions first, then writers of the new version, so rollback stays possible. Keep a test corpus of old files and read them in CI. Convert lazily on rewrite or with a background job, with checksums verified before and after. Record the version in each file so mixed fleets can be inspected.",
+   "page": 107
+  }
+ ],
+ "quiz": [
+  {
+   "q": "Which statement about big- and little-endian order is correct?",
+   "options": [
+    "Little-endian stores the most significant byte at the lowest address",
+    "Big-endian stores the most significant byte at the lowest address",
+    "Byte order only matters for strings",
+    "Byte order is automatically fixed by the disk"
+   ],
+   "answer": 1,
+   "why": "Big-endian starts with the most significant byte. Writer and reader must agree for any multibyte number.",
+   "page": 90
+  },
+  {
+   "q": "Why does a Pascal-style string beat a null-terminated string for storage formats?",
+   "options": [
+    "It uses less space for every string",
+    "It supports any character set",
+    "Its length is known immediately and data can be sliced directly",
+    "It needs no length field"
+   ],
+   "answer": 2,
+   "why": "The length prefix gives constant-time length and exact slicing; a terminator forces a scan.",
+   "page": 92
+  },
+  {
+   "q": "Why must flag masks be powers of two?",
+   "options": [
+    "Computers cannot store other numbers",
+    "Each flag then occupies its own single bit",
+    "It makes the file smaller",
+    "It allows the flags to be mutually exclusive"
+   ],
+   "answer": 1,
+   "why": "A power of two has exactly one set bit, so flags do not overlap.",
+   "page": 93
+  },
+  {
+   "q": "In a slotted page, what is re-sorted when keys are inserted out of order?",
+   "options": [
+    "The cells",
+    "The page header",
+    "The pointer array",
+    "The whole page is rewritten"
+   ],
+   "answer": 2,
+   "why": "Cells stay where appended; only the small pointer array is kept in key order.",
+   "page": 103
+  },
+  {
+   "q": "What do other pages or tables hold to refer to a record in a slotted page?",
+   "options": [
+    "Its exact byte offset in the file",
+    "Its slot ID within a page",
+    "A checksum of its content",
+    "A copy of the key"
+   ],
+   "answer": 1,
+   "why": "Slot IDs let the engine move cells inside the page without breaking outside references.",
+   "page": 100
+  },
+  {
+   "q": "A page has enough total free bytes for a new cell, but only in scattered holes. What happens?",
+   "options": [
+    "The insert fails with an error",
+    "An overflow page is always created",
+    "Live cells are rewritten to defragment, then the cell is placed",
+    "The smallest cell is deleted"
+   ],
+   "answer": 2,
+   "why": "Defragmentation merges holes; overflow pages are for when even that is not enough.",
+   "page": 106
+  },
+  {
+   "q": "Which is a key difference between best fit and first fit?",
+   "options": [
+    "Best fit picks the hole leaving the smallest remainder",
+    "First fit scans the whole page",
+    "Best fit never leaves holes",
+    "First fit moves cells"
+   ],
+   "answer": 0,
+   "why": "Best fit minimises the leftover; first fit takes the first adequate hole and may waste more.",
+   "page": 105
+  },
+  {
+   "q": "Why store a version in a file header's unchanging part?",
+   "options": [
+    "So the header can be compressed",
+    "So checksums are not needed",
+    "So any reader can find the version before decoding anything else",
+    "So old files can be deleted"
+   ],
+   "answer": 2,
+   "why": "A reader must learn the version first, so that field's encoding cannot change.",
+   "page": 107
+  },
+  {
+   "q": "Which is true of CRC checksums?",
+   "options": [
+    "They prove the data was not tampered with",
+    "They are the same as cryptographic hashes",
+    "They can fix corrupted bits",
+    "They detect burst errors from accidental damage"
+   ],
+   "answer": 3,
+   "why": "CRCs catch accidental multi-bit damage but are not security tools and cannot repair data.",
+   "page": 108
+  },
+  {
+   "q": "Why are checksums usually kept per page, not per file?",
+   "options": [
+    "Files cannot be checksummed",
+    "A bad page is detected and isolated without discarding the entire file",
+    "Pages are always tiny",
+    "Per-file checksums are cryptographic"
+   ],
+   "answer": 1,
+   "why": "Small units give robust checks, and damage in one page does not condemn the file.",
+   "page": 108
+  }
+ ],
+ "quick_revision": [
+  "Disk is reached via file offsets and system calls; layout, allocation and fragmentation are the engine's job.",
+  "Serialization turns records into bytes; deserialization reverses it; both ends must agree on the format.",
+  "Big-endian stores the most significant byte first; little-endian the least; a mismatch silently misreads numbers.",
+  "Floats (IEEE 754) store sign, exponent and fraction and are approximations.",
+  "Pascal strings store a length first, then the data; reading the length is constant time.",
+  "Booleans are bit-packed; enums hold one of several choices; flags are independent bits.",
+  "Set a flag with OR, clear with AND and negated mask, test with AND against zero.",
+  "A file has a fixed header, equal-size pages and sometimes a trailer.",
+  "Put fixed-size fields first; store offsets and lengths so variable fields can be located directly.",
+  "Pages are typically 4 to 16 KB; in B-Trees node and page mean about the same.",
+  "Plain concatenated pages need shifting on insert and cannot hold variable records well.",
+  "Slotted pages hold header, pointer array and cells growing from opposite ends.",
+  "Only pointers are re-sorted; cells stay in insertion order; slot IDs stay stable for outsiders.",
+  "Key cells hold separator key and child page ID; key-value cells hold key and record.",
+  "Page IDs map to file offsets; cell offsets are page-local and small.",
+  "Deleted cells become holes in an availability list; first fit and best fit pick holes.",
+  "Defragment when total space suffices; use an overflow page when it does not.",
+  "Record the format version in a file name, separate file or stable header.",
+  "Checksums per page detect corruption; CRCs catch bursts; neither proves tampering."
+ ],
+ "handson": [
+  {
+   "title": "Endianness, length-prefixed strings and flags",
+   "concept": "Binary encoding",
+   "page": 90,
+   "goal": "See how the same number becomes different bytes and how strings and flags are encoded.",
+   "lang": "python",
+   "code": "import struct\nv = 0xAABBCCDD\nprint(\"big   \", struct.pack(\">I\", v).hex())\nprint(\"little\", struct.pack(\"<I\", v).hex())\nprint(\"misread\", hex(struct.unpack(\"<I\", struct.pack(\">I\", v))[0]))\n\ndef pascal(s):\n    b = s.encode()\n    return struct.pack(\">H\", len(b)) + b\n\ndef read_pascal(buf, off):\n    (n,) = struct.unpack_from(\">H\", buf, off)\n    return buf[off + 2:off + 2 + n].decode(), off + 2 + n\n\nrec = pascal(\"Asha\") + pascal(\"Rao\")\nprint(rec.hex())\nfirst, nxt = read_pascal(rec, 0)\nlast, _ = read_pascal(rec, nxt)\nprint(first, last)\n\nIS_LEAF, VARIABLE, OVERFLOW = 0x01, 0x02, 0x04\nflags = 0\nflags |= IS_LEAF\nflags |= OVERFLOW\nprint(bin(flags), bool(flags & VARIABLE), bool(flags & OVERFLOW))\nflags &= ~OVERFLOW\nprint(bin(flags))\n",
+   "run": "python handson.py",
+   "expect": "Prints big as aabbccdd and little as ddccbbaa, the misread value 0xddccbbaa, hex of two length-prefixed names, then Asha Rao, then flag bits 0b101 False True and 0b1.",
+   "try_next": "Change the length prefix to 1 byte (>B) and try a 300-byte string to see where it breaks."
+  },
+  {
+   "title": "Build a tiny slotted page",
+   "concept": "Slotted pages",
+   "page": 103,
+   "goal": "Watch pointers stay sorted while cells stay in insertion order, and see deletions leave space.",
+   "lang": "python",
+   "code": "PAGE = 64\n\nclass Page:\n    def __init__(self):\n        self.b = bytearray(PAGE)\n        self.b[1] = PAGE            # header: [count][start of cell area]\n\n    def cell(self, off):\n        return self.b[off + 1:off + 1 + self.b[off]].decode()\n\n    def ptrs(self):\n        return [self.b[2 + i] for i in range(self.b[0])]\n\n    def keys(self):\n        return [self.cell(p) for p in self.ptrs()]\n\n    def insert(self, key):\n        k = key.encode()\n        start = self.b[1] - (len(k) + 1)\n        if start < 2 + self.b[0] + 1:\n            raise MemoryError(\"page full\")\n        self.b[start] = len(k)\n        self.b[start + 1:start + 1 + len(k)] = k\n        ptrs = self.ptrs()\n        pos = sum(1 for p in ptrs if self.cell(p) < key)\n        ptrs.insert(pos, start)           # only pointers are re-sorted\n        for i, p in enumerate(ptrs):\n            self.b[2 + i] = p\n        self.b[0] += 1\n        self.b[1] = start\n\n    def delete(self, key):\n        ptrs = [p for p in self.ptrs() if self.cell(p) != key]\n        for i, p in enumerate(ptrs):\n            self.b[2 + i] = p\n        self.b[0] = len(ptrs)             # cell bytes stay: space not reclaimed\n\np = Page()\nfor name in [\"Tom\", \"Leslie\", \"Ron\"]:\n    p.insert(name)\nprint(\"logical order :\", p.keys())\nprint(\"pointers      :\", p.ptrs())\nprint(\"physical cells:\", bytes(p.b[p.b[1]:]))\np.delete(\"Leslie\")\nprint(\"after delete  :\", p.keys(), \"cell area still starts at\", p.b[1])\nn = 0\ntry:\n    while True:\n        p.insert(\"user%02d\" % n)\n        n += 1\nexcept MemoryError:\n    print(\"page full after\", n, \"more inserts\")\n",
+   "run": "python handson.py",
+   "expect": "Logical order Leslie, Ron, Tom; physical cells show Ron, Leslie, Tom bytes; after deleting Leslie the cell area start is unchanged; then the page fills after several inserts.",
+   "try_next": "Add a defragment method that rewrites live cells to the end and see how many more inserts fit."
+  },
+  {
+   "title": "Detect page corruption with CRC32",
+   "concept": "Checksumming",
+   "page": 108,
+   "goal": "See per-page CRCs isolate damage, and why a naive sum misses a swap.",
+   "lang": "python",
+   "code": "import zlib, struct\n\nPAGE = 64\n\ndef make_page(payload):\n    body = payload.ljust(PAGE - 4, b\"\\0\")\n    return struct.pack(\">I\", zlib.crc32(body)) + body\n\ndef is_ok(page):\n    return struct.unpack_from(\">I\", page)[0] == zlib.crc32(page[4:])\n\npages = [make_page((\"record-%d;\" % i).encode() * 4) for i in range(8)]\nf = bytearray(b\"\".join(pages))\n\ndef bad_pages():\n    return [i for i in range(8) if not is_ok(bytes(f[i * PAGE:(i + 1) * PAGE]))]\n\nprint(\"bad before:\", bad_pages())\nf[3 * PAGE + 20] ^= 0b00000100              # one flipped bit in page 3\nfor i in range(40, 46):                     # a burst of damage in page 6\n    f[6 * PAGE + i] = 0xFF\nprint(\"bad after :\", bad_pages(), \"(other 6 pages still usable)\")\n\na, b = b\"ABCDEFGH\", b\"BACDEFGH\"             # two bytes swapped\nprint(\"simple sum equal?\", sum(a) % 256 == sum(b) % 256)\nprint(\"crc32 equal?    \", zlib.crc32(a) == zlib.crc32(b))\n",
+   "run": "python handson.py",
+   "expect": "bad before is empty; bad after lists pages 3 and 6 only; the simple sum is equal (True) while CRC32 differs (False).",
+   "try_next": "Flip bits in the stored CRC itself and see that the page is still rejected."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Global tech",
+   "system": "PostgreSQL heap pages",
+   "concept": "Slotted pages",
+   "page": 98,
+   "how": "Table data in PostgreSQL lives in fixed-size pages organised with a pointer array and tuples, so rows are addressed by page and slot rather than byte offset.",
+   "lesson": "Slot indirection lets the engine move rows inside a page without breaking references."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "SQLite freeblocks",
+   "concept": "Free space management",
+   "page": 105,
+   "how": "SQLite chains freed segments in a page as freeblocks, keeps a pointer to the first one and a total-free-bytes counter.",
+   "lesson": "Track holes and total free bytes to decide cheaply whether defragmentation will help."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Cassandra file names",
+   "concept": "Versioning",
+   "page": 107,
+   "how": "Cassandra encodes the format version as a prefix in data file names, so the version is visible without opening the file.",
+   "lesson": "Putting the version in the name lets tooling choose a reader before reading bytes."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "Digital payment message formats",
+   "concept": "Binary and text encoding",
+   "page": 89,
+   "how": "Payment networks exchange fixed-schema messages where both sides must agree on field order, size and encoding (illustrative of the general principle).",
+   "lesson": "Any shared format needs an agreed spec; protocols follow the same rules as file formats."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Learner progress store",
+   "concept": "Slotted page and slot IDs",
+   "page": 98,
+   "how": "A national learning portal keeps millions of learner progress records of varying size, updated often as courses advance (illustrative). Slotted pages let records grow and shrink while other tables keep stable page and slot references.",
+   "lesson": "Stable slot IDs allow in-page moves without updating every referencing table."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Partner catalogue file versions",
+   "concept": "Versioning",
+   "page": 107,
+   "how": "Partners send catalogue files whose fields change over time (illustrative). A version tag in a stable header lets the importer pick the right reader.",
+   "lesson": "Tag every file with a version in an unchanging place."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Contents page of a diary",
+   "concept": "Header and lookup table",
+   "page": 95,
+   "how": "A printed diary has a contents page up front pointing to sections, so you reach any section without flipping through all pages.",
+   "lesson": "A small header or lookup table speeds access to large bodies of data."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Silent bit rot in stored files",
+   "concept": "Checksumming",
+   "page": 108,
+   "how": "Disks and software bugs can flip bits without any error. Without checksums the corrupt data is read as valid and may be copied to replicas (illustrative).",
+   "lesson": "Verify checksums on every read so corruption is caught before it spreads."
+  }
+ ],
+ "connections": [
+  "Ch 2 B-Trees: nodes become pages, splits and merges become page-level operations here.",
+  "Ch 4 Implementing B-Trees: builds on the slotted page, page headers, overflow pages and defragmentation.",
+  "Ch 5 Transactions and Recovery: checksums and page headers support crash recovery and detecting damaged pages.",
+  "Ch 1 Architecture: data and index files are the files whose formats are designed here."
+ ],
+ "interview": [
+  {
+   "q": "How would you store variable-length records in a fixed-size page so they can be updated and referenced stably?",
+   "points": [
+    "Slotted page: header, pointer array, cells at opposite ends",
+    "References use page ID and slot ID",
+    "Sort pointers, not cells",
+    "Availability list, first or best fit, defragmentation",
+    "Overflow pages for oversize cells"
+   ]
+  },
+  {
+   "q": "How do you detect and limit data corruption in a storage engine?",
+   "points": [
+    "Compute a checksum or CRC on write, verify on read",
+    "Store it per page in the header",
+    "CRC finds burst errors, not tampering",
+    "Use cryptographic hashes for security",
+    "Isolate and restore only the bad page"
+   ]
+  },
+  {
+   "q": "How would you evolve a binary file format without breaking old data?",
+   "points": [
+    "Version in a stable header, file name or separate file",
+    "Support old and new readers",
+    "Write the new version only after readers ship",
+    "Convert lazily or in background",
+    "Test with a corpus of old files"
+   ]
+  }
+ ]
+}
