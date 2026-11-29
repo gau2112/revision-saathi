@@ -1,0 +1,738 @@
+{
+ "id": "ch10",
+ "title": "Leader Election",
+ "pages": [
+  327,
+  339
+ ],
+ "minutes": 20,
+ "big_idea": "A leader cuts coordination cost, and election algorithms choose one, but without majority votes they can produce two leaders. Safety comes from majorities, terms and failure detection, not from the election trick alone.",
+ "why_it_matters": "Leaders sit under replicated databases, schedulers and consensus systems. Design interviews often ask how failover works and how you prevent split brain.",
+ "eli5": "A class needs one monitor to avoid everyone shouting at once. If the monitor is absent, the tallest student shouts for a replacement and everyone agrees. But if the class splits into two rooms, each room might choose its own monitor. To be safe, a monitor only counts if more than half the class voted for them.",
+ "walkthrough": [
+  {
+   "concept": "Why a leader at all",
+   "section": "Introduction",
+   "page": 327,
+   "explain": "Getting every participant to agree on every step means many messages, especially across regions. A leader (coordinator) cuts that cost: one process decides or sequences steps and the rest follow. Processes are normally identical, so any of them can take the role. Leadership lasts a long time, usually until the leader crashes, then someone starts an election. Two properties matter. Liveness: an election finishes and there is usually a leader. Safety: at most one leader at a time, which means no split brain. In practice many election algorithms give up safety. A leader can also order broadcast messages, hold global state and drive reorganisation after failures.",
+   "example": "For example, one node sequences all writes to a shared ledger so every replica applies them in the same order.",
+   "pitfall": "Assuming the election algorithm itself guarantees a single leader; most of the ones here do not.",
+   "remember": "A leader trades a little fragility for far fewer coordination messages."
+  },
+  {
+   "concept": "Election versus distributed locking",
+   "section": "Introduction",
+   "page": 328,
+   "explain": "Locks and leaders look alike but differ in what others must know. With a lock, nobody needs to know who holds it, only that it will eventually be released. If a lock favours some processes, the others starve, which breaks liveness. A leader is different: it has special powers, every peer must learn who it is, and it should stay in the job as long as possible, so favouring a stable leader is fine. A single leader can become a bottleneck. The usual cure is partitioning: split data into independent replica sets, each with its own leader, as Spanner does. Every leader will fail eventually, so failure must be detected and a replacement elected.",
+   "example": "For example, a nightly report job needs a lock, while the node that accepts all writes for a shard needs to be elected and announced.",
+   "pitfall": "Treating a leader as just a long-held lock; peers must be told who the leader is.",
+   "remember": "A lock hides its holder; a leader must be known to everyone."
+  },
+  {
+   "concept": "Bully algorithm",
+   "section": "Bully Algorithm",
+   "page": 329,
+   "explain": "Every process has a unique rank and the highest live rank wins. Whoever notices there is no leader sends Election messages to all higher-ranked processes and waits. If none answers, it declares itself leader and tells all lower-ranked ones. If some answer Alive, the starter hands over to the highest responder, which repeats the step. It is simple, hence the nickname monarchial election: the highest-ranked sibling inherits the crown. The cost is many messages when a low-ranked process starts, since it contacts everyone above it.",
+   "example": "For example, with leader 6 dead, process 3 asks 4, 5 and 6; 4 and 5 reply, 3 defers to 5, and 5 announces itself to everyone below.",
+   "diagram": "3 --Election--> 4,5,6\n4,5 --Alive--> 3\n3 --hand over--> 5\n5 --Elected--> 1,2,3,4",
+   "pitfall": "Bully assumes ranks mean fitness; an unstable high rank keeps being chosen.",
+   "remember": "Highest live rank wins: ask higher ranks, and if silent, claim the role."
+  },
+  {
+   "concept": "Weak spots of bully",
+   "section": "Bully Algorithm",
+   "page": 330,
+   "explain": "Bully breaks safety under a network partition. If the nodes split into groups that cannot see each other, each group elects its own highest rank, so there are two leaders serving the same purpose without knowing it: split brain. The second weakness is the strong bias towards high ranks. A flaky high-ranked node wins, crashes, wins again, crashes again, and the cluster never settles. A fix is to circulate quality measures of hosts, such as health, and weigh them in the vote rather than rank alone.",
+   "example": "For example, a 5-node cluster splits 2 and 3; both sides elect their top rank, so two nodes accept writes at once.",
+   "pitfall": "Believing a timeout means the leader is dead; it may only be unreachable.",
+   "remember": "Partitions give bully two leaders; unstable high ranks cause endless re-elections."
+  },
+  {
+   "concept": "Next-in-line failover",
+   "section": "Next-In-Line Failover",
+   "page": 331,
+   "explain": "This variant speeds up re-election. Each elected leader publishes a short list of backups, ranked. When any process finds the leader dead, it contacts the best backup on that list straight away. If that backup is alive, it answers and becomes leader with no full election round. If the detecting process is itself the top backup, it can announce itself at once. When the backups are alive, there are far fewer messages. If they are all down, you fall back to a normal election.",
+   "example": "For example, leader 6 lists {5,4}. Process 3 sees 6 fail, asks 5, gets Alive, and 5 announces itself.",
+   "pitfall": "Forgetting the fallback; a stale backup list needs the full election path.",
+   "remember": "Pre-agreed backups turn most re-elections into one short exchange."
+  },
+  {
+   "concept": "Candidate and ordinary nodes",
+   "section": "Candidate/Ordinary Optimization",
+   "page": 333,
+   "explain": "Here nodes are split into two groups. Only candidates can ever become leader. An ordinary node that notices failure contacts the candidates, collects replies, picks the highest-ranked live candidate and tells everyone. This lowers messages since ordinary nodes need not talk to each other. To avoid several nodes starting elections at once, each uses a tiebreaker delay, longer than a message round trip; higher-priority nodes wait less, so the favoured one starts first and the others see the result.",
+   "example": "For example, only 3 well-provisioned machines are candidates; the hundred small workers just ask them who leads.",
+   "pitfall": "Setting tiebreaker delays shorter than a network round trip, so rivals still collide.",
+   "remember": "Limit who can lead, and stagger who starts, to cut election noise."
+  },
+  {
+   "concept": "Invitation algorithm",
+   "section": "Invitation Algorithm",
+   "page": 334,
+   "explain": "Instead of outranking each other, processes invite each other to join groups. Everybody starts as leader of a one-member group. Group leaders invite peers outside their group. If the invited peer is a leader, the groups merge; if not, it replies with its leader's ID so the two leaders can meet quickly. Several leaders can exist by design, one per group, and groups merge over time. When merging, letting the larger group's leader win means only the smaller group has to be told about the change. No election from scratch is needed.",
+   "example": "For example, four singletons pair up as {1,2} and {3,4}, then leader 1 contacts 3 and the groups merge under 1.",
+   "pitfall": "Expecting one leader at every moment; this algorithm allows several until groups merge.",
+   "remember": "Groups merge by invitation, with the bigger group's leader usually keeping the role."
+  },
+  {
+   "concept": "Ring algorithm",
+   "section": "Ring Algorithm",
+   "page": 336,
+   "explain": "Nodes form a ring and each knows its neighbours. The detector sends an election message to its successor; unreachable nodes are skipped. As the message travels, each node adds itself to a live set. When it returns to the starter, the highest live ID wins, and a second lap announces the result. A cheaper variant carries only the maximum so far, since max does not depend on order. Like bully, the ring can be cut into parts, each electing its own leader, so safety is not guaranteed. Leader election also needs failure detection (Ch 9) to know when the leader has died.",
+   "example": "For example, 3 starts, 5 cannot reach 6 and skips to 1; the lap ends at 3 and 5, the highest live node, wins.",
+   "diagram": "ring: 3 -> 5 -> 6(x) -> 1 -> 4 -> 2 -> back to 3\nlap 1: live set {3,5,1,4,2}, max = 5\nlap 2: 3 announces 5 as leader",
+   "pitfall": "Assuming the ring stays intact; a partition gives each fragment its own leader.",
+   "remember": "One lap finds the highest live node; a second lap announces it."
+  },
+  {
+   "concept": "Avoiding split brain, and consensus",
+   "section": "Summary",
+   "page": 338,
+   "explain": "All the algorithms here can end up with two leaders. The remedy is to require a cluster-wide majority of votes, since two groups cannot both hold a majority. Election is itself a consensus problem: agreeing on who leads is the same kind of agreement as agreeing on any value. Local belief about the leader can go stale, so election is paired with failure detection, as in stable leader election with timeouts. Multi-Paxos and Raft tolerate briefly competing leaders and resolve conflicts with quorums or terms. Allowing overlap is a performance choice; safety comes from conflict detection during replication.",
+   "example": "For example, a Raft leader that sees a higher term steps down and adopts the newer term.",
+   "pitfall": "Thinking the leader is the safety mechanism; the majority or term check is.",
+   "remember": "Majority votes prevent split brain, and overlapping leaders are tolerated if conflicts are caught."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Election algorithm families",
+   "page": 329,
+   "options": [
+    {
+     "name": "Bully and variants",
+     "good": "Simple; fast with backups",
+     "bad": "Many messages; partitions give two leaders; unstable high ranks",
+     "use_when": "Small trusted clusters with reliable links"
+    },
+    {
+     "name": "Invitation",
+     "good": "Merges groups with no fresh election",
+     "bad": "Several leaders at once by design",
+     "use_when": "Groups may split and rejoin and overlap is tolerable"
+    },
+    {
+     "name": "Ring",
+     "good": "Simple traversal, skips dead nodes",
+     "bad": "Slow lap; partitions cause several leaders",
+     "use_when": "Small ring topologies with a known order"
+    }
+   ]
+  },
+  {
+   "topic": "Lock vs elected leader",
+   "page": 328,
+   "options": [
+    {
+     "name": "Distributed lock",
+     "good": "Holder need not be known",
+     "bad": "Biased locks starve others",
+     "use_when": "Mutual exclusion over a critical section"
+    },
+    {
+     "name": "Elected leader",
+     "good": "Stable, drives coordination",
+     "bad": "Can become a bottleneck",
+     "use_when": "A known, long-lived coordinator is needed"
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Leader (coordinator)",
+   "meaning": "Process responsible for executing or coordinating algorithm steps so others need not coordinate pairwise.",
+   "page": 327
+  },
+  {
+   "term": "Liveness",
+   "meaning": "The election finishes eventually, so the system is usually not leaderless.",
+   "page": 327
+  },
+  {
+   "term": "Safety",
+   "meaning": "At most one leader exists at any time.",
+   "page": 327
+  },
+  {
+   "term": "Split brain",
+   "meaning": "Two leaders serve the same purpose, each unaware of the other.",
+   "page": 327
+  },
+  {
+   "term": "Bully algorithm",
+   "meaning": "Election in which the highest-ranked live process becomes leader.",
+   "page": 329
+  },
+  {
+   "term": "Rank",
+   "meaning": "A unique identifier or priority used to compare processes in an election.",
+   "page": 329
+  },
+  {
+   "term": "Next-in-line failover",
+   "meaning": "Leader publishes ranked backups so re-election can skip a full round.",
+   "page": 331
+  },
+  {
+   "term": "Candidate and ordinary nodes",
+   "meaning": "Only candidates can lead; ordinary nodes just ask them.",
+   "page": 333
+  },
+  {
+   "term": "Tiebreaker delay",
+   "meaning": "A node-specific wait that staggers who starts an election.",
+   "page": 333
+  },
+  {
+   "term": "Invitation algorithm",
+   "meaning": "Leaders invite peers to join groups; groups merge, allowing several leaders.",
+   "page": 334
+  },
+  {
+   "term": "Ring algorithm",
+   "meaning": "Election message circles a ring collecting live nodes; highest wins.",
+   "page": 336
+  },
+  {
+   "term": "Majority vote",
+   "meaning": "Needing more than half the cluster to agree, which prevents two leaders.",
+   "page": 338
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "Why do many distributed algorithms use a leader?",
+   "back": "A leader reduces coordination: instead of every participant talking to every other, one process executes or coordinates steps, so fewer messages and round trips are needed.",
+   "page": 327,
+   "tag": "leader"
+  },
+  {
+   "type": "basic",
+   "front": "What does liveness mean for leader election?",
+   "back": "The election eventually finishes, so the system is not stuck electing forever and normally has a leader.",
+   "page": 327,
+   "tag": "properties"
+  },
+  {
+   "type": "basic",
+   "front": "What does safety mean for leader election?",
+   "back": "At most one leader at a time. Violating it is called split brain, which many practical election algorithms allow.",
+   "page": 327,
+   "tag": "properties"
+  },
+  {
+   "type": "cloze",
+   "text": "Two leaders serving the same purpose, each unaware of the other, is called {{c1::split brain}}.",
+   "page": 327,
+   "tag": "properties"
+  },
+  {
+   "type": "basic",
+   "front": "Leader election vs distributed lock: what differs?",
+   "back": "Nobody needs to know the lock holder, only that it will be released. A leader has special duties and must be known to all peers, and may stay in the role long.",
+   "page": 328,
+   "tag": "lock"
+  },
+  {
+   "type": "basic",
+   "front": "Why can a biased lock algorithm hurt?",
+   "back": "If it prefers some processes, the others can starve, so the lock is never granted to them, which breaks liveness.",
+   "page": 328,
+   "tag": "lock"
+  },
+  {
+   "type": "basic",
+   "front": "Why is a long-lived leader acceptable but a long-lived lock holder is not?",
+   "back": "Locks must be released for fairness. A leader may remain until it stops or crashes, because stability avoids repeated state synchronisation.",
+   "page": 328,
+   "tag": "lock"
+  },
+  {
+   "type": "basic",
+   "front": "How do systems avoid a single leader becoming a bottleneck?",
+   "back": "They partition data into independent replica sets and give each set its own leader, as Spanner does, or use different leaders for different actions.",
+   "page": 328,
+   "tag": "leader"
+  },
+  {
+   "type": "cloze",
+   "text": "In the bully algorithm, the process with the {{c1::highest rank}} becomes leader.",
+   "page": 329,
+   "tag": "bully"
+  },
+  {
+   "type": "basic",
+   "front": "List the three steps of bully election.",
+   "back": "1) Send Election to higher-ranked processes. 2) Wait; if any answers, defer to the highest responder. 3) If none answers, claim leadership and tell lower-ranked processes.",
+   "page": 329,
+   "tag": "bully"
+  },
+  {
+   "type": "basic",
+   "front": "Why is it called the bully algorithm?",
+   "back": "The highest-ranked node forces the others to accept it; it is also called monarchial election.",
+   "page": 329,
+   "tag": "bully"
+  },
+  {
+   "type": "basic",
+   "front": "How does bully violate safety?",
+   "back": "Under a network partition each isolated group elects its own highest rank, creating several leaders: split brain.",
+   "page": 330,
+   "tag": "bully"
+  },
+  {
+   "type": "basic",
+   "front": "What is the re-election loop in bully?",
+   "back": "An unstable high-ranked node wins, crashes, wins again, and repeats forever. Distributing host quality metrics and using them in the vote reduces it.",
+   "page": 330,
+   "tag": "bully"
+  },
+  {
+   "type": "basic",
+   "front": "How does next-in-line failover speed up bully?",
+   "back": "The leader publishes ranked backups. A detector asks the best backup directly; if alive, it becomes leader without a full election round.",
+   "page": 331,
+   "tag": "failover"
+  },
+  {
+   "type": "cloze",
+   "text": "In next-in-line failover, the leader provides a list of {{c1::failover nodes}} in advance.",
+   "page": 331,
+   "tag": "failover"
+  },
+  {
+   "type": "basic",
+   "front": "What are candidate and ordinary nodes?",
+   "back": "Only candidates can become leader. Ordinary nodes start elections by asking candidates, which cuts message count.",
+   "page": 333,
+   "tag": "candidate"
+  },
+  {
+   "type": "basic",
+   "front": "Why does the candidate/ordinary scheme use a tiebreaker delay?",
+   "back": "To stop several nodes starting elections at once. Higher-priority nodes wait less, and the delay exceeds a message round trip so the first election is seen.",
+   "page": 333,
+   "tag": "candidate"
+  },
+  {
+   "type": "cloze",
+   "text": "A tiebreaker delay should be {{c1::longer}} than the message round-trip time, and lower for {{c2::higher-priority}} nodes.",
+   "page": 333,
+   "tag": "candidate"
+  },
+  {
+   "type": "basic",
+   "front": "How does the invitation algorithm differ from bully?",
+   "back": "It does not outrank peers. Processes invite others to join groups and groups merge, so several leaders may exist at once, one per group.",
+   "page": 334,
+   "tag": "invitation"
+  },
+  {
+   "type": "basic",
+   "front": "Why let the larger group's leader win on a merge?",
+   "back": "Only the smaller group's members must be told about the new leader, so fewer messages are sent.",
+   "page": 334,
+   "tag": "invitation"
+  },
+  {
+   "type": "cloze",
+   "text": "In the invitation algorithm, each process starts as leader of a group with {{c1::one member}}, itself.",
+   "page": 334,
+   "tag": "invitation"
+  },
+  {
+   "type": "basic",
+   "front": "How does the ring algorithm choose a leader?",
+   "back": "The election message travels the ring collecting live nodes; back at the starter, the highest live ID wins and a second lap announces it.",
+   "page": 336,
+   "tag": "ring"
+  },
+  {
+   "type": "basic",
+   "front": "Why can the ring algorithm carry only the maximum ID?",
+   "back": "Max is commutative, so the order of nodes does not matter; one running maximum is enough and saves space.",
+   "page": 336,
+   "tag": "ring"
+  },
+  {
+   "type": "cloze",
+   "text": "In the ring algorithm, an unreachable successor is {{c1::skipped}} and the next node is tried.",
+   "page": 336,
+   "tag": "ring"
+  },
+  {
+   "type": "basic",
+   "front": "Why do all these algorithms need failure detection?",
+   "back": "Processes must know whether the current leader is alive and reachable, because the leader must be able to do its duties. Chapter 9 techniques fill this role.",
+   "page": 337,
+   "tag": "detection"
+  },
+  {
+   "type": "basic",
+   "front": "How is split brain actually avoided?",
+   "back": "Require a cluster-wide majority of votes. Two disjoint groups cannot both have a majority, so only one can elect a leader.",
+   "page": 338,
+   "tag": "split-brain"
+  },
+  {
+   "type": "basic",
+   "front": "Is leader election the same as consensus?",
+   "back": "Closely related: electing a leader means agreeing on its identity, and anything you can agree on that way you can agree on in general.",
+   "page": 338,
+   "tag": "consensus"
+  },
+  {
+   "type": "cloze",
+   "text": "In Raft, a leader that finds its {{c1::term}} is out of date steps back and adopts the newer one.",
+   "page": 338,
+   "tag": "consensus"
+  },
+  {
+   "type": "basic",
+   "front": "Why do Multi-Paxos and Raft tolerate overlapping leaders?",
+   "back": "Liveness needs a leader quickly. Conflicts between leaders are detected and resolved during replication using quorums or terms, so safety is not lost.",
+   "page": 339,
+   "tag": "consensus"
+  },
+  {
+   "type": "basic",
+   "front": "Why do elections not hurt performance much?",
+   "back": "They are costly but rare; a leader serves for a long time, so the cost is amortised.",
+   "page": 338,
+   "tag": "leader"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "State liveness and safety for leader election and say which the algorithms of this chapter violate.",
+   "hint": "One is about finishing, the other about uniqueness.",
+   "answer": "Liveness: elections complete and there is usually a leader. Safety: at most one leader at a time. The bully, invitation and ring algorithms can all give up safety under a network partition, producing split brain. Invitation does so by design, with one leader per group until groups merge. Liveness is generally kept. The remedy is a cluster-wide majority, used by consensus protocols.",
+   "page": 327
+  },
+  {
+   "level": "recall",
+   "q": "Walk through bully election when leader 9 of nodes 1..9 dies and node 4 notices.",
+   "hint": "Who does 4 contact, and who takes over?",
+   "answer": "Node 4 sends Election to 5 to 9. Nodes 5 to 8 reply Alive; 9 is dead. Node 4 hands over to 8, the highest responder. Node 8 sends Election to 9, gets no reply, and announces itself leader to nodes 1 to 7. The cost is high because a low-ranked starter contacts every higher node.",
+   "page": 329
+  },
+  {
+   "level": "apply",
+   "q": "A 5-node cluster splits 3 and 2 during a partition. Show what bully does and what a majority rule does.",
+   "hint": "Count who can see whom.",
+   "answer": "With bully, each side elects its highest live rank, so two leaders exist and both may accept writes: split brain. With a majority rule, the 3-node side holds 3 of 5 votes and elects a leader, while the 2-node side cannot reach 3 and stays leaderless, so it refuses writes. Safety is kept and the minority loses availability until healed.",
+   "page": 338
+  },
+  {
+   "level": "apply",
+   "q": "Node 7 is a strong server that crashes every ten minutes. Explain the problem under bully and give two mitigations.",
+   "hint": "Think of rank bias.",
+   "answer": "Because rank is highest, 7 wins every election, then crashes, which triggers re-election each time, so the cluster never stabilises. Mitigations: circulate host quality metrics such as uptime and health and include them in the decision, and demote or remove the unstable node from the candidate set. Next-in-line backups also shorten the gaps meanwhile.",
+   "page": 330
+  },
+  {
+   "level": "apply",
+   "q": "Why must a nightly cleanup job use a lock but a database shard's write coordinator use election?",
+   "hint": "Who needs to know the holder?",
+   "answer": "The cleanup job only needs exclusive access and a guarantee that the lock is released eventually; nobody needs to know the holder, and fairness matters. The write coordinator has special powers, clients and replicas must be told who it is, and a stable long-lived coordinator avoids state synchronisation. So one is mutual exclusion, the other is a known, durable role.",
+   "page": 328
+  },
+  {
+   "level": "design",
+   "q": "Design leader handling for a national learning portal's enrolment service running in three zones. Pick an approach and say how you avoid split brain.",
+   "hint": "Majority, per-partition leaders, failure detection.",
+   "answer": "Use a consensus-backed coordination store (Raft style) with three or five members across zones. Partition enrolment data by learner-ID range, each partition with its own leader to avoid a bottleneck. Leaders are chosen by majority vote and hold a term; failure detection uses heartbeats with a timeout. A leader that sees a higher term steps down. Keep a ranked backup list for fast failover. Writes need a majority, so a partitioned minority zone cannot accept them.",
+   "page": 338
+  },
+  {
+   "level": "design",
+   "q": "A fleet of 500 small worker nodes and 5 strong coordinator machines needs a leader. Propose an election scheme and justify the message cost.",
+   "hint": "Candidate and ordinary split.",
+   "answer": "Use candidate/ordinary: only the 5 coordinators are candidates. A worker that sees no leader waits its tiebreaker delay, longer than a round trip and shorter for higher priority, then contacts the 5 candidates, picks the highest live one and announces it. Messages scale with the candidate count rather than 500 squared. Add ranked backups published by the leader for quick failover and a majority rule among candidates to prevent two leaders.",
+   "page": 333
+  },
+  {
+   "level": "design",
+   "q": "Choose between the ring and the invitation algorithm for a cluster that often splits and rejoins, such as sites with unreliable links.",
+   "hint": "What do you want after the rejoin?",
+   "answer": "Invitation fits: each site's group keeps its own leader while cut off, and when links return the leaders meet and merge groups, with the larger group's leader keeping the role so fewer nodes are notified. No full re-election is needed. Ring would need a whole new traversal and, when cut, would produce a leader per fragment anyway. Only use this if multiple leaders are tolerable; otherwise use a majority-based protocol.",
+   "page": 334
+  }
+ ],
+ "quiz": [
+  {
+   "q": "What does a leader mainly reduce in a distributed algorithm?",
+   "options": [
+    "Disk usage on each node",
+    "Synchronisation and message round trips",
+    "The need for failure detection",
+    "The number of replicas"
+   ],
+   "answer": 1,
+   "why": "One coordinator decides, so participants avoid talking to everyone.",
+   "page": 327
+  },
+  {
+   "q": "Which describes the safety property of election?",
+   "options": [
+    "The election eventually ends",
+    "A leader is always the highest rank",
+    "At most one leader exists at a time",
+    "The leader never crashes"
+   ],
+   "answer": 2,
+   "why": "Safety means no two leaders at once; eventual completion is liveness.",
+   "page": 327
+  },
+  {
+   "q": "Why does a distributed lock differ from leader election?",
+   "options": [
+    "Locks need all peers to know the holder",
+    "Peers need not know the lock holder, but must know the leader",
+    "Locks never need to be released",
+    "Leaders must be rotated every round"
+   ],
+   "answer": 1,
+   "why": "A leader has special duties and must be announced; a lock holder is invisible.",
+   "page": 328
+  },
+  {
+   "q": "In bully, process 2 notices the leader died among nodes 1 to 6. Whom does it message first?",
+   "options": [
+    "Nodes 1 only",
+    "All nodes 3 to 6",
+    "Only node 6",
+    "Nodes 1 and 3"
+   ],
+   "answer": 1,
+   "why": "It sends Election messages to every higher-ranked process.",
+   "page": 329
+  },
+  {
+   "q": "What causes split brain in the bully algorithm?",
+   "options": [
+    "Two nodes with equal rank",
+    "A slow disk",
+    "Too many backups",
+    "A network partition"
+   ],
+   "answer": 3,
+   "why": "Each partitioned group elects its own top rank without seeing the other.",
+   "page": 330
+  },
+  {
+   "q": "What does next-in-line failover change?",
+   "options": [
+    "Detector asks a published backup first, skipping a full round",
+    "Every node votes twice",
+    "Ranks are chosen at random",
+    "Leaders are never replaced"
+   ],
+   "answer": 0,
+   "why": "If the best backup is alive it becomes leader straight away.",
+   "page": 331
+  },
+  {
+   "q": "Why is the tiebreaker delay in candidate/ordinary larger than the round-trip time?",
+   "options": [
+    "To slow down failure detection",
+    "To rank candidates by age",
+    "So an early election's result can reach others before they start theirs",
+    "To save disk writes"
+   ],
+   "answer": 2,
+   "why": "Otherwise rivals would start simultaneous elections before hearing the first.",
+   "page": 333
+  },
+  {
+   "q": "In the invitation algorithm, what happens when a leader invites another leader?",
+   "options": [
+    "The invitation is rejected",
+    "Both are removed",
+    "A fresh global election starts",
+    "The two groups merge"
+   ],
+   "answer": 3,
+   "why": "Groups merge, usually under the larger group's leader.",
+   "page": 334
+  },
+  {
+   "q": "How does the ring variant save space?",
+   "options": [
+    "It skips the second lap",
+    "It sends only the highest ID seen so far",
+    "It removes ranks",
+    "It stores the ring on disk"
+   ],
+   "answer": 1,
+   "why": "Max is commutative, so one running maximum is enough.",
+   "page": 336
+  },
+  {
+   "q": "What is the reliable defence against split brain?",
+   "options": [
+    "A faster timeout",
+    "Higher node ranks",
+    "More ordinary nodes",
+    "A cluster-wide majority of votes"
+   ],
+   "answer": 3,
+   "why": "Two disjoint groups cannot both hold a majority.",
+   "page": 338
+  }
+ ],
+ "quick_revision": [
+  "A leader cuts coordination cost: fewer messages and round trips than all-to-all agreement.",
+  "Leadership is long-lived and not permanent; any process may take over after a crash.",
+  "Liveness: elections finish. Safety: at most one leader.",
+  "Many practical algorithms give up safety; split brain is the result.",
+  "Locks hide the holder and must be fair; leaders are announced and may be stable.",
+  "A single leader can bottleneck; partition data and use one leader per partition.",
+  "Bully: highest live rank wins via Election, Alive, Elected messages.",
+  "Bully breaks under partitions and keeps re-electing unstable high ranks.",
+  "Next-in-line: published backups let detectors skip a full election round.",
+  "Candidate/ordinary: only candidates can lead; tiebreaker delays stagger starters.",
+  "Tiebreaker exceeds a round trip; high priority waits less.",
+  "Invitation: groups merge, several leaders exist, the larger group's leader keeps the role.",
+  "Ring: one lap gathers live nodes, a second announces the maximum.",
+  "Ring can carry just the max, since max is commutative.",
+  "Every election scheme needs failure detection to know the leader died.",
+  "Majority votes prevent split brain; election is consensus on one identity.",
+  "Raft terms and Paxos quorums resolve overlapping leaders during replication."
+ ],
+ "handson": [
+  {
+   "title": "Count bully election messages with and without failover",
+   "concept": "Bully algorithm",
+   "page": 329,
+   "goal": "See how many messages a low-ranked starter costs, and how a backup list shortens it.",
+   "lang": "python",
+   "code": "# Bully election: count messages, with and without next-in-line failover\ndef bully(starter, alive, ids):\n    msgs = 0\n    higher = [p for p in ids if p > starter]\n    msgs += len(higher)                       # Election messages\n    responders = [p for p in higher if p in alive]\n    msgs += len(responders)                   # Alive replies\n    if not responders:\n        msgs += len([p for p in ids if p < starter and p in alive])\n        return starter, msgs\n    # highest responder carries on; it repeats the same step\n    leader, m = bully(max(responders), alive, ids)\n    return leader, msgs + m\n\ndef failover(starter, alive, ids, backups):\n    msgs = 0\n    for b in sorted(backups, reverse=True):\n        msgs += 1                             # ask the backup\n        if b in alive:\n            msgs += 1 + len([p for p in ids if p in alive and p != b])\n            return b, msgs\n    return bully(starter, alive, ids)\n\nids = list(range(1, 11))\nalive = set(ids) - {10}                       # leader 10 crashed\nprint(\"plain bully   :\", bully(3, alive, ids))\nprint(\"with failover :\", failover(3, alive, ids, [9, 8]))\n",
+   "run": "python handson.py",
+   "expect": "Both runs elect node 9, plain bully with 22 messages and failover with 10, showing the saving.",
+   "try_next": "Make 9 and 8 dead too and watch failover fall back to the full election."
+  },
+  {
+   "title": "Split brain versus majority",
+   "concept": "Avoiding split brain",
+   "page": 338,
+   "goal": "See bully elect two leaders across a partition and a majority rule avoid it.",
+   "lang": "python",
+   "code": "# Split brain: bully on each side of a partition vs a majority rule\nids = [1, 2, 3, 4, 5]\nside_a, side_b = {1, 2}, {3, 4, 5}            # network splits; old leader 5 was in B\n\ndef elect(group):\n    return max(group)                         # bully: highest reachable rank wins\n\ndef elect_majority(group, total):\n    if len(group) * 2 > total:                # need a cluster-wide majority\n        return max(group)\n    return None\n\nprint(\"bully     :\", elect(side_a), elect(side_b), \"-> two leaders if both sides run\")\nprint(\"majority  :\", elect_majority(side_a, len(ids)), elect_majority(side_b, len(ids)))\n# even split: no side wins, which costs availability but keeps safety\na, b = {1, 2}, {3, 4}\nprint(\"4-node 2/2:\", elect_majority(a, 4), elect_majority(b, 4))\n",
+   "run": "python handson.py",
+   "expect": "Bully prints leaders 2 and 5; the majority rule gives None and 5; a 2/2 split of four gives no leader at all.",
+   "try_next": "Change the split to 1 and 4 and see which side can lead."
+  },
+  {
+   "title": "Ring election skipping dead nodes",
+   "concept": "Ring algorithm",
+   "page": 336,
+   "goal": "Watch a max-carrying election message circle a ring and skip crashed nodes.",
+   "lang": "python",
+   "code": "# Ring election: pass a max-so-far around the ring, skipping dead nodes\ndef ring_election(ring, alive, starter):\n    n = len(ring)\n    i = ring.index(starter)\n    best, hops, skipped = starter, 0, 0\n    j = (i + 1) % n\n    while ring[j] != starter:\n        if ring[j] in alive:\n            best = max(best, ring[j])\n            hops += 1\n        else:\n            skipped += 1                      # timeout, try the next one\n        j = (j + 1) % n\n    hops += 1                                 # back to the starter\n    hops += len(alive)                        # second lap announces the winner\n    return best, hops, skipped\n\nring = [3, 5, 6, 1, 4, 2]\nalive = {1, 2, 3, 4, 5}                       # 6 (leader) crashed\nprint(ring_election(ring, alive, 3))\nalive2 = {1, 2, 3, 4}                         # 5 also crashed\nprint(ring_election(ring, alive2, 3))\n",
+   "run": "python handson.py",
+   "expect": "First line (5, 10, 1): leader 5 after 10 messages with 1 skip; second (4, 8, 2): leader 4 with 2 skips.",
+   "try_next": "Start from a different node and check that the winner never changes."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Global tech",
+   "system": "Spanner-style per-partition leaders",
+   "concept": "Leader bottleneck",
+   "page": 328,
+   "how": "Data is split into independent replica sets, each with its own leader, so no single system-wide leader carries all coordination.",
+   "lesson": "Partition the data, then elect one leader per partition."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Raft-based coordination stores",
+   "concept": "Terms and majority",
+   "page": 338,
+   "how": "Raft uses terms; a leader that sees a newer term steps down, and election needs a majority of the cluster.",
+   "lesson": "Terms plus majority votes make overlapping leaders harmless."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "State-level service with active and standby sites",
+   "concept": "Failover",
+   "page": 331,
+   "how": "(illustrative) A citizen-service platform keeps a ranked list of standby sites; when the primary fails, operators or automation promote the first standby on the list.",
+   "lesson": "Agreeing the backup order in advance shortens recovery."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Enrolment service across three zones",
+   "concept": "Majority against split brain",
+   "page": 338,
+   "how": "(illustrative) During a launch-day network cut, only the zone group holding a majority keeps accepting enrolments, so a learner is never enrolled by two coordinators.",
+   "lesson": "Prefer refusing writes in the minority over accepting two truths."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Nightly dashboard rebuild",
+   "concept": "Lock versus leader",
+   "page": 328,
+   "how": "(illustrative) The reporting job only needs one runner at a time, so a lock is enough; the event-ordering coordinator needs an announced leader.",
+   "lesson": "Use a lock for exclusivity, election for a known role."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Group trip with a phone tree",
+   "concept": "Ring algorithm",
+   "page": 336,
+   "how": "A list is passed friend to friend, skipping anyone who does not pick up; the most senior reachable person ends up as organiser.",
+   "lesson": "Skipping dead nodes is easy; being cut in half is the danger."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Database primaries promoted on both sides of a brief partition",
+   "concept": "Split brain",
+   "page": 330,
+   "how": "A well-known 2018 outage at a code-hosting service followed a short network cut in which automation promoted a primary in one site while the old one stayed live, leaving diverging data.",
+   "lesson": "Automatic promotion without majority rules can create two leaders."
+  }
+ ],
+ "connections": [
+  "Ch 9 Failure Detection: heartbeats and timeouts tell processes when a leader is gone; election reacts to it.",
+  "Ch 8 Distributed Systems: partitions and FLP explain why safety and liveness cannot both be perfect.",
+  "Ch 11 Replication: a replica set usually has one leader that orders writes and followers that copy them.",
+  "Ch 14 Consensus: Paxos, Raft and ZAB add majorities and terms so overlapping leaders stay safe."
+ ],
+ "interview": [
+  {
+   "q": "How would you design leader election for a replicated service that must never have two writers?",
+   "points": [
+    "Use majority quorum voting, odd cluster size",
+    "Attach a term or epoch to each leader",
+    "Detect failure with heartbeats and timeouts",
+    "Old leaders step down on seeing a higher term",
+    "Minority partition refuses writes"
+   ]
+  },
+  {
+   "q": "Compare bully and ring election and say where each fails.",
+   "points": [
+    "Bully: highest live rank, many messages from low starters",
+    "Ring: one lap collects live set, second lap announces",
+    "Both lose safety under partitions",
+    "Bully suffers unstable high ranks",
+    "Use quality metrics or majority to fix"
+   ]
+  },
+  {
+   "q": "Is a distributed lock the same as leader election?",
+   "points": [
+    "Both are exclusive roles",
+    "Lock holder need not be known; leader must be announced",
+    "Lock must be fair and eventually released",
+    "Leader may stay until crash",
+    "Leaders drive coordination, locks guard a section"
+   ]
+  }
+ ]
+}
