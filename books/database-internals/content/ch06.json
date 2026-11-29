@@ -1,0 +1,932 @@
+{
+ "id": "ch06",
+ "title": "B-Tree Variants",
+ "pages": [
+  190,
+  219
+ ],
+ "minutes": 35,
+ "big_idea": "Variants keep the B-Tree shape but change how updates are stored: copy pages, buffer in memory, merge into immutable runs, or chain small deltas. Each trades write cost, space and concurrency against more expensive reads or complexity.",
+ "why_it_matters": "These ideas sit inside real engines: LMDB, WiredTiger and Bw-Tree-style stores. Design interviews ask why a store buffers writes, when snapshots are cheap, and why latch-free structures need careful memory reclamation.",
+ "eli5": "Imagine a school register. One clerk never erases: he copies the page, fixes it, then swaps the file label so everyone sees a clean version. Another clerk keeps a pile of sticky notes on each page and rewrites it only when the pile is thick. A third drops new entries in a small tray and merges the tray into bigger sorted files at night. All keep the register correct; they differ in when the writing is paid for.",
+ "walkthrough": [
+  {
+   "concept": "What the variants share",
+   "section": "Chapter intro",
+   "page": 190,
+   "explain": "Every variant here keeps the B-Tree skeleton: a balanced tree, splits and merges to stay balanced, and the usual lookup and delete logic. What differs is the plumbing around it: how concurrent access is controlled, how a page looks on disk, whether siblings are linked, and what background work runs. The chapter walks through five families. Copy-on-write never edits a page in place. Lazy trees park updates in memory buffers. FD-Trees push writes into small immutable sorted runs. Bw-Trees store a node as a base plus a chain of small changes. Cache-oblivious trees try to be fast on any memory hierarchy without tuning. Each family attacks a weakness of the plain B-Tree: write amplification, wasted space, or latch complexity.",
+   "example": "Think of five different ways to run the same library: one never edits a book but reprints it, one keeps a pile of notes on the desk, and so on.",
+   "pitfall": "Assuming a variant is a different data structure rather than the same tree with different update handling.",
+   "remember": "Variants keep the tree shape and change how updates are buffered, stored and synchronised."
+  },
+  {
+   "concept": "Copy-on-write: parallel tree",
+   "section": "Copy-on-Write",
+   "page": 191,
+   "explain": "Instead of latching pages and editing them, a copy-on-write B-Tree copies a page before changing it. The copy is modified, which forces its parent to be copied too, and so on up to the root, so a new path of pages grows beside the old tree. Untouched pages are simply shared between old and new versions. When everything is ready, one atomic pointer switch makes the new root the live one. Readers who started earlier keep walking the old tree and never see half-finished work, so readers need no latches and do not block writers. A crash cannot leave a corrupt tree because the root only moves after all pages are complete. The costs are extra space and CPU for copying, usually acceptable because trees are shallow.",
+   "example": "Updating one customer row in a four-level tree copies four pages, not the whole table; the rest are shared.",
+   "diagram": "  old root --> A --> B --> leaf1\n               \\---> C --> leaf2\n  new root --> A' --> C' --> leaf2'\n               \\---> B (shared with old)\n  switch the root pointer atomically at the end",
+   "pitfall": "Thinking the whole tree is copied; only the pages on the root-to-leaf path are.",
+   "remember": "Copy the path, then flip one root pointer; readers and crashes both see a consistent tree."
+  },
+  {
+   "concept": "LMDB: copy-on-write in practice",
+   "section": "Implementing Copy-on-Write: LMDB",
+   "page": 193,
+   "explain": "LMDB is a key-value engine used by the OpenLDAP project. It reads and writes straight through a memory map, so it needs no page cache of its own, no write-ahead log, no checkpoints and no compaction. When a key changes, every branch page from root to leaf is copied; the rest stay as they are. Only two root versions matter: the live one and the one being built, since every write passes through the root. Old pages are reclaimed once the readers using them finish. Because pages are only appended in this way, there are no sibling pointers, so a range scan has to climb back to the parent to reach the next leaf. The structure is inherently multiversioned, so it gives snapshot reads without locks and does not keep stale data inside nodes.",
+   "example": "A long report query in an LDAP directory keeps reading its snapshot while administrators keep updating entries.",
+   "pitfall": "Expecting a log or checkpoint to exist; copy-on-write replaces them, but range scans pay for missing sibling links.",
+   "remember": "LMDB gets MVCC and crash safety almost free from copy-on-write plus a memory map."
+  },
+  {
+   "concept": "Three ways to hold a node",
+   "section": "Abstracting Node Updates",
+   "page": 194,
+   "explain": "To change a disk page you first need an in-memory form of it, and there are three common choices. First, reinterpret the raw cached bytes through structs and pointers; this is typical in languages with unmanaged memory and has no copy overhead. Second, materialise the node into language-native objects, edit those, and apply the changes to the page at flush time; this simplifies concurrency because object access is separate from raw page access, but it costs memory since both forms are held. Third, wrap the backing buffer in an object that applies each change to the bytes immediately; this is common in managed languages. Keeping the on-disk page, cached page and in-memory representation separate lets each have its own life cycle, which is what makes buffering possible.",
+   "example": "A Java engine often uses a wrapper around a byte buffer; a C engine may cast the buffer straight to a page struct.",
+   "pitfall": "Treating in-memory form as identical to disk form; separate forms cost memory but add flexibility.",
+   "remember": "Separating page, cache and object representations is what makes update buffering possible."
+  },
+  {
+   "concept": "Lazy B-Trees and WiredTiger",
+   "section": "Lazy B-Trees",
+   "page": 196,
+   "explain": "Lazy B-Trees do not push each change into the page immediately. They collect changes in a light in-memory structure and apply them later, which saves repeated writes to the same node. WiredTiger, the default MongoDB engine, keeps an in-memory page format different from the on-disk one. A clean page is just an index built from the disk image. The first update creates an update buffer, implemented as a skiplist because it behaves well under concurrency. Reads merge the buffer with the base page to give the latest value. At flush, the buffer is reconciled with the page and written over the original; if the result is too big, it splits. Background threads do the flushing and structural changes, so foreground reads and writes do not wait.",
+   "example": "Ten updates to one hot product page become one disk write after reconciliation, instead of ten.",
+   "pitfall": "Forgetting that every read now also checks the buffer, which adds lookup work.",
+   "remember": "Buffer changes per page, merge on read, reconcile and write once in the background."
+  },
+  {
+   "concept": "LA-Tree: cascading subtree buffers",
+   "section": "Lazy-Adaptive Tree",
+   "page": 199,
+   "explain": "The Lazy-Adaptive Tree widens the buffering unit from one node to a whole subtree. Each subtree has an update buffer recording every operation aimed at its top node and descendants. A new insert lands in the root buffer. When that buffer fills, its entries are copied down into the buffers of the levels below, and this can repeat until the changes reach the leaves. There, all the batched inserts, updates and deletes are applied in one run, so a page is touched once for many changes, and splits and merges travel upward in batches too. The price is the same as for WiredTiger: reads must also consult the buffers, and results must be reconciled with stale disk contents.",
+   "example": "Thousands of enrolment records enter at the root buffer and reach a leaf page together, as one batch.",
+   "diagram": "  root buffer  [ins a, ins b, del c ...]   <- new writes\n       | full: push down\n  level-2 buffers  [ ... ]  [ ... ]\n       | full: push down\n  leaves  <- batch applied once, splits batched too",
+   "pitfall": "Assuming buffering is free; lookups must check buffers at several levels.",
+   "remember": "Cascading buffers turn many small leaf writes into a few batched ones."
+  },
+  {
+   "concept": "FD-Tree: small head, sorted runs",
+   "section": "FD-Trees",
+   "page": 201,
+   "explain": "Random writes hurt on HDDs because of head movement, and on SSDs because extra writes cost garbage-collection work. The FD-Tree avoids most random writes: it has one small mutable B-Tree, the head, and below it immutable sorted runs. Writes go only to the head. When the head fills, its contents become the first run. When a run grows beyond its threshold, it merges into the next, larger run, and run sizes grow by a constant factor per level. This resembles LSM compaction. Since data are never updated in place, the same key may appear on several levels, so a delete inserts a tombstone that hides older entries. Tombstones can be dropped when they reach the lowest level, as nothing is left below to hide.",
+   "example": "Delete learner 42: write a tombstone to the head; it travels down and finally vanishes at the bottom run.",
+   "pitfall": "Thinking a delete frees space at once; the key survives in lower runs until the tombstone arrives.",
+   "remember": "Confine random writes to a tiny head tree; everything else is merged in sorted batches."
+  },
+  {
+   "concept": "Fractional cascading bridges",
+   "section": "Fractional Cascading",
+   "page": 202,
+   "explain": "Searching several sorted runs one by one would repeat a full binary search in each. Fractional cascading cuts that cost. Search the top array with a normal binary search (log n steps). Then follow a bridge, a pointer to the matching position one level down, so the next search starts near the answer and covers only a small gap. Bridges need elements to point at, so every Nth item is pulled up from the lower array into the upper one, which keeps gaps small without mapping every element. The book's example pulls every other element up between three small arrays. The FD-Tree paper calls these pointers fences. The original paper also has two-way bridges, which the book skips as not needed here.",
+   "example": "In arrays A1, A2, A3 with pulled-up elements, a hit at 25 in A1 points straight to 25 in A2.",
+   "pitfall": "Pulling up every element, which doubles pointer overhead, or too few, which leaves wide gaps.",
+   "remember": "Pull every Nth item up and link it down, so each lower search starts close."
+  },
+  {
+   "concept": "Bw-Tree: deltas, mapping, CAS",
+   "section": "Bw-Trees",
+   "page": 206,
+   "explain": "Bw-Trees try to cure write amplification, wasted space and latch complexity together. A logical node is a base node plus a linked chain of delta nodes; each insert, update or delete is a new delta pointing at the previous head, so nothing on disk is rewritten and no spare space is reserved. Parents do not hold physical addresses. They hold logical ids, and an in-memory mapping table translates an id to the current head of its chain. To update, create a delta pointing at the current head, then use compare-and-swap to switch the mapping entry. If two threads race, one wins and the other retries, so there are no latches. Readers pay by walking and applying all deltas to the base.",
+   "example": "Two threads add deltas to the same leaf; the loser sees its CAS fail, rereads the new head and retries.",
+   "diagram": "  mapping table        chain (newest first)\n  id 7 -> [ delta: ins k5 ] -> [ delta: del k2 ] -> [ base ]\n  update = new delta -> old head; CAS(table[7], old, new)\n  CAS fails if another writer got there first: retry",
+   "pitfall": "Believing a lock-free tree has no cost; long delta chains make reads slower.",
+   "remember": "Prepend deltas and swap one mapping-table entry atomically; no latches, no in-place rewrites."
+  },
+  {
+   "concept": "Bw-Tree splits and merges",
+   "section": "Structural Modification Operations",
+   "page": 210,
+   "explain": "Bw-Trees still split when nodes overflow and merge when they shrink, but without latches these changes happen in visible steps. A split first consolidates the node, creates a sibling with the upper half, and appends a split delta holding the separator key and the sibling link. At this point readers reach the new node through the old one, like a half-split in a Blink-Tree. Second, the parent gets a pointer to the new child. This second step is only an optimisation, since data stay reachable anyway. A merge uses a remove delta on the right sibling, a merge delta on the left, then a parent update. Since any thread may meet an unfinished change, it must help finish it first. An abort delta on the parent acts like a write lock against concurrent changes.",
+   "example": "A thread finding a split delta with no parent pointer finishes the parent update, then continues its own work.",
+   "pitfall": "Thinking the parent update is required for correctness; it only shortens future routes.",
+   "remember": "Splits and merges are multi-step and visible; any thread that meets one helps finish it."
+  },
+  {
+   "concept": "Consolidation and epoch reclamation",
+   "section": "Consolidation and Garbage Collection",
+   "page": 212,
+   "explain": "Long delta chains slow reads, so once a chain passes a configured length the node is consolidated: base plus all deltas are merged into one new base, written to a fresh location, and the mapping table is switched to it. The old base and deltas are no longer reachable from the table, but they cannot be freed immediately because readers that started earlier may still hold them. Because readers register nowhere and take no latches, the engine needs another way to know when it is safe. Epoch-based reclamation tags removals with an epoch and keeps the old memory until every reader that began in that epoch or earlier has finished. Later readers could never have seen those nodes. The book notes that Sled adopted a modified Bw-Tree and CMU built OpenBw-Tree.",
+   "example": "A chain of 50 deltas is replaced by one base node, but the old chain stays in memory until the earlier readers are done.",
+   "pitfall": "Freeing the old nodes at once after the pointer swap, which would crash readers still using them.",
+   "remember": "Consolidate to shorten chains; free old nodes only when earlier-epoch readers are gone."
+  },
+  {
+   "concept": "Cache-oblivious B-Trees",
+   "section": "Cache-Oblivious B-Trees",
+   "page": 214,
+   "explain": "Ordinary B-Trees are tuned for two levels, cache and disk, with page size as the key parameter. Real machines have more levels, and tuning for them is hard to generalise. Cache-oblivious structures perform within a constant factor of optimal on any hierarchy without knowing block or cache sizes, because what is optimal for any two levels is optimal for all adjacent ones. The tree is built with the van Emde Boas layout: split at the middle level, recursively split the subtrees, and store each recursive piece contiguously. A packed array with deliberate gaps under the tree allows inserts with fewer moves, and it is rebuilt if too dense or sparse. The book knows of no non-academic implementation, as block transfers match the cache-aware design.",
+   "example": "Same code, same layout, runs well on a laptop SSD and a server with NVM, with no page-size tuning.",
+   "pitfall": "Expecting a practical win over tuned B-Trees; in block transfers they are equal.",
+   "remember": "Cache-oblivious designs need no tuning, yet are still mostly an academic idea."
+  }
+ ],
+ "tradeoffs": [
+  {
+   "topic": "Ways to avoid latching and in-place writes",
+   "page": 191,
+   "options": [
+    {
+     "name": "Copy-on-write",
+     "good": "Lock-free readers, crash safe, simple model",
+     "bad": "Copies whole page paths; single writer at a time",
+     "use_when": "Read-heavy stores, embedded engines, snapshot needs"
+    },
+    {
+     "name": "Bw-Tree deltas",
+     "good": "No latches, small appends, little reserved space",
+     "bad": "Slower reads on long chains; complex SMOs and reclamation",
+     "use_when": "Many cores, flash storage, heavy small updates"
+    }
+   ]
+  },
+  {
+   "topic": "Where to buffer updates",
+   "page": 199,
+   "options": [
+    {
+     "name": "Per-page buffer (WiredTiger)",
+     "good": "Simple, merges hot pages into one write",
+     "bad": "Reads check each page's buffer",
+     "use_when": "Hot pages with repeated updates"
+    },
+    {
+     "name": "Per-subtree buffer (LA-Tree)",
+     "good": "Batches splits and merges, fewer disk accesses",
+     "bad": "Multi-level lookups and cascading logic",
+     "use_when": "Write bursts spread across many leaves"
+    },
+    {
+     "name": "Head tree plus runs (FD-Tree)",
+     "good": "Random writes confined to a small tree",
+     "bad": "Tombstones and merges; keys on many levels",
+     "use_when": "Flash storage, write-heavy workloads"
+    }
+   ]
+  },
+  {
+   "topic": "Cache-aware vs cache-oblivious",
+   "page": 214,
+   "options": [
+    {
+     "name": "Cache-aware B-Tree",
+     "good": "Proven; tuned to page size",
+     "bad": "Needs tuning per platform",
+     "use_when": "Almost all production systems"
+    },
+    {
+     "name": "Cache-oblivious B-Tree",
+     "good": "No platform parameters; optimal on any hierarchy",
+     "bad": "Academic; same block transfers; eviction still hurts",
+     "use_when": "Research, or future byte-addressable storage"
+    }
+   ]
+  }
+ ],
+ "terms": [
+  {
+   "term": "Copy-on-write",
+   "meaning": "Never edit a page in place: copy it, change the copy, and switch the root pointer when done.",
+   "page": 191
+  },
+  {
+   "term": "Lazy B-Tree",
+   "meaning": "The book's label for B-Trees that buffer updates in intermediate structures and apply them to pages later.",
+   "page": 195
+  },
+  {
+   "term": "Reconciliation",
+   "meaning": "Merging a page's in-memory update buffer with its on-disk image before writing it back.",
+   "page": 196
+  },
+  {
+   "term": "Skiplist",
+   "meaning": "A layered linked-list structure with search cost like a tree and better concurrency; WiredTiger's update buffer.",
+   "page": 196
+  },
+  {
+   "term": "LA-Tree",
+   "meaning": "Lazy-Adaptive Tree: subtrees with cascading update buffers, flushed downward to the leaves in batches.",
+   "page": 199
+  },
+  {
+   "term": "FD-Tree",
+   "meaning": "Flash Disk Tree: a small mutable head tree plus immutable sorted runs of growing size.",
+   "page": 201
+  },
+  {
+   "term": "Sorted run",
+   "meaning": "An immutable sorted array produced by flushing or merging; one level of an FD-Tree.",
+   "page": 204
+  },
+  {
+   "term": "Tombstone",
+   "meaning": "A marker entry saying a key is deleted and older records for it must be ignored.",
+   "page": 204
+  },
+  {
+   "term": "Fractional cascading",
+   "meaning": "Search technique linking sorted arrays with bridges so each lower search starts near the answer.",
+   "page": 202
+  },
+  {
+   "term": "Bridge (fence)",
+   "meaning": "A pointer from an element in a higher array to its counterpart in the next lower array.",
+   "page": 203
+  },
+  {
+   "term": "Delta node",
+   "meaning": "A small record of one change (insert, update, delete) prepended to a Bw-Tree node's chain.",
+   "page": 207
+  },
+  {
+   "term": "Mapping table",
+   "meaning": "In-memory table from logical node ids to the current physical head of each node's chain.",
+   "page": 208
+  },
+  {
+   "term": "Compare-and-swap (CAS)",
+   "meaning": "Atomic instruction that updates a value only if it still equals the expected one.",
+   "page": 208
+  },
+  {
+   "term": "SMO",
+   "meaning": "Structure modification operation: a split or merge of nodes in a Bw-Tree.",
+   "page": 210
+  },
+  {
+   "term": "Split delta",
+   "meaning": "Delta appended to a splitting node holding the separator key and a link to the new sibling.",
+   "page": 210
+  },
+  {
+   "term": "Abort delta",
+   "meaning": "Delta on a parent that acts like a write lock; competing structure changes abort.",
+   "page": 211
+  },
+  {
+   "term": "Consolidation",
+   "meaning": "Merging a base node and its deltas into one fresh base node.",
+   "page": 212
+  },
+  {
+   "term": "Epoch-based reclamation",
+   "meaning": "Freeing removed nodes only after all readers from the same or earlier epoch have finished.",
+   "page": 212
+  },
+  {
+   "term": "Cache-oblivious",
+   "meaning": "A structure with near-optimal transfers across any memory hierarchy without knowing its sizes.",
+   "page": 214
+  },
+  {
+   "term": "van Emde Boas layout",
+   "meaning": "Recursive tree layout splitting at the middle level so each subtree sits contiguously in memory.",
+   "page": 216
+  },
+  {
+   "term": "Packed array",
+   "meaning": "Contiguous array with deliberate gaps so inserts need few element moves.",
+   "page": 216
+  },
+  {
+   "term": "Write amplification",
+   "meaning": "Bytes physically written divided by bytes the application meant to write.",
+   "page": 206
+  }
+ ],
+ "cards": [
+  {
+   "type": "basic",
+   "front": "How does a copy-on-write B-Tree change a page?",
+   "back": "It copies the page, edits the copy, and copies each ancestor up to the root. A single atomic pointer switch then publishes the new tree.",
+   "page": 191,
+   "tag": "cow"
+  },
+  {
+   "type": "basic",
+   "front": "Why do copy-on-write readers need no latches?",
+   "back": "Published pages are immutable, so no reader can see a half-modified page. Writers work on copies, so readers do not block them.",
+   "page": 192,
+   "tag": "cow"
+  },
+  {
+   "type": "basic",
+   "front": "Why can a crash not corrupt a copy-on-write tree?",
+   "back": "The topmost pointer changes only after all new pages are complete. After a crash, the old root is still intact and valid.",
+   "page": 192,
+   "tag": "cow"
+  },
+  {
+   "type": "basic",
+   "front": "What is the main cost of copy-on-write?",
+   "back": "Extra space and CPU, because whole pages on the path are copied. Shallow trees keep it tolerable and old pages are reclaimed soon.",
+   "page": 192,
+   "tag": "cow"
+  },
+  {
+   "type": "cloze",
+   "text": "LMDB keeps only {{c1::two}} versions of the root: the live one and the one being committed.",
+   "page": 193,
+   "tag": "lmdb"
+  },
+  {
+   "type": "basic",
+   "front": "Which components does LMDB not need, thanks to copy-on-write?",
+   "back": "No page cache of its own, no write-ahead log, no checkpointing and no compaction.",
+   "page": 193,
+   "tag": "lmdb"
+  },
+  {
+   "type": "basic",
+   "front": "Why must an LMDB range scan go back up to the parent?",
+   "back": "Copy-on-write rewrites pages, so sibling pointers would need constant updating. LMDB omits them and climbs to the parent to find the next leaf.",
+   "page": 193,
+   "tag": "lmdb"
+  },
+  {
+   "type": "basic",
+   "front": "Name three ways to represent a node in memory.",
+   "back": "Raw cached bytes via struct casts; materialised language-native objects flushed later; a wrapper object that applies changes to the backing buffer immediately.",
+   "page": 194,
+   "tag": "nodes"
+  },
+  {
+   "type": "basic",
+   "front": "Trade-off of materialising nodes as native objects?",
+   "back": "Concurrency gets simpler, since object access is separate from raw pages, but memory use rises because two copies of the page are kept.",
+   "page": 194,
+   "tag": "nodes"
+  },
+  {
+   "type": "cloze",
+   "text": "In WiredTiger, buffered page updates are merged into the base page by a process called {{c1::reconciliation}}.",
+   "page": 196,
+   "tag": "wiredtiger"
+  },
+  {
+   "type": "basic",
+   "front": "Why does WiredTiger implement update buffers as skiplists?",
+   "back": "A skiplist has search cost similar to a tree but better concurrency behaviour, which suits many threads adding updates to one page.",
+   "page": 196,
+   "tag": "wiredtiger"
+  },
+  {
+   "type": "basic",
+   "front": "How does a WiredTiger read see the latest value?",
+   "back": "It merges the page's update buffer with the original on-disk page contents, so buffered changes override stored ones.",
+   "page": 196,
+   "tag": "wiredtiger"
+  },
+  {
+   "type": "cloze",
+   "text": "In WiredTiger, splits and merges are done by {{c1::background threads}}, so foreground operations do not wait.",
+   "page": 197,
+   "tag": "wiredtiger"
+  },
+  {
+   "type": "basic",
+   "front": "Lazy B-Tree buffering: node-level vs subtree-level?",
+   "back": "WiredTiger buffers per page. The LA-Tree buffers per subtree, cascading entries from the root buffer downward until the leaves apply them in one batch.",
+   "page": 199,
+   "tag": "latree"
+  },
+  {
+   "type": "basic",
+   "front": "What do all lazy B-Trees pay for the saved writes?",
+   "back": "Reads must also look in the buffers, and results must be reconciled with stale disk data.",
+   "page": 200,
+   "tag": "latree"
+  },
+  {
+   "type": "basic",
+   "front": "Why does buffering help on HDDs and SSDs?",
+   "back": "It replaces many small random writes with one larger write. HDDs lose time on head movement; SSDs suffer extra garbage collection from needless writes.",
+   "page": 201,
+   "tag": "fdtree"
+  },
+  {
+   "type": "cloze",
+   "text": "An FD-Tree has a small mutable {{c1::head tree}} and several immutable sorted runs below it.",
+   "page": 201,
+   "tag": "fdtree"
+  },
+  {
+   "type": "basic",
+   "front": "When does an FD-Tree push data to the next level?",
+   "back": "When the head tree fills, it becomes the first run. When a run exceeds its size threshold, it is merged into the next, larger run.",
+   "page": 201,
+   "tag": "fdtree"
+  },
+  {
+   "type": "basic",
+   "front": "How are deletes handled in an FD-Tree?",
+   "back": "By inserting a tombstone (filter entry) that hides older records of the key in lower levels. It is discarded at the lowest level.",
+   "page": 204,
+   "tag": "fdtree"
+  },
+  {
+   "type": "cloze",
+   "text": "A tombstone can be dropped once it reaches the {{c1::lowest level}}, because no older record remains to shadow.",
+   "page": 205,
+   "tag": "fdtree"
+  },
+  {
+   "type": "basic",
+   "front": "What problem does fractional cascading solve?",
+   "back": "It avoids repeating a full binary search in every sorted run. After searching the top array, bridges lead near the answer in the next one.",
+   "page": 202,
+   "tag": "cascade"
+  },
+  {
+   "type": "basic",
+   "front": "How are bridges created in fractional cascading?",
+   "back": "Every Nth element from a lower array is pulled up into the higher array, with a pointer back to its original position below.",
+   "page": 202,
+   "tag": "cascade"
+  },
+  {
+   "type": "basic",
+   "front": "Three problems of the original B-Tree that Bw-Trees target?",
+   "back": "Write amplification from rewriting pages, space amplification from reserved free space, and the complexity of latching for concurrency.",
+   "page": 206,
+   "tag": "bwtree"
+  },
+  {
+   "type": "basic",
+   "front": "What is a logical Bw-Tree node?",
+   "back": "A base node plus a linked chain of delta nodes, newest first. It is not a fixed-size, contiguous physical page.",
+   "page": 207,
+   "tag": "bwtree"
+  },
+  {
+   "type": "cloze",
+   "text": "A Bw-Tree installs a new delta by a {{c1::compare-and-swap}} on the mapping table entry.",
+   "page": 208,
+   "tag": "bwtree"
+  },
+  {
+   "type": "basic",
+   "front": "Why does a Bw-Tree use a mapping table?",
+   "back": "Parents store logical ids, so adding a delta does not require rewriting parent pointers. One table entry changes instead, atomically.",
+   "page": 208,
+   "tag": "bwtree"
+  },
+  {
+   "type": "basic",
+   "front": "Two Bw-Tree threads try to install a delta on the same node. What happens?",
+   "back": "Only one CAS succeeds. The other sees a changed head, rereads it, and retries. Nobody blocks on a latch.",
+   "page": 209,
+   "tag": "bwtree"
+  },
+  {
+   "type": "basic",
+   "front": "Why is the parent update in a Bw-Tree split optional?",
+   "back": "The new sibling is already reachable through the split delta's link. Updating the parent only shortens the route for later readers.",
+   "page": 210,
+   "tag": "bwtree"
+  },
+  {
+   "type": "basic",
+   "front": "What must a thread do when it meets an unfinished SMO?",
+   "back": "It must help complete the multistep split or merge before continuing, because without latches anyone can find one half-done.",
+   "page": 210,
+   "tag": "bwtree"
+  },
+  {
+   "type": "cloze",
+   "text": "An {{c1::abort delta}} on a parent works like a write lock against concurrent splits and merges.",
+   "page": 211,
+   "tag": "bwtree"
+  },
+  {
+   "type": "basic",
+   "front": "Why consolidate a Bw-Tree node?",
+   "back": "Every read must walk and apply the whole delta chain, so long chains slow reads. Consolidation folds base plus deltas into one new base.",
+   "page": 212,
+   "tag": "bwtree"
+  },
+  {
+   "type": "basic",
+   "front": "Why can't old Bw-Tree nodes be freed right after consolidation?",
+   "back": "Latch-free readers may still hold pointers to them. Epoch-based reclamation waits for all readers from that epoch or earlier.",
+   "page": 212,
+   "tag": "bwtree"
+  },
+  {
+   "type": "cloze",
+   "text": "{{c1::Epoch-based reclamation}} frees consolidated Bw-Tree nodes only after earlier readers finish.",
+   "page": 212,
+   "tag": "bwtree"
+  },
+  {
+   "type": "basic",
+   "front": "What is the defining property of a cache-oblivious structure?",
+   "back": "Near-optimal block transfers on any memory hierarchy without knowing cache-line, block or page sizes, so no platform tuning is needed.",
+   "page": 214,
+   "tag": "cacheobl"
+  },
+  {
+   "type": "cloze",
+   "text": "The {{c1::van Emde Boas}} layout splits a tree at the middle level and stores each recursive subtree contiguously.",
+   "page": 216,
+   "tag": "cacheobl"
+  },
+  {
+   "type": "basic",
+   "front": "Why does a cache-oblivious B-Tree add a packed array?",
+   "back": "To support inserts: the array keeps gaps so most insertions move few items, and it is rebuilt when too dense or too sparse.",
+   "page": 216,
+   "tag": "cacheobl"
+  },
+  {
+   "type": "basic",
+   "front": "Why are cache-oblivious B-Trees rarely used outside research?",
+   "back": "Paging and eviction still hurt, and in block transfers they match cache-aware B-Trees, so the benefit is small today.",
+   "page": 217,
+   "tag": "cacheobl"
+  },
+  {
+   "type": "basic",
+   "front": "Copy-on-write vs Bw-Tree: how does each avoid latches?",
+   "back": "Copy-on-write publishes whole new immutable page paths through a root pointer. A Bw-Tree prepends deltas and swaps mapping table entries by CAS.",
+   "page": 208,
+   "tag": "compare"
+  },
+  {
+   "type": "cloze",
+   "text": "Lazy trees cut write amplification, while FD-Trees and Bw-Trees cut {{c1::space}} amplification through immutability.",
+   "page": 218,
+   "tag": "summary"
+  }
+ ],
+ "exercises": [
+  {
+   "level": "recall",
+   "q": "List the five families of B-Tree variants in the chapter and the one problem each tackles.",
+   "hint": "Think: copy, buffer, runs, deltas, hierarchy.",
+   "answer": "Copy-on-write removes latching complexity and gives crash safety through immutable pages. Lazy B-Trees (WiredTiger, LA-Tree) reduce write amplification by buffering updates. FD-Trees use immutable runs to cut random writes and space overhead. Bw-Trees combine deltas with a mapping table to reduce write and space amplification and avoid latches. Cache-oblivious B-Trees remove the need to tune for block and cache sizes.",
+   "page": 190
+  },
+  {
+   "level": "recall",
+   "q": "Explain step by step how a copy-on-write tree commits an update.",
+   "hint": "Start at the leaf and move upward.",
+   "answer": "Copy the target leaf and apply the change to the copy. Because the parent now needs a new child pointer, copy it too, and continue to the root. Untouched pages are shared with the old tree. Finally switch the pointer to the topmost page atomically. Before the switch, readers see the old tree; after it, new readers see the new one. Old pages are reclaimed when readers using them finish.",
+   "page": 191
+  },
+  {
+   "level": "recall",
+   "q": "What are the three steps of a Bw-Tree node update, and what makes step three safe without latches?",
+   "hint": "Locate, create, install.",
+   "answer": "First locate the logical leaf through the tree; the mapping table gives the current chain head. Second, create a delta node whose next pointer is that head. Third, change the mapping table entry to the new delta using compare-and-swap. CAS is atomic: concurrent readers see either the old or the new head, and if two writers race, one fails and retries, so no latch is needed.",
+   "page": 208
+  },
+  {
+   "level": "apply",
+   "q": "A WiredTiger-like page receives 500 updates before flush and the page size limit is exceeded. What happens at flush and why are reads affected before it?",
+   "hint": "Think reconciliation.",
+   "answer": "Reads before flush merge the update buffer with the on-disk base image, so they do slightly more work. At flush, the buffer is reconciled with the page contents and written, overwriting the original. Since the merged page exceeds the maximum size, it is split into several pages. A background thread does this, so foreground writers do not wait for the split.",
+   "page": 196
+  },
+  {
+   "level": "apply",
+   "q": "An FD-Tree has head capacity 1,000 entries and growth factor 10. How big can the first two runs get before merging down, and when can a delete's tombstone vanish?",
+   "hint": "Run sizes grow by the factor each level.",
+   "answer": "The first run can hold about 10,000 entries and the next about 100,000 before merging further, assuming the head size times the factor per level, as in the sketch. A tombstone travels down with each merge and is dropped only when it reaches the lowest level, since only there is it certain no older record remains. Until then it takes space and hides older versions.",
+   "page": 204
+  },
+  {
+   "level": "apply",
+   "q": "A Bw-Tree leaf has 80 deltas and reads are slow. What do you do, and how do you free the old chain safely?",
+   "hint": "Consolidate, then reclaim.",
+   "answer": "Consolidate: replay all deltas onto the base, write one new base node, and CAS the mapping table to it. Do not free the old chain at once; tag it with the current epoch and release it only after every reader that started in that epoch or earlier has finished. A configurable chain-length threshold triggers this automatically.",
+   "page": 212
+  },
+  {
+   "level": "design",
+   "q": "Design the storage of a national learner-progress table (about 1 crore learners, bursts of updates after a launch announcement) using ideas from this chapter. Which variant would you pick for the hot write path, and what do you accept in return?",
+   "hint": "Many updates hit the same pages; read-heavy dashboards also exist.",
+   "answer": "Pick a lazy, buffered design for the hot path: update buffers per page (WiredTiger style) so ten progress updates to a learner's page become one write, with background reconciliation. Accept slightly costlier reads, memory for buffers and recovery work for the buffer on crash. For dashboards, a copy-on-write snapshot (or a read replica) gives consistent reads without latches. Choose a Bw-Tree only if lock-free concurrency justifies its complexity. Measure first.",
+   "page": 196
+  },
+  {
+   "level": "design",
+   "q": "Design a certificate-issuance ledger that must never lose or corrupt a record even if the server crashes mid-write, with many readers verifying certificates concurrently. Which chapter ideas apply?",
+   "hint": "Think immutability and an atomic switch.",
+   "answer": "Use copy-on-write: each issuance copies the path to the leaf and publishes a new root atomically, so verifiers read a consistent snapshot without latches, and a crash leaves the old root valid. Deletions (revocations) are new entries or tombstones, not edits. Expect space overhead from copies and a single writer at a time, which is fine for a ledger that is read-heavy. LMDB is a model for this approach.",
+   "page": 192
+  },
+  {
+   "level": "design",
+   "q": "A team proposes a cache-oblivious B-Tree to avoid tuning page size across cloud instance types. Argue for or against it.",
+   "hint": "Consider maturity and what block transfers show.",
+   "answer": "Against, for now. The idea is sound: near-optimal transfers on any hierarchy with no tuning. But the book knows of no non-academic implementation, eviction and paging still hurt, and in block transfers it matches a cache-aware B-Tree, which gives little gain. Page size is a simple parameter to set per instance type. Revisit if byte-addressable non-volatile storage becomes common.",
+   "page": 217
+  }
+ ],
+ "quiz": [
+  {
+   "q": "What makes a copy-on-write tree safe against a crash during an update?",
+   "options": [
+    "Each page is written twice",
+    "A write-ahead log replays changes",
+    "The root pointer switches only after all new pages exist",
+    "Latches are held until the disk confirms"
+   ],
+   "answer": 2,
+   "why": "The old root stays valid until the single atomic switch, so partial work is never visible.",
+   "page": 192
+  },
+  {
+   "q": "Why does LMDB scan ranges by returning to the parent page?",
+   "options": [
+    "Leaves are compressed",
+    "Sibling pointers are not kept in an append-only design",
+    "Keys are unsorted",
+    "The page cache is disabled"
+   ],
+   "answer": 1,
+   "why": "Copying pages would force constant sibling pointer updates, so LMDB leaves them out.",
+   "page": 193
+  },
+  {
+   "q": "What does WiredTiger do with updates before flushing a page?",
+   "options": [
+    "Writes them to the page immediately",
+    "Sends them to a replica only",
+    "Appends them to a Bw-Tree delta chain on disk",
+    "Stores them in a skiplist update buffer merged on reads"
+   ],
+   "answer": 3,
+   "why": "The buffer lives in memory beside the base image; reads merge the two.",
+   "page": 196
+  },
+  {
+   "q": "How does an LA-Tree differ from per-page buffering?",
+   "options": [
+    "It has no buffers",
+    "It buffers per subtree and cascades entries downward",
+    "It stores deltas on disk",
+    "It uses immutable sorted runs"
+   ],
+   "answer": 1,
+   "why": "Subtree buffers flow from the root toward leaves and are applied there in batches.",
+   "page": 199
+  },
+  {
+   "q": "Where does an FD-Tree confine random writes?",
+   "options": [
+    "To the lowest run",
+    "To every run equally",
+    "To the small mutable head tree",
+    "To the mapping table"
+   ],
+   "answer": 2,
+   "why": "Everything below the head is immutable and written by merging sorted runs.",
+   "page": 201
+  },
+  {
+   "q": "What is the purpose of bridges in fractional cascading?",
+   "options": [
+    "To store tombstones",
+    "To compress runs",
+    "To balance the head tree",
+    "To start each lower-level search near the right spot"
+   ],
+   "answer": 3,
+   "why": "Following a bridge narrows the search range in the next array.",
+   "page": 203
+  },
+  {
+   "q": "When may a tombstone in an FD-Tree be discarded?",
+   "options": [
+    "After one merge",
+    "When it reaches the lowest level",
+    "When the head tree is full",
+    "After the next checkpoint"
+   ],
+   "answer": 1,
+   "why": "Only at the bottom is it certain no older record remains to hide.",
+   "page": 205
+  },
+  {
+   "q": "In a Bw-Tree, what is the role of the mapping table?",
+   "options": [
+    "It translates logical node ids to current chain heads",
+    "It stores consolidated base nodes",
+    "It logs transactions",
+    "It holds the epoch counter"
+   ],
+   "answer": 0,
+   "why": "Parents refer to logical ids, so a CAS on one table entry installs a change.",
+   "page": 208
+  },
+  {
+   "q": "Why must a thread help finish a Bw-Tree split it encounters?",
+   "options": [
+    "The split holds a latch on the node",
+    "Without latches any thread can see a half-done operation",
+    "The parent would crash",
+    "The mapping table is read-only"
+   ],
+   "answer": 1,
+   "why": "Since nothing blocks access, threads cooperate to complete multistep changes.",
+   "page": 210
+  },
+  {
+   "q": "Why can't consolidated Bw-Tree nodes be freed immediately?",
+   "options": [
+    "The disk needs time to sync",
+    "The old chain is needed for recovery",
+    "Readers without latches may still hold them",
+    "CAS forbids deallocation"
+   ],
+   "answer": 2,
+   "why": "Epoch-based reclamation waits until earlier readers finish.",
+   "page": 212
+  },
+  {
+   "q": "Why are cache-oblivious B-Trees rarely implemented outside research?",
+   "options": [
+    "They need more disk space than B-Trees",
+    "Block transfers match cache-aware B-Trees, so gains are small",
+    "They cannot support inserts",
+    "They require special hardware"
+   ],
+   "answer": 1,
+   "why": "Packed arrays handle inserts, but the practical benefit over tuned B-Trees is limited today.",
+   "page": 217
+  }
+ ],
+ "quick_revision": [
+  "Variants keep the B-Tree shape; they differ in concurrency, page format, sibling links and maintenance.",
+  "Copy-on-write copies the root-to-leaf path and switches the root pointer atomically.",
+  "Copy-on-write readers need no latches and crashes cannot leave corrupted pages.",
+  "Copy-on-write costs extra space and CPU, usually tolerable because trees are shallow.",
+  "LMDB uses copy-on-write over a memory map: no page cache, log, checkpoint or compaction.",
+  "LMDB has no sibling pointers, so range scans climb back to the parent.",
+  "Nodes can be raw bytes, native objects, or wrappers over buffers; separate forms allow buffering.",
+  "WiredTiger buffers updates per page in a skiplist and reconciles them at flush.",
+  "Lazy B-Trees move splits, merges and flushes to background threads.",
+  "LA-Tree buffers per subtree and cascades updates downward to batch leaf changes.",
+  "Buffering costs extra lookups in buffers plus reconciliation with stale disk data.",
+  "FD-Tree: a small mutable head tree plus immutable sorted runs growing by a constant factor.",
+  "FD-Tree deletes insert tombstones, which vanish only at the lowest level.",
+  "Fractional cascading pulls every Nth item up and links it down, narrowing lower searches.",
+  "Bw-Tree node = base plus delta chain; the mapping table maps logical ids to chain heads.",
+  "Bw-Tree installs deltas by compare-and-swap: one writer wins, the other retries.",
+  "Bw-Tree splits and merges are multistep; threads that find them unfinished must help.",
+  "Consolidation shortens delta chains; epoch-based reclamation frees old nodes safely.",
+  "Cache-oblivious trees avoid tuning using van Emde Boas layout and packed arrays, but remain academic."
+ ],
+ "handson": [
+  {
+   "title": "Copy a path, keep the old tree",
+   "concept": "Copy-on-write",
+   "page": 191,
+   "goal": "See that a copy-on-write insert copies only a few nodes and leaves an old snapshot untouched.",
+   "lang": "python",
+   "code": "import random\nclass N:\n    __slots__ = (\"k\", \"l\", \"r\")\n    def __init__(s, k, l=None, r=None): s.k, s.l, s.r = k, l, r\ncopies = 0\ndef insert(n, k):\n    \"\"\"Path copying: never mutate a node, rebuild the path to the new key.\"\"\"\n    global copies\n    copies += 1\n    if n is None: return N(k)\n    if k < n.k: return N(n.k, insert(n.l, k), n.r)\n    if k > n.k: return N(n.k, n.l, insert(n.r, k))\n    return n\ndef keys(n): return keys(n.l) + [n.k] + keys(n.r) if n else []\ndef ids(n): return ids(n.l) | ids(n.r) | {id(n)} if n else set()\n\nrandom.seed(7)\nroot = None\nfor k in random.sample(range(1000), 200):\n    root = insert(root, k)\nold_root = root              # a reader holds this snapshot\ncopies = 0\nroot = insert(root, 5000)    # the writer builds a parallel path\nprint(\"nodes copied for one insert:\", copies)\nprint(\"snapshot sees 5000:\", 5000 in keys(old_root))\nprint(\"new tree sees 5000:\", 5000 in keys(root))\nshared = len(ids(old_root) & ids(root))\nprint(\"old nodes:\", len(ids(old_root)), \"shared with new:\", shared)",
+   "run": "python handson.py",
+   "expect": "Prints a small number of nodes copied (about 4), the snapshot not seeing key 5000, the new tree seeing it, and about 197 of 200 old nodes shared.",
+   "try_next": "Insert a key in the middle of the range and watch the copied count rise with tree depth."
+  },
+  {
+   "title": "Delta chain and compare-and-swap",
+   "concept": "Bw-Trees",
+   "page": 208,
+   "goal": "Feel how deltas, a mapping table and CAS work, and why consolidation is needed.",
+   "lang": "python",
+   "code": "import threading\nlock = threading.Lock()\ntable = {1: (\"base\", {10: \"a\", 20: \"b\"})}   # mapping table: logical id -> head\n\ndef cas(pid, expected, new):\n    with lock:                                # stands in for hardware CAS\n        if table[pid] is expected:\n            table[pid] = new\n            return True\n        return False\n\ndef put(pid, k, v, op=\"ins\"):\n    while True:\n        head = table[pid]\n        if cas(pid, head, (\"delta\", op, k, v, head)):\n            return\ndef read(pid):\n    chain, n = [], table[pid]\n    while n[0] == \"delta\":\n        chain.append(n); n = n[4]\n    state = dict(n[1])\n    for d in reversed(chain):                 # replay oldest delta first\n        if d[1] == \"ins\": state[d[2]] = d[3]\n        else: state.pop(d[2], None)\n    return state, len(chain)\n\ndef worker(i):\n    for j in range(200): put(1, i * 1000 + j, \"x\")\nts = [threading.Thread(target=worker, args=(i,)) for i in range(8)]\n[t.start() for t in ts]; [t.join() for t in ts]\nput(1, 10, None, \"del\")\nstate, n = read(1)\nprint(\"keys:\", len(state), \"chain length:\", n)\nstale = table[1]\nput(1, 99999, \"y\")\nprint(\"CAS with stale head succeeds:\", cas(1, stale, (\"base\", {})))\nhead = table[1]\nprint(\"consolidate ok:\", cas(1, head, (\"base\", read(1)[0])))\nprint(\"keys:\", len(read(1)[0]), \"chain length:\", read(1)[1])",
+   "run": "python handson.py",
+   "expect": "Eight threads add 1,600 keys; one delete leaves 1599 keys with a chain of 1601 deltas. A stale CAS fails, then consolidation resets the chain to 0.",
+   "try_next": "Time read(1) before and after consolidation to see how long chains slow reads."
+  },
+  {
+   "title": "Head buffer, sorted runs, tombstones",
+   "concept": "FD-Trees",
+   "page": 201,
+   "goal": "Watch writes flow from a small head into larger sorted runs and tombstones disappear at the bottom.",
+   "lang": "python",
+   "code": "TOMB = \"<tombstone>\"\nHEAD, K = 4, 3\nhead, levels = {}, []          # small mutable head + immutable sorted runs\n\ndef merge(upper, lower, last):\n    d = dict(lower); d.update(upper)          # upper (newer) wins\n    if last: d = {k: v for k, v in d.items() if v != TOMB}\n    return sorted(d.items())\n\ndef flush():\n    global head\n    run, head, i = sorted(head.items()), {}, 0\n    while True:\n        if i == len(levels): levels.append([])\n        levels[i] = merge(run, levels[i], i == len(levels) - 1)\n        if len(levels[i]) <= HEAD * K ** (i + 1): return\n        run, levels[i], i = levels[i], [], i + 1\n\ndef put(k, v):\n    head[k] = v\n    if len(head) >= HEAD: flush()\n\ndef get(k):\n    if k in head: v = head[k]\n    else:\n        v = None\n        for lv in levels:\n            hit = dict(lv).get(k)\n            if hit is not None: v = hit; break\n    return None if v == TOMB else v\n\nfor k in range(1, 41): put(k, \"v%d\" % k)\nfor k in (3, 4, 5, 6): put(k, TOMB)\nprint(\"run sizes:\", [len(l) for l in levels], \"head:\", len(head))\nprint(\"get 10:\", get(10), \"| get 4 (deleted):\", get(4))\ntombs = sum(1 for l in levels for _, v in l if v == TOMB)\nprint(\"tombstones still stored:\", tombs)\nfor k in range(100, 160): put(k, \"w\")\ntombs = sum(1 for l in levels for _, v in l if v == TOMB)\nprint(\"run sizes:\", [len(l) for l in levels], \"tombstones:\", tombs)",
+   "run": "python handson.py",
+   "expect": "Run sizes grow; get(4) returns None after deletion; 4 tombstones are stored at first and 0 after more writes push them to the last level.",
+   "try_next": "Change K to 2 and see how many levels appear and when tombstones vanish."
+  }
+ ],
+ "real_world": [
+  {
+   "dimension": "Global tech",
+   "system": "LMDB in OpenLDAP",
+   "concept": "Copy-on-write",
+   "page": 193,
+   "how": "LMDB serves reads straight from a memory map and copies the root-to-leaf path on each write, needing no write-ahead log or checkpoints.",
+   "lesson": "Immutability can replace logging and locking, at the cost of copying and no sibling links."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "WiredTiger in MongoDB",
+   "concept": "Lazy B-Trees",
+   "page": 196,
+   "how": "Pages carry a skiplist update buffer; reads merge it with the disk image, and background threads reconcile and split pages.",
+   "lesson": "Buffer per page and reconcile in the background to keep foreground writes fast."
+  },
+  {
+   "dimension": "Global tech",
+   "system": "Sled and OpenBw-Tree",
+   "concept": "Bw-Trees",
+   "page": 212,
+   "how": "Sled implemented a modified Bw-Tree, and a university group built an in-memory OpenBw-Tree with an implementation guide.",
+   "lesson": "Lock-free trees are real but demand careful engineering."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Learner progress store",
+   "concept": "Lazy B-Trees",
+   "page": 199,
+   "how": "After a launch announcement, partners send many progress events for the same learners. A buffered page design (illustrative) merges repeated updates into one disk write per page.",
+   "lesson": "Batch hot-page updates in memory, and accept that reads must consult the buffer."
+  },
+  {
+   "dimension": "Large government portal",
+   "system": "Public dashboard snapshot",
+   "concept": "Copy-on-write",
+   "page": 192,
+   "how": "A reporting store (illustrative) could publish a new consistent root each night while analysts query the old one, never seeing half-loaded data.",
+   "lesson": "Atomic root switching gives consistent reads without locks."
+  },
+  {
+   "dimension": "India public platform",
+   "system": "UPI-style transaction history",
+   "concept": "FD-Trees",
+   "page": 204,
+   "how": "An append-only history with reversals instead of edits (illustrative) resembles tombstones: a reversal entry hides an older record, which stays until compaction.",
+   "lesson": "Append and mark instead of editing in place; clean up during merges."
+  },
+  {
+   "dimension": "Everyday life",
+   "system": "Paper ledger with correction slips",
+   "concept": "Bw-Trees",
+   "page": 207,
+   "how": "A clerk pins correction slips on a page instead of erasing it; readers apply the slips in order, and when the pile grows, the page is rewritten clean.",
+   "lesson": "Deltas make writes cheap and reads dearer; consolidate before the pile gets too deep."
+  },
+  {
+   "dimension": "Failure story",
+   "system": "Unbounded delta chain (illustrative)",
+   "concept": "Consolidation",
+   "page": 212,
+   "how": "If a hot node's chain is never consolidated, every read replays hundreds of deltas and latency creeps up, even though writes look fast.",
+   "lesson": "Bound chain length and monitor it; cheap writes can hide expensive reads."
+  }
+ ],
+ "connections": [
+  "Ch 2 B-Tree basics: splits, merges and Blink-Tree half-splits reappear in Bw-Tree SMOs.",
+  "Ch 4 Implementing B-Trees: page formats and node layout are what these variants rework.",
+  "Ch 5 Transactions and Recovery: copy-on-write gives MVCC and crash safety without a WAL; latch crabbing is what latch-free designs avoid.",
+  "Ch 7 Log-Structured Storage: FD-Trees and Bw-Trees lead into LSM trees, compaction and LLAMA."
+ ],
+ "interview": [
+  {
+   "q": "Compare B-Trees updated in place with copy-on-write B-Trees. When would you choose each?",
+   "points": [
+    "In place needs latches and a WAL for crash safety",
+    "Copy-on-write copies the path and swaps the root atomically",
+    "Readers lock-free, crashes safe, but space/CPU overhead and one writer",
+    "Choose copy-on-write for read-heavy, embedded or snapshot needs",
+    "LMDB is the example"
+   ]
+  },
+  {
+   "q": "How would you reduce write amplification in a B-Tree-based store?",
+   "points": [
+    "Buffer updates per page or subtree and flush in batches",
+    "WiredTiger-style update buffers with background reconciliation",
+    "FD-Tree head plus immutable runs",
+    "Bw-Tree deltas avoid rewriting pages",
+    "Cost: reads check buffers and chains"
+   ]
+  },
+  {
+   "q": "Explain how a Bw-Tree achieves latch-free updates.",
+   "points": [
+    "Logical node = base plus delta chain",
+    "Mapping table from logical id to chain head",
+    "New delta then CAS on the table entry; loser retries",
+    "SMOs are multistep and cooperative",
+    "Epoch-based reclamation frees old nodes"
+   ]
+  },
+  {
+   "q": "Why do FD-Trees and LSM trees need tombstones, and when are they dropped?",
+   "points": [
+    "No in-place updates, so a key can exist at several levels",
+    "Tombstone hides older versions",
+    "Dropped only at the lowest level",
+    "Until then, deletes cost space and read work"
+   ]
+  }
+ ]
+}

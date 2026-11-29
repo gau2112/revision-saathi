@@ -9,7 +9,7 @@ ch02 | 2. B-Tree Basics | pp. 56-85 | 5698 words | status: done 2026-11-29 (11 s
 ch03 | 3. File Formats | pp. 86-110 | 5137 words | status: done 2026-11-29 (11 steps, 34 cards, 3 hands-on)
 ch04 | 4. Implementing B-Trees | pp. 111-140 | 5108 words | status: done 2026-11-29 (11 steps, 34 cards, 3 hands-on)
 ch05 | 5. Transaction Processing and Recovery | pp. 141-189 | 11082 words | status: done 2026-11-29 (14 steps, 45 cards, 3 hands-on)
-ch06 | 6. B-Tree Variants | pp. 190-219 | 5644 words | status: todo
+ch06 | 6. B-Tree Variants | pp. 190-219 | 5644 words | status: done 2026-11-29 (12 steps, 39 cards, 3 hands-on)
 ch07 | 7. Log-Structured Storage | pp. 220-277 | 12512 words | status: todo
 ch08 | 8. Introduction and Overview | pp. 278-313 | 8809 words | status: todo
 ch09 | 9. Failure Detection | pp. 314-326 | 2770 words | status: todo
