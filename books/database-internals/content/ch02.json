@@ -47,7 +47,11 @@
    "example": "For about a million keys a balanced BST is roughly 20 levels deep; naively that is up to 20 disk seeks per lookup.",
    "diagram": "fanout 2:    height ~ log2 N    (many seeks)\nfanout 100:  height ~ log100 N  (few seeks)\nhigher fanout -> fewer nodes -> lower height",
    "pitfall": "Treating 'same big-O' as 'same cost'; on disk the constant, a seek, dominates.",
-   "remember": "On disk we want high fanout and low height; binary trees give neither."
+   "remember": "On disk we want high fanout and low height; binary trees give neither.",
+   "more_examples": [
+    "For example, a lookup table of 5 crore PIN-code-like records kept as a pointer-based binary tree in a memory-mapped file would jump across pages at almost every step, while a B+-Tree node serves hundreds of keys per page fetched.",
+    "Everyday: finding a word by flipping a dictionary one word at a time is a binary tree; opening it to the right thumb-index tab, then the page, is a B-Tree."
+   ]
   },
   {
    "concept": "How HDDs and SSDs behave",
@@ -75,7 +79,11 @@
    "example": "Finding one key among 4 billion needs only about 32 comparisons, and just a few page reads when each page holds hundreds of keys.",
    "diagram": "          [ 20 | 40 ]            root\n         /     |      \\\n   [5|10]   [25|30]   [45|50]    internal\n    |  |  |   | | |    | | |\n   leaves hold the values, linked to siblings",
    "pitfall": "Reading B-Tree as the original variant; most systems, including InnoDB, mean the B+-Tree.",
-   "remember": "B+-Trees keep values only in leaves, with sorted separator keys above guiding the search."
+   "remember": "B+-Trees keep values only in leaves, with sorted separator keys above guiding the search.",
+   "more_examples": [
+    "For example, a state-wise register of 10 crore citizens with a 4-level index: 1 root page, a few hundred second-level pages, then thousands, then leaves; any lookup reads exactly 4 pages.",
+    "Railway analogy (illustrative): zone, then division, then station, then platform narrows a journey the way separator keys narrow a key range."
+   ]
   },
   {
    "concept": "Separator keys and tree growth",
@@ -84,7 +92,11 @@
    "explain": "Separator keys (also index entries or divider cells) split the tree into subtrees, each owning a key range. The first pointer leads to keys below the first separator, the last to keys at or above the last separator, and each pointer between covers a range between two neighbours. Leaves often have sibling pointers, sometimes both ways, so a range scan moves along the leaf level without climbing back to the parent. A key difference from binary trees: B-Trees grow from the bottom up. Leaves fill and split, which adds internal nodes and eventually height. Nodes keep spare room for future inserts, so utilisation can fall to 50% but is usually higher, and that does not hurt performance.",
    "example": "A node with separators 20 and 40 sends key 15 left, key 25 to the middle pointer and key 40 to the right pointer.",
    "pitfall": "Putting the equal key on the wrong side; a key equal to a separator goes right.",
-   "remember": "Separator keys carve key ranges per child; the tree grows upward, not downward."
+   "remember": "Separator keys carve key ranges per child; the tree grows upward, not downward.",
+   "more_examples": [
+    "For example, separators 'A', 'H', 'P' in an index of surnames send 'Kumar' to the middle pointer; 'Singh' goes right, and every name starting with H lands under the second pointer.",
+    "Everyday: street signs 'Sectors 1-10 / 11-20 / 21+' at a junction are separator keys: each sign says which road covers which range."
+   ]
   },
   {
    "concept": "Lookup and its two complexities",
@@ -103,7 +115,11 @@
    "example": "A full leaf [1,3,5,7] receives 6: it splits into [1,3] and [5,6,7], and 5 goes up to the parent.",
    "diagram": "full leaf [1 3 5 7] + insert 6\n      parent [..| 5 |..]   <- 5 promoted\n          /        \\\n   [1 3]            [5 6 7]",
    "pitfall": "Thinking the tree gets taller whenever a node splits; only a root split adds a level.",
-   "remember": "Overflow splits a node in two; splits can cascade, and only a root split adds height."
+   "remember": "Overflow splits a node in two; splits can cascade, and only a root split adds height.",
+   "more_examples": [
+    "Failure angle: when lakhs of ascending IDs are inserted at launch, the right-edge leaf splits again and again; the log shows a steady stream of splits with the left leaves left half empty.",
+    "Everyday: a full parking row opening a second row and adding a sign at the entrance mirrors a split with a promoted key."
+   ]
   },
   {
    "concept": "Node merges on delete",
@@ -112,7 +128,11 @@
    "explain": "A delete finds the leaf and removes the key and value. If neighbouring nodes become too empty (underflow), they may merge. Two siblings merge if they share a parent and their combined contents fit in one node. If they do not fit, keys are redistributed between them instead (rebalancing). Merge steps, after removal: copy all elements from the right node into the left; remove the right node's pointer from the parent (for non-leaf merges, demote the separator from the parent); free the right node. Merges can also propagate to the root, and a merge forming a new root reduces height. Rebalancing is a technique that reduces how many splits and merges happen.",
    "example": "Two sibling leaves holding 2 and 3 pairs, in a tree with capacity 6, merge into one leaf of 5 pairs; with capacity 4 they would be rebalanced instead.",
    "pitfall": "Merging whenever a node is half empty, even if the combined contents would not fit.",
-   "remember": "Underflow triggers a merge if contents fit, otherwise a redistribution between siblings."
+   "remember": "Underflow triggers a merge if contents fit, otherwise a redistribution between siblings.",
+   "more_examples": [
+    "For example, after a nightly purge removes most rows in an ID range, neighbouring leaves hold a couple of entries each; where combined contents fit, they merge and the parent drops a pointer.",
+    "Everyday: two half-empty shelves of books combined onto one shelf, with the sign above updated, mirror a merge."
+   ]
   }
  ],
  "tradeoffs": [
@@ -871,6 +891,352 @@
     "Leaves linked as siblings make range scans cheap",
     "Uniform lookup cost: always root to leaf"
    ]
+  }
+ ],
+ "scenarios": [
+  {
+   "title": "Choosing the enrolment primary key",
+   "concept": "Node splits and insert hot spots",
+   "page": 79,
+   "situation": "A national learning portal expects 10 crore enrolment rows. After a public announcement, inserts peak near 20,000 per second for an hour on one primary database. The team argues over what the primary key should look like, because every index will be a B+-Tree built on it.",
+   "question": "Which kind of key would you pick for the enrolment table, and what happens inside the tree under each choice?",
+   "approaches": [
+    {
+     "name": "Auto-increment bigint",
+     "how": "Each new key is bigger than every existing key, so every insert lands in the rightmost leaf. Splits happen only at the right edge, and older leaves are never touched again. Keys are 8 bytes, so many fit in a page and the tree stays short.",
+     "pros": "Compact keys, high fanout, only the newest pages stay hot in cache, cheap range scans by creation order.",
+     "cons": "One busy right edge under heavy concurrency; guessable IDs; awkward when several writers or shards must mint IDs.",
+     "seen_in": "Default identity or serial columns in MySQL InnoDB and PostgreSQL tables"
+    },
+    {
+     "name": "Random UUID (v4)",
+     "how": "Each key is random, so each insert goes to a random leaf. That leaf must be read into cache first, and it may split. Over time leaves settle around two-thirds full, and the index grows larger than a sequential one.",
+     "pros": "No single hot spot; any server or client can create IDs with no coordination.",
+     "cons": "16-byte keys lower fanout; random page reads and many splits; larger index and more write work, especially once the index exceeds memory.",
+     "seen_in": "Many web applications using UUID primary keys on PostgreSQL and MySQL"
+    },
+    {
+     "name": "Time-ordered unique ID",
+     "how": "The key starts with a timestamp and ends with random or machine bits (UUIDv7, ULID, Snowflake-style). Inserts are nearly ascending, so they cluster near the right edge, yet IDs are created without a central counter.",
+     "pros": "Mostly right-edge inserts like a counter, but globally unique and creatable anywhere.",
+     "cons": "16 bytes wide; still a busy edge; clock skew gives small disorder; reveals creation time.",
+     "seen_in": "Snowflake-style IDs; UUIDv7 (RFC 9562)"
+    },
+    {
+     "name": "Natural composite key",
+     "how": "Use (learner_id, course_id) as the key. All enrolments of one learner sit side by side, so 'my courses' is one short range scan. Inserts spread across the tree by learner, like random keys.",
+     "pros": "No extra surrogate column; the main read becomes one lookup plus a scan of adjacent entries.",
+     "cons": "Scattered inserts; wide key copied into other indexes in some engines; changing a key value means moving the row.",
+     "seen_in": "Clustered-table designs in relational databases (illustrative)"
+    }
+   ],
+   "recommended": "At 20,000 inserts per second on one primary, use a sequential or time-ordered key and add a secondary index on (learner_id, course_id) for the main read. Moving from 8 to 16 byte keys costs about 800 MB per index carrying the key (10 crore x 8 bytes), so width matters too. Choose random UUIDs only if many independent writers need IDs and the index fits in memory. If latch waits show a hot right edge, hash-partition into 8 to 16 partitions, giving each its own tree and edge.",
+   "follow_ups": [
+    {
+     "q": "How would you notice a right-edge hot spot in production?",
+     "a": "Look for waits on the last pages of the index, such as latch or lock waits, while CPU and disk look idle. Throughput stops rising when you add client threads. The fix is spreading inserts across several trees by partitioning, not buying a bigger server."
+    },
+    {
+     "q": "Can I expose the bigint in URLs?",
+     "a": "It is better not to. Sequential numbers reveal volume and invite guessing. Keep the bigint as the internal key and give users a separate random public token, stored in its own unique index."
+    }
+   ]
+  },
+  {
+   "title": "Back-filling five crore rows fast",
+   "concept": "Bottom-up growth and split cost",
+   "page": 74,
+   "situation": "A partner migration must load 5 crore historic progress rows into a table that carries four indexes, inside a four-hour night window. A trial of plain row-by-row inserts ran at about 2,000 rows per second, which would take roughly seven hours.",
+   "question": "How would you restructure the load so it fits the window, and why does each choice change the work done inside the B+-Trees?",
+   "approaches": [
+    {
+     "name": "Insert row by row",
+     "how": "Keep all indexes live and send rows in whatever order the files arrive. Every row finds a leaf in each of the four trees, and any full leaf splits. Random order means constant random page reads and splits.",
+     "pros": "Simplest; the table stays queryable and constraints are enforced throughout.",
+     "cons": "Slowest; random leaf access in four trees; leaves end about two-thirds full; the index outgrows memory and writes turn into disk waits.",
+     "seen_in": "Default behaviour of any application-level import job"
+    },
+    {
+     "name": "Sort by key, then batch insert",
+     "how": "Pre-sort the input by the primary key, then insert in large batches. Consecutive rows hit consecutive leaves, so each page is read once and filled before moving on.",
+     "pros": "No schema change; far fewer random reads; the primary-key tree behaves like an append.",
+     "cons": "Only the sorted index benefits; the other three still receive scattered keys.",
+     "seen_in": "Advice for loading InnoDB tables in primary-key order"
+    },
+    {
+     "name": "Load bare, then build indexes",
+     "how": "Load into a table with no secondary indexes, then create them. Building an index sorts all keys once and writes packed leaves, with upper levels built over them, rather than splitting leaf by leaf.",
+     "pros": "Much faster; leaves are tightly packed; each index is built in one sequential pass.",
+     "cons": "Table is not usable by index-driven queries until done; needs sort space; live writers are blocked or must be paused.",
+     "seen_in": "PostgreSQL manual advice to create indexes after bulk load; data-warehouse loads"
+    },
+    {
+     "name": "Stage and swap in",
+     "how": "Load and index a separate table or partition offline, then attach or swap it in a quick metadata change. Readers keep using the old data while the work happens elsewhere.",
+     "pros": "Little impact on readers; failed loads are simply discarded; indexes are built dense.",
+     "cons": "Needs extra disk space; works best when data is partitionable by a key such as month.",
+     "seen_in": "Partition attach and exchange workflows (illustrative)"
+    }
+   ],
+   "recommended": "For a new or empty target in an offline window, load bare and build indexes afterwards; with 5 crore rows this usually takes one sorted pass per index instead of 5 crore random inserts times four trees. If the table serves traffic during the night, stage and swap. Sorted batch inserts are the fallback for appending to a live table. Leave some free space in leaves (for example 10%) if rows will be updated later, otherwise the first updates cause a wave of splits.",
+   "follow_ups": [
+    {
+     "q": "Why are leaves fuller after an index is built from sorted data?",
+     "a": "A built index fills each leaf to a chosen level before starting the next, so nothing splits half-full. Splits from random inserts break full nodes in two, and the halves stay partly empty until more keys arrive. So bulk building avoids the roughly one-third waste."
+    },
+    {
+     "q": "What would you check before trusting the new indexes?",
+     "a": "Compare row counts and run a few point and range queries against the old and new tables. Check index size against expectation and run the planner on key queries to confirm that the new indexes are used."
+    }
+   ]
+  },
+  {
+   "title": "Index size unchanged after a purge",
+   "concept": "Merges, underflow and bloat",
+   "page": 82,
+   "situation": "A reporting database holds 30 crore event rows with five indexes totalling 90 GB. A retention decision removes everything older than 12 months, about 18 crore rows. Deletes finish, yet the indexes still occupy 90 GB and range scans did not get faster.",
+   "question": "How would you reclaim the space and prevent this from recurring?",
+   "approaches": [
+    {
+     "name": "Leave it alone",
+     "how": "Freed space inside leaves and any emptied pages are reused by later inserts. If the table keeps growing, the holes fill up over time, so no action is needed. Monitor the occupancy meanwhile.",
+     "pros": "Zero risk and effort; no extra disk or locks.",
+     "cons": "Disk stays used; scans read many sparse pages; cache holds half-empty pages; it only works if new data arrives soon.",
+     "seen_in": "Typical default in many production databases"
+    },
+    {
+     "name": "Rebuild indexes online",
+     "how": "Build a fresh dense copy of each index beside the old one, then swap them, using the engine's online rebuild feature or a repack tool. The new tree is built from sorted keys, so leaves are packed.",
+     "pros": "Reclaims space and restores scan speed without dropping the table.",
+     "cons": "Needs extra disk during the rebuild; heavy I/O; can lag replicas; must be scheduled and monitored.",
+     "seen_in": "PostgreSQL REINDEX CONCURRENTLY, pg_repack, MySQL online DDL"
+    },
+    {
+     "name": "Partition by month, drop old",
+     "how": "Split the table into monthly partitions, each with its own small indexes. Retention becomes dropping a whole partition: no per-row deletes, no merges, space returns immediately.",
+     "pros": "Instant and clean retention; small trees; maintenance is per partition.",
+     "cons": "Must be designed up front; unique keys usually must include the partition column; queries without a date filter touch all partitions.",
+     "seen_in": "Time-partitioned event, log and audit tables"
+    },
+    {
+     "name": "Copy survivors, swap tables",
+     "how": "Create a new table, copy the 12 crore rows to keep in key order, build indexes, then rename. The new indexes are dense because they are built from sorted data.",
+     "pros": "Fully compact result; good for one-off clean-up of a huge purge.",
+     "cons": "Needs double storage; a cut-over to coordinate; writes during the copy must be captured.",
+     "seen_in": "Online schema-change tools using a shadow table (illustrative)"
+    }
+   ],
+   "recommended": "For a one-off purge this large (60% of rows), rebuild the indexes online: you reclaim about half of 90 GB and speed up scans. For the long run, move the event table to monthly partitions so retention is a drop and the problem disappears. Leave it alone only if growth will refill the space within a few months, for example if 18 crore new rows arrive in the next quarter. Check free disk first: an online rebuild temporarily needs room for the new copy.",
+   "follow_ups": [
+    {
+     "q": "Why does deleting rows not shrink the index file?",
+     "a": "Deleting removes entries from leaves, but pages stay allocated to the index. Only merges, page reuse and rebuilds change the file layout. Many engines reuse empty pages for later inserts, but they rarely return space to the operating system on their own."
+    },
+    {
+     "q": "Do half-empty leaves make point lookups slower?",
+     "a": "Not much: the height stays about the same, so a lookup still reads a few pages. The cost shows in range scans, which read more pages for the same rows, and in cache, where sparse pages waste memory."
+    }
+   ]
+  },
+  {
+   "title": "Will the index fit in memory?",
+   "concept": "Lookup cost and fanout",
+   "page": 76,
+   "situation": "A billion-row (100 crore) table has an index on a 16-byte key, with 8 KB pages and about 64 GB of RAM on the database server. The product owner wants 99% of lookups under 10 ms, and asks whether to buy a bigger server.",
+   "question": "Estimate the tree's height and size, then decide what to do to keep lookups fast.",
+   "approaches": [
+    {
+     "name": "Rely on the cache",
+     "how": "Estimate: about 250 entries per 8 KB page, so log base 250 of 10^9 gives about 4 levels. The leaves total roughly 4 million pages (about 32 GB if full, nearer 45 GB at two-thirds full), while all upper levels together are about 16,000 pages, or 128 MB. The cache easily holds the top, so a lookup costs about one leaf read.",
+     "pros": "No change needed; tiny upper levels are always cached, and a lookup is one disk read in the worst case.",
+     "cons": "Leaves compete with table data for the same RAM; as data grows, more reads miss cache.",
+     "seen_in": "Normal behaviour of the buffer cache in relational databases"
+    },
+    {
+     "name": "Narrow the key",
+     "how": "Replace a long text key by a compact integer or a short fixed-size code. Smaller entries mean more per page: a 40-character text key gives about 145 per page, 5 levels and ~55 GB of full leaves, versus 4 levels and ~32 GB for 16 bytes.",
+     "pros": "Raises fanout, shrinks leaves, and often removes a level; helps every index that copies the key.",
+     "cons": "Requires schema change and mapping; hashed keys lose range queries.",
+     "seen_in": "Surrogate integer keys in relational designs; compact encodings (illustrative)"
+    },
+    {
+     "name": "Partial index on active rows",
+     "how": "If 90% of lookups touch only active records, index just those. A 10% slice is 10 crore rows: about 3 GB of leaves, easily cached, with the cold 90% reached by a slower path.",
+     "pros": "Large reduction in index size and write cost; hot tree fits comfortably in memory.",
+     "cons": "Queries must match the index condition; the cold path remains slow; the 'active' definition can drift.",
+     "seen_in": "PostgreSQL partial indexes; filtered indexes in SQL Server"
+    },
+    {
+     "name": "Partition or shard",
+     "how": "Split by state or by hash into, say, 16 pieces. Each tree has 6 crore keys and may drop from 4 levels to 3 or 4 smaller ones; the pieces can sit on different servers, each with its own RAM.",
+     "pros": "Scales memory and write capacity together; smaller maintenance units.",
+     "cons": "Operational complexity; cross-partition queries; uneven partitions.",
+     "seen_in": "Sharded relational and distributed SQL systems"
+    }
+   ],
+   "recommended": "Do the arithmetic before buying hardware: with 16-byte keys the tree is about 4 levels, the upper levels fit in about 128 MB, so a lookup is typically one leaf read from disk or cache. At 64 GB RAM this meets 10 ms unless the table and other indexes compete for memory. Narrow the key if it is long text; add a partial index if most traffic hits recent rows; partition only when size or writes outgrow one server. Confirm with a measured cache hit ratio, not an estimate. (illustrative numbers)",
+   "follow_ups": [
+    {
+     "q": "Why does adding more keys barely change the height?",
+     "a": "Height grows with the logarithm of the item count, with the fanout as the base. With about 250 per page, multiplying data by 250 adds one level. So 10x more data usually adds no level, and 1000x adds only about 1.3 levels."
+    },
+    {
+     "q": "What would make the estimate wrong?",
+     "a": "Wider entries, lower occupancy after random inserts, per-entry overhead, other indexes and table data competing for cache, and variable-length keys that change per-page capacity. So measure real index size and cache hit ratio on production-like data."
+    }
+   ]
+  }
+ ],
+ "field_notes": [
+  {
+   "title": "Indexes broke after an operating system upgrade",
+   "concept": "Sorted keys are the B-Tree's contract",
+   "page": 74,
+   "source": "Well-known PostgreSQL community warning about operating-system collation changes (details from memory)",
+   "what_happened": "After servers were moved to a newer operating system release, or a replica was built on a different one, some text indexes started to miss rows. Queries that used the index returned fewer results than a full table scan, and unique indexes sometimes allowed duplicates.",
+   "why": "A B+-Tree stores keys in sorted order and finds them by binary search, comparing against separator keys. When the library that defines text sort order changed in a new release, the order baked into the existing index no longer matched the order lookups assumed, so searches walked to the wrong subtree.",
+   "fix": "Rebuild every index that depends on text collation after such a change, and keep primary and replicas on the same library version. Some teams use collations bundled with the database to avoid this.",
+   "lesson": "An index is only valid under the comparison rule used to build it; changing that rule means rebuilding."
+  },
+  {
+   "title": "Every extra index multiplied the write work",
+   "concept": "Each write touches a leaf in every tree",
+   "page": 73,
+   "source": "Well-known public engineering write-up by a ride-hailing company on moving a database engine (details from memory)",
+   "what_happened": "A fast-growing service with many secondary indexes saw heavy write volume and large replication traffic for modest row changes. Small updates to a few columns generated writes to many index trees, and the replication stream grew with them.",
+   "why": "Each index is its own B+-Tree. In the engine described, secondary index entries pointed to the physical location of a row version, so a row update that created a new version had to add new entries to all indexes. Every one of those inserts needs a leaf update, and sometimes splits.",
+   "fix": "The company moved to an engine where secondary indexes point to the primary key, so unchanged indexes did not need updates. Other teams reduce the same pressure by dropping unused indexes and keeping rows narrow.",
+   "lesson": "Index count is a write-cost decision; count the trees touched per row change before adding another."
+  },
+  {
+   "title": "Sequential keys created a hot spot",
+   "concept": "Right-edge splits and contention",
+   "page": 79,
+   "source": "Public design guidance in distributed and relational database documentation (common pattern)",
+   "what_happened": "A system with a timestamp or counter as the leading key showed one busy node or one busy index page while the rest of the cluster idled. Adding servers did not raise insert throughput.",
+   "why": "Ascending keys always target the same rightmost leaf, so all inserts compete for one page and its splits. The tree is balanced by shape, but writes are not spread over it. Distributed systems that split key ranges across machines send all new keys to the machine owning the highest range.",
+   "fix": "Documentation commonly recommends keys that spread writes: a hashed or bucketed prefix, a leading shard or entity ID, or hash partitioning. Sequence-style IDs remain fine on a single server where the edge is not contended.",
+   "lesson": "A balanced tree does not balance writes; choose key order to match where inserts must land."
+  },
+  {
+   "title": "Purged tables stayed large and slow to scan",
+   "concept": "Underflow, merges and index bloat",
+   "page": 82,
+   "source": "Common production pattern (illustrative)",
+   "what_happened": "A team deleted two years of old rows from an audit table to cut costs. Disk use hardly changed, backups stayed the same size, and reports scanning recent months were no faster. The deletes themselves ran for hours and left long locks and a large write backlog.",
+   "why": "Deleting rows empties slots inside leaves; pages merge or get released only under certain conditions, and the file is not shrunk. Sparse leaves mean a range scan reads more pages for the same rows. Per-row deletes also write to every index on the table.",
+   "fix": "Rebuild the indexes online after the purge, delete in smaller batches during quiet hours, and move to time partitions so future retention is dropping a partition.",
+   "lesson": "Deletion frees logical space, not necessarily files; plan rebuilds or partition drops for retention."
+  }
+ ],
+ "qa": [
+  {
+   "level": "basic",
+   "q": "Why don't databases index with a plain binary search tree?",
+   "a": "A binary tree has only two children per node, so it is tall: about 30 levels for a billion keys, and each level can be a separate disk read. Its nodes are also scattered, and keeping it balanced means moving nodes and fixing pointers often. A B-Tree packs hundreds of keys into a page and gets down to 4 or 5 levels.",
+   "page": 61
+  },
+  {
+   "level": "basic",
+   "q": "What is fanout and why do we want it high on disk?",
+   "a": "Fanout is how many children a node can have. Higher fanout means each page narrows the search a lot, so you need fewer levels. Because every level can cost a disk read, fewer levels means fewer reads. Fanout and height pull in opposite directions: more of one gives less of the other.",
+   "page": 61
+  },
+  {
+   "level": "basic",
+   "q": "What is the difference between a B-Tree and a B+-Tree?",
+   "a": "In the classic B-Tree, values can sit in any node. In a B+-Tree, values sit only in the leaves, and internal nodes hold only separator keys. Smaller internal entries give higher fanout, and linked leaves make range scans easy. When a database says B-tree, it almost always means B+-Tree.",
+   "page": 73
+  },
+  {
+   "level": "basic",
+   "q": "What happens when I insert into a leaf that is already full?",
+   "a": "The leaf splits. The database makes a new node, moves about half the entries into it, places the new key in the correct half, and adds a separator key plus a pointer for the new node to the parent. If the parent is full too, it splits as well.",
+   "page": 79
+  },
+  {
+   "level": "basic",
+   "q": "Why is a range query cheap on a B+-Tree?",
+   "a": "Keys are sorted, so one lookup finds the start of the range. After that the leaves are linked to their neighbours, so the scan walks along leaf pages in order without going back up the tree. The cost is one descent plus reading the pages that hold the range.",
+   "page": 77
+  },
+  {
+   "level": "basic",
+   "q": "How many page reads does a lookup in a billion-row index need?",
+   "a": "About the height of the tree. With around a hundred keys per page, that is about 5 levels; with several hundred, about 4. The upper levels are small and usually in cache, so in practice a lookup often costs one or two real disk reads.",
+   "page": 76
+  },
+  {
+   "level": "deeper",
+   "q": "Why does B-Tree lookup have two different logarithms?",
+   "a": "Reading pages is counted by the tree's fanout: each level cuts the search space by that factor, so page reads equal log base fanout of the item count, which is the height. Comparisons inside a page use binary search, so they are log base 2. Disk time follows the first number, CPU the second.",
+   "page": 76
+  },
+  {
+   "level": "deeper",
+   "q": "Why does the height of a B-Tree only change when the root splits?",
+   "a": "Because trees grow from the bottom. A leaf or internal split adds a sibling at the same level and one separator in the parent, so the tree gets wider. Only when the split reaches the root is there no parent to hold the new separator, so a new root is made above, and every path gets one step longer.",
+   "page": 79
+  },
+  {
+   "level": "deeper",
+   "q": "Why can nodes be only half full, and does that hurt?",
+   "a": "Nodes keep spare room so that inserts and updates do not split the page every time. After a split, two nodes are about half full. Occupancy can drop to around 50%, though it is usually higher. Lookups do not suffer, but you pay in disk space and in cache memory, which holds half-empty pages.",
+   "page": 74
+  },
+  {
+   "level": "deeper",
+   "q": "How do HDD and SSD behaviour shape a B-Tree design?",
+   "a": "Both devices move whole blocks, so a node is sized to fill a block. On a spinning disk, seeks dominate, so fewer levels matter most. On an SSD, random access is much cheaper, but writing a page needs erased space, and garbage collection can slow random small writes. Block-sized nodes and fewer rewrites help on both.",
+   "page": 65
+  },
+  {
+   "level": "deeper",
+   "q": "When do you merge two underfull nodes and when do you redistribute?",
+   "a": "If the two siblings share a parent and their entries fit together in one node, merge them: copy the right one into the left, drop the pointer in the parent, free the right node. If they do not fit, move keys from the fuller to the emptier and update the separator. Redistribution avoids a structural change.",
+   "page": 82
+  },
+  {
+   "level": "deeper",
+   "q": "Why do ascending inserts leave the leaves about half full?",
+   "a": "Each new key goes to the rightmost leaf. When it fills, it splits in the middle, leaving the left half behind with nothing more to add to it, since all future keys are larger. So each left leaf stays at roughly half. Our hands-on run shows about 50% occupancy against about 69% for random order.",
+   "page": 79
+  },
+  {
+   "level": "senior",
+   "q": "Auto-increment IDs or random UUIDs for a heavy-insert table: how do you decide?",
+   "a": "Auto-increment keys append at the right edge: dense pages, small keys, warm cache, but one hot edge under extreme concurrency. Random UUIDs spread writes but touch random leaves, split often, and make wider indexes that stop fitting in memory. I would use sequential or time-ordered IDs on one primary, and partition if the edge contends.",
+   "page": 79
+  },
+  {
+   "level": "senior",
+   "q": "Estimate the height and cacheable part of an index over 100 crore keys.",
+   "a": "Say 8 KB pages and 16-byte keys: about 250 entries per page, so about 4 levels. Leaves are around 4 million pages, 30 to 45 GB depending on occupancy. All upper levels together are about 16,000 pages, roughly 128 MB, so they are always cached. A lookup is then about one leaf read. I would then verify against measured size.",
+   "page": 76
+  },
+  {
+   "level": "senior",
+   "q": "Why does adding indexes slow down writes, and how do you decide how many to keep?",
+   "a": "Every index is its own B+-Tree, and each insert, delete or indexed-column update must modify a leaf in each of them, sometimes with splits. Five indexes mean about five times the page writes. I keep indexes only for queries I can name, check usage statistics, and drop unused or overlapping ones.",
+   "page": 73
+  },
+  {
+   "level": "senior",
+   "q": "How would you handle retention of a huge indexed table?",
+   "a": "Per-row deletes touch every index, produce underfull leaves, and do not shrink files. I would partition by time so retention drops a partition: instant, no merges, space freed. For an existing unpartitioned table, I would delete in small batches off-peak and then rebuild the indexes online, checking disk headroom first.",
+   "page": 82
+  },
+  {
+   "level": "senior",
+   "q": "How does the order of columns in a composite index affect range queries?",
+   "a": "The index is sorted by the first column, then the second within it. Equality on the leading column plus a range on the second reads one contiguous run of leaves. A range on the first column and a filter on the second cannot be answered by one scan. So lead with equality columns, then the range column. This follows from sorted separator keys.",
+   "page": 74
+  },
+  {
+   "level": "senior",
+   "q": "When would you not choose a B-Tree for a store?",
+   "a": "B-Trees update pages in place, so heavy random writes mean many page rewrites and splits. For write-dominated or append-style workloads such as logs, metrics, or event streams, immutable structures that buffer and write sequentially, like LSM-style engines, can be better. For read-heavy, range-query workloads with updates, B+-Trees remain the safe default.",
+   "page": 56
   }
  ]
 }

@@ -1,11 +1,11 @@
 Enrich an existing study pack with real-world thinking. Do NOT rewrite or shorten what is there.
-- Existing pack: F:\newVentures\revision-saathi\books\database-internals\content\ch01.json (read it fully first)
-- Chapter text: F:\newVentures\revision-saathi\books\database-internals\text\ch01.md (5460 words; read it, in parts if long, so every addition is grounded)
+- Existing pack: F:\newVentures\revision-saathi\books\database-internals\content\ch02.json (read it fully first)
+- Chapter text: F:\newVentures\revision-saathi\books\database-internals\text\ch02.md (5698 words; read it, in parts if long, so every addition is grounded)
 - Schema: F:\newVentures\revision-saathi\references\schema.md (read the scenarios, field_notes, qa and more_examples parts and the Quality bar). MODE: technical.
-- Document: Database Internals, unit "1. Introduction and Overview". Learner goal: know it end to end; senior digital-platform consultant (India). Edit this line if the goal differs.
+- Document: Database Internals, unit "2. B-Tree Basics". Learner goal: know it end to end; senior digital-platform consultant (India). Edit this line if the goal differs.
 - Add: scenarios 3-5, field_notes 3-5, qa 15-30; and a more_examples list (1-2 items) on 3-6 walkthrough steps. Keep every other field as it is, except fixing a clear factual error (say which in your reply).
 - Scenarios: real problems a practitioner meets, each solved 2-4 genuinely different ways that real teams use, with honest pros/cons, 'seen_in' systems (publicly known, or '(illustrative)'), and a recommendation that depends on the numbers. At least one is a "Large government portal" setting (inspiration: F:\newVentures\revision-saathi\books\database-internals\case-brief.md; generic, never name a real project, organisation or vendor).
 - Field notes: well-known public incidents and postmortems where possible (public facts only, no blame), else common production patterns marked '(illustrative)'. Never invent a named company's incident.
 - Q&A: one third each basic / deeper / senior; answers you would say aloud in 30-60 seconds.
 - Own words only; page numbers from the [p. N] markers.
-When done run: python F:\newVentures\revision-saathi\engine\validate.py F:\newVentures\revision-saathi\books\database-internals --only ch01 --run-code  and fix until 0 errors.
+When done run: python F:\newVentures\revision-saathi\engine\validate.py F:\newVentures\revision-saathi\books\database-internals --only ch02 --run-code  and fix until 0 errors.
