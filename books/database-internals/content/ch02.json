@@ -14,10 +14,10 @@
    "concept": "Why trees, and why in place",
    "section": "Chapter intro",
    "page": 56,
-   "explain": "Mutable storage structures usually update records right where they sit in the file, rather than writing a new copy. The B-Tree is the most popular of these and sits behind many open source databases. It dates from 1971 and had many variants by 1979. To see why it exists, the chapter first looks at ordinary search trees (binary trees, 2-3-trees, AVL trees) and asks why they do not suit disks. For simplicity the chapter assumes one key maps to one record at one location, although real engines may keep several versions of a record.",
+   "explain": "Mutable storage structures usually update records right where they sit in the file, rather than writing a new copy. The B-Tree is one of the most popular of these and sits behind many open source databases. It dates from 1971 and had many variants by 1979. To see why it exists, the chapter first looks at ordinary search trees (binary trees, 2-3-trees, AVL trees) and asks why they do not suit disks. For simplicity the chapter assumes one key maps to one record at one location, although real engines may keep several versions of a record.",
    "example": "A customer table where an address change overwrites the row in its existing page is an in-place update.",
    "pitfall": "Assuming one key always means one stored version; engines with versioning keep several.",
-   "remember": "B-Trees are the default mutable, in-place structure, built to fix what ordinary trees get wrong on disk."
+   "remember": "B-Trees are a leading mutable, in-place structure, built to fix ordinary trees' disk problems."
   },
   {
    "concept": "Binary search trees in a nutshell",
@@ -58,7 +58,7 @@
    "section": "Disk-Based Structures",
    "page": 64,
    "explain": "Design follows the hardware. On a spinning disk, the costly part is positioning the head (a seek); once positioned, reading contiguous bytes is cheap, hence the praise for sequential I/O. The smallest transfer is a sector (512 bytes to 4 KB). An SSD has no moving parts, but its smallest read or write is a page (about 2-16 KB), and pages must be written into erased cells. Erasing happens a whole block (64-512 pages) at a time. The flash translation layer maps page IDs to physical places and runs garbage collection, moving live pages and erasing blocks. Both device types are accessed block-wise, so reading one word fetches a whole block. On SSDs random versus sequential matters less, but garbage collection can hurt random, unaligned writes.",
-   "example": "Updating one byte on an SSD still rewrites a page; if the block has no free pages, the controller may have to relocate live pages first.",
+   "example": "Changing one byte on an SSD means programming a whole fresh, already-erased page; the stale page is reclaimed later, when garbage collection moves live pages out of its block and erases it.",
    "pitfall": "Assuming SSDs make access patterns irrelevant; block size, writes and garbage collection still matter.",
    "remember": "All disks move whole blocks, so data structures must be built around block-sized reads."
   },
@@ -75,13 +75,13 @@
    "concept": "B-Tree shape and B+-Trees",
    "section": "Ubiquitous B-Trees",
    "page": 69,
-   "explain": "A B-Tree is like a library catalogue: pick the cabinet, then shelf, then drawer, then card. Each node holds up to N sorted keys and N+1 child pointers. The root has no parent, leaves have no children, and internal nodes link them. Node and page are used interchangeably. Occupancy is how full a node is relative to its capacity. Because keys are sorted, binary search works inside a node, and since a node holds dozens or hundreds of keys, one disk read per level is enough. Point queries (equals) and range queries (less than, greater than) are both efficient. The version everybody means today is the B+-Tree: values live only in leaves, and internal nodes hold just separator keys. So all data operations touch leaves, and affect higher levels only on splits and merges.",
+   "explain": "A B-Tree is like a library catalogue: pick the cabinet, then shelf, then drawer, then card. Each node holds up to N sorted keys and N+1 child pointers. The root has no parent, leaves have no children, and internal nodes link them. Node and page are used interchangeably. Occupancy is how full a node is relative to its capacity. Because keys are sorted, binary search works inside a node, and since a node holds dozens or hundreds of keys, one disk read per level is enough. Point queries (equals) and range queries (less than, greater than) are both efficient. The variant that became widespread, and that most literature (and MySQL InnoDB) simply calls a B-Tree, is the B+-Tree: values live only in leaves, and internal nodes hold just separator keys. So all data operations touch leaves, and affect higher levels only on splits and merges.",
    "example": "Finding one key among 4 billion needs only about 32 comparisons, and just a few page reads when each page holds hundreds of keys.",
    "diagram": "          [ 20 | 40 ]            root\n         /     |      \\\n   [5|10]   [25|30]   [45|50]    internal\n    |  |  |   | | |    | | |\n   leaves hold the values, linked to siblings",
    "pitfall": "Reading B-Tree as the original variant; most systems, including InnoDB, mean the B+-Tree.",
    "remember": "B+-Trees keep values only in leaves, with sorted separator keys above guiding the search.",
    "more_examples": [
-    "For example, a state-wise register of 10 crore citizens with a 4-level index: 1 root page, a few hundred second-level pages, then thousands, then leaves; any lookup reads exactly 4 pages.",
+    "For example, 10 crore keys with about 100 entries per page form a 4-level tree: 1 root page, 100 second-level pages, 10,000 third-level pages and 10 lakh leaves of 100 keys each; every lookup reads 4 pages (illustrative).",
     "Railway analogy (illustrative): zone, then division, then station, then platform narrows a journey the way separator keys narrow a key range."
    ]
   },
@@ -89,7 +89,7 @@
    "concept": "Separator keys and tree growth",
    "section": "Separator Keys",
    "page": 74,
-   "explain": "Separator keys (also index entries or divider cells) split the tree into subtrees, each owning a key range. The first pointer leads to keys below the first separator, the last to keys at or above the last separator, and each pointer between covers a range between two neighbours. Leaves often have sibling pointers, sometimes both ways, so a range scan moves along the leaf level without climbing back to the parent. A key difference from binary trees: B-Trees grow from the bottom up. Leaves fill and split, which adds internal nodes and eventually height. Nodes keep spare room for future inserts, so utilisation can fall to 50% but is usually higher, and that does not hurt performance.",
+   "explain": "Separator keys (also index entries or divider cells) split the tree into subtrees, each owning a key range. The first pointer leads to keys below the first separator, the last to keys at or above the last separator, and each pointer between covers a range between two neighbours. Leaves often have sibling pointers, sometimes both ways, so a range scan moves along the leaf level without climbing back to the parent. A key difference from binary trees: B-Trees grow from the bottom up. Leaves fill and split, which adds internal nodes and eventually height. Nodes keep spare room for future inserts, so utilisation can fall to 50% but is usually much higher, and fuller nodes do not hurt performance.",
    "example": "A node with separators 20 and 40 sends key 15 left, key 25 to the middle pointer and key 40 to the right pointer.",
    "pitfall": "Putting the equal key on the wrong side; a key equal to a separator goes right.",
    "remember": "Separator keys carve key ranges per child; the tree grows upward, not downward.",
@@ -105,19 +105,22 @@
    "explain": "A lookup is a single root-to-leaf walk. In each node, binary search finds the separator that picks the child; repeat until the leaf, where the key is found or its predecessor shows it is absent. Early levels are coarse and later ones are finer. Point queries stop there; range scans start at the nearest key and follow sibling pointers until the range ends. Two costs are counted separately. Block transfers: log base N of M, equal to the height. Comparisons: log base 2 of M, as each comparison halves the search within a node. Textbooks write both as log M because the base is only a constant factor. For disks, the base-N number is the one that matters.",
    "example": "With 100 keys per node and 1 billion items, about 5 page reads, yet around 30 comparisons in memory.",
    "pitfall": "Quoting 'log M' without saying whether it counts page reads or comparisons.",
-   "remember": "Page reads scale with log base fanout; comparisons scale with log base 2."
+   "remember": "Page reads scale with log base fanout; comparisons scale with log base 2.",
+   "more_examples": [
+    "Worked height: 1 crore keys at fanout 100 need 4 levels (100^3 is 10 lakh, too few; 100^4 is 10 crore). At fanout 500 they need only 3 levels (500^2 is 2.5 lakh; 500^3 is 12.5 crore), saving one page read per lookup."
+   ]
   },
   {
    "concept": "Node splits on insert",
    "section": "B-Tree Node Splits",
    "page": 79,
-   "explain": "An insert locates the target leaf with the lookup algorithm and adds the key there. If the node overflows, meaning it would exceed N key-value pairs (or N+1 pointers for non-leaf nodes), it splits. Four steps: allocate a new node; move half the elements into it; put the new element into the proper half, guided by the separator rule; add a separator key and pointer for the new node to the parent. The promoted key is the split point. If the parent is now full, it splits too, and this can cascade to the root. A root split creates a new root and raises the height by one; that is the only way height grows. In leaf splits keys move with their values.",
+   "explain": "An insert locates the target leaf with the lookup algorithm and adds the key there. If the node overflows, meaning it would exceed N key-value pairs (or N+1 pointers for non-leaf nodes), it splits. Four steps: allocate a new node; move half the elements into it; put the new element into the proper half, guided by the separator rule; add a separator key and pointer for the new node to the parent. The promoted key is the split point. If the parent is now full, it splits too, and this can cascade to the root. A root split creates a new root and raises the height by one; that is the only way height grows. In leaf splits keys move with their values and the new node's first key is copied up; in non-leaf splits the split-point key itself moves up.",
    "example": "A full leaf [1,3,5,7] receives 6: it splits into [1,3] and [5,6,7], and 5 goes up to the parent.",
    "diagram": "full leaf [1 3 5 7] + insert 6\n      parent [..| 5 |..]   <- 5 promoted\n          /        \\\n   [1 3]            [5 6 7]",
    "pitfall": "Thinking the tree gets taller whenever a node splits; only a root split adds a level.",
    "remember": "Overflow splits a node in two; splits can cascade, and only a root split adds height.",
    "more_examples": [
-    "Failure angle: when lakhs of ascending IDs are inserted at launch, the right-edge leaf splits again and again; the log shows a steady stream of splits with the left leaves left half empty.",
+    "Failure angle: when lakhs of ascending IDs are inserted at launch, the right-edge leaf splits again and again; with a plain midpoint split, every leaf left behind stays about half full.",
     "Everyday: a full parking row opening a second row and adding a sign at the entrance mirrors a split with a promoted key."
    ]
   },
@@ -131,7 +134,7 @@
    "remember": "Underflow triggers a merge if contents fit, otherwise a redistribution between siblings.",
    "more_examples": [
     "For example, after a nightly purge removes most rows in an ID range, neighbouring leaves hold a couple of entries each; where combined contents fit, they merge and the parent drops a pointer.",
-    "Everyday: two half-empty shelves of books combined onto one shelf, with the sign above updated, mirror a merge."
+    "Worked merge (capacity 4): parent [30] over leaves [10 20] and [30 40]. Deleting 20 and 40 leaves [10] and [30]; 2 entries fit in one node, so they merge into [10 30], the parent drops separator 30 and its pointer, and the right leaf is freed."
    ]
   }
  ],
@@ -296,8 +299,8 @@
  "cards": [
   {
    "type": "basic",
-   "front": "Why do mutable storage structures usually update in place?",
-   "back": "Records are changed directly at their location in the data file, with no new copy. This is the opposite of the immutable, append-style approach from Ch 1.",
+   "front": "What does an in-place update mean for a mutable storage structure?",
+   "back": "Insert, update and delete change the record directly at its existing location in the data file instead of writing a new copy elsewhere.",
    "page": 56,
    "tag": "basics"
   },
@@ -562,6 +565,31 @@
    "text": "Keys in B-Tree nodes act as {{c1::separator keys}} (also index entries or divider cells) that split the tree into subtrees.",
    "page": 74,
    "tag": "bplus"
+  },
+  {
+   "type": "cloze",
+   "text": "On a spinning disk, the most expensive part of an operation is {{c1::positioning the head (the seek)}}; contiguous reads after that are cheap.",
+   "page": 64,
+   "tag": "hardware"
+  },
+  {
+   "type": "cloze",
+   "text": "SSD pages are typically {{c1::2 to 16 KB}}, and an erase block holds {{c2::64 to 512}} pages.",
+   "page": 65,
+   "tag": "hardware"
+  },
+  {
+   "type": "cloze",
+   "text": "In a leaf split the new node's first key is {{c1::copied}} up to the parent; in a non-leaf split the split-point key {{c2::moves}} up and leaves the node.",
+   "page": 79,
+   "tag": "split"
+  },
+  {
+   "type": "cloze",
+   "text": "With 1 crore keys, fanout 100 gives about {{c1::4}} levels, while fanout 500 gives about {{c2::3}}.",
+   "extra": "100^4 = 10 crore; 500^3 = 12.5 crore.",
+   "page": 76,
+   "tag": "lookup"
   }
  ],
  "exercises": [
@@ -611,7 +639,7 @@
    "level": "design",
    "q": "Design the index for a learner-enrolment table of 10 crore rows in a national learning portal, where most queries are 'get all enrolments for learner X' and 'enrolments created between two dates'. How does B+-Tree knowledge guide the choice of keys and expectations?",
    "hint": "Think composite key, range scans, and what inserts do to the tree.",
-   "answer": "Use B+-Tree indexes: one on (learner_id, created_at) serves the first query as a short range scan on one subtree, and one on created_at serves date windows by a scan along linked leaves. With perhaps 100-500 keys per page, 10 crore rows need only about 4 levels, so each lookup is a handful of page reads, with the top levels cached. Expect time-ordered inserts to hit the rightmost leaf (splits at half occupancy), and random learner IDs to scatter writes. Each extra index adds work on every insert and split, so index only what the queries need. (illustrative numbers)",
+   "answer": "Use B+-Tree indexes: one on (learner_id, created_at) serves the first query as a short range scan on one subtree, and one on created_at serves date windows by a scan along linked leaves. With perhaps 100-500 keys per page, 10 crore rows need only about 4 levels, so each lookup is a handful of page reads, with the top levels cached. Expect time-ordered inserts to hit the rightmost leaf (with plain midpoint splits, leaves left behind stay about half full), and random learner IDs to scatter writes. Each extra index adds work on every insert and split, so index only what the queries need. (illustrative numbers)",
    "page": 76
   },
   {
@@ -752,7 +780,7 @@
   }
  ],
  "quick_revision": [
-  "B-Trees are mutable, in-place structures; the dominant default in many databases.",
+  "B-Trees are mutable, in-place structures and one of the most popular storage structures in databases.",
   "A BST is an in-memory sorted tree: left keys smaller, right keys larger.",
   "Unbalanced BSTs degrade to O(N); balancing, such as rotations, keeps O(log N).",
   "Fanout is the maximum children per node; fanout and height are inversely related.",
@@ -764,7 +792,7 @@
   "Node roles: root (no parent), internal, leaf (no children); node and page are synonyms.",
   "B+-Trees store values only in leaves; internal nodes keep separator keys.",
   "Separator keys split key ranges among children; leaf sibling links make range scans cheap.",
-  "B-Trees grow bottom-up; spare space in nodes keeps utilisation often above 50%.",
+  "B-Trees grow bottom-up; reserved free space means utilisation can drop to 50%, though usually higher.",
   "Lookup: one root-to-leaf walk with binary search per node; pages cost log base N, comparisons log base 2.",
   "Insert overflow splits a node: new node, move half, place the element, promote a separator to the parent.",
   "Splits may cascade to the root; only a root split adds height.",
@@ -890,6 +918,36 @@
     "Smaller internal entries give higher fanout and a lower tree",
     "Leaves linked as siblings make range scans cheap",
     "Uniform lookup cost: always root to leaf"
+   ]
+  },
+  {
+   "q": "What breaks if a high-insert table uses random UUIDs as its primary key?",
+   "points": [
+    "Each insert goes to a random leaf, which must be read into cache first",
+    "Splits happen all over the tree; leaves settle around two-thirds full",
+    "16-byte keys lower fanout and enlarge every index carrying the key",
+    "Once the index outgrows memory, inserts become random disk reads",
+    "Trade-off: no central counter and no hot right edge; time-ordered IDs keep both benefits"
+   ]
+  },
+  {
+   "q": "Why not make B-Tree pages much bigger, say 1 MB, to raise fanout?",
+   "points": [
+    "Height grows with log base fanout, so 8 KB to 1 MB saves maybe one level",
+    "Every point lookup then transfers far more bytes than it needs",
+    "Splits and merges move and rewrite much larger pages",
+    "Cache holds fewer, coarser pages, so hot data is diluted",
+    "Pages are sized to match device blocks; moderate sizes balance seeks against transfer"
+   ]
+  },
+  {
+   "q": "What breaks if you delete 60% of rows from a large indexed table in one go?",
+   "points": [
+    "Every index tree gets a leaf write per deleted row: long, heavy delete",
+    "Leaves underflow; only some merge, and files rarely shrink",
+    "Range scans read more sparse pages for the same rows",
+    "Fix now with batched deletes plus an online rebuild",
+    "Prevent with time partitions, so retention drops whole trees"
    ]
   }
  ],
@@ -1026,7 +1084,7 @@
      "seen_in": "Online schema-change tools using a shadow table (illustrative)"
     }
    ],
-   "recommended": "For a one-off purge this large (60% of rows), rebuild the indexes online: you reclaim about half of 90 GB and speed up scans. For the long run, move the event table to monthly partitions so retention is a drop and the problem disappears. Leave it alone only if growth will refill the space within a few months, for example if 18 crore new rows arrive in the next quarter. Check free disk first: an online rebuild temporarily needs room for the new copy.",
+   "recommended": "For a one-off purge this large (60% of rows), rebuild the indexes online: the 12 crore survivors need roughly 25-36 GB once packed, so you reclaim well over half of the 90 GB and speed up scans. For the long run, move the event table to monthly partitions so retention is a drop and the problem disappears. Leave it alone only if growth will refill the space within a few months, for example if 18 crore new rows arrive in the next quarter. Check free disk first: an online rebuild temporarily needs room for the new copy.",
    "follow_ups": [
     {
      "q": "Why does deleting rows not shrink the index file?",
@@ -1068,7 +1126,7 @@
     },
     {
      "name": "Partition or shard",
-     "how": "Split by state or by hash into, say, 16 pieces. Each tree has 6 crore keys and may drop from 4 levels to 3 or 4 smaller ones; the pieces can sit on different servers, each with its own RAM.",
+     "how": "Split by state or by hash into, say, 16 pieces. Each tree holds about 6 crore keys and still needs about 4 levels (250^3 is only about 1.6 crore), but is a sixteenth of the size; the pieces can sit on different servers, each with its own RAM.",
      "pros": "Scales memory and write capacity together; smaller maintenance units.",
      "cons": "Operational complexity; cross-partition queries; uneven partitions.",
      "seen_in": "Sharded relational and distributed SQL systems"
@@ -1078,7 +1136,7 @@
    "follow_ups": [
     {
      "q": "Why does adding more keys barely change the height?",
-     "a": "Height grows with the logarithm of the item count, with the fanout as the base. With about 250 per page, multiplying data by 250 adds one level. So 10x more data usually adds no level, and 1000x adds only about 1.3 levels."
+     "a": "Height grows with the logarithm of the item count, with the fanout as the base. With about 250 per page, multiplying data by 250 adds one level. So 10x more data often adds no level, and 1000x adds only about 1.3 levels."
     },
     {
      "q": "What would make the estimate wrong?",
@@ -1092,21 +1150,21 @@
    "title": "Indexes broke after an operating system upgrade",
    "concept": "Sorted keys are the B-Tree's contract",
    "page": 74,
-   "source": "Well-known PostgreSQL community warning about operating-system collation changes (details from memory)",
+   "source": "Well-known PostgreSQL community warning after the glibc 2.28 collation change (2018); public facts",
    "what_happened": "After servers were moved to a newer operating system release, or a replica was built on a different one, some text indexes started to miss rows. Queries that used the index returned fewer results than a full table scan, and unique indexes sometimes allowed duplicates.",
    "why": "A B+-Tree stores keys in sorted order and finds them by binary search, comparing against separator keys. When the library that defines text sort order changed in a new release, the order baked into the existing index no longer matched the order lookups assumed, so searches walked to the wrong subtree.",
    "fix": "Rebuild every index that depends on text collation after such a change, and keep primary and replicas on the same library version. Some teams use collations bundled with the database to avoid this.",
    "lesson": "An index is only valid under the comparison rule used to build it; changing that rule means rebuilding."
   },
   {
-   "title": "Every extra index multiplied the write work",
-   "concept": "Each write touches a leaf in every tree",
-   "page": 73,
-   "source": "Well-known public engineering write-up by a ride-hailing company on moving a database engine (details from memory)",
-   "what_happened": "A fast-growing service with many secondary indexes saw heavy write volume and large replication traffic for modest row changes. Small updates to a few columns generated writes to many index trees, and the replication stream grew with them.",
-   "why": "Each index is its own B+-Tree. In the engine described, secondary index entries pointed to the physical location of a row version, so a row update that created a new version had to add new entries to all indexes. Every one of those inserts needs a leaf update, and sometimes splits.",
-   "fix": "The company moved to an engine where secondary indexes point to the primary key, so unchanged indexes did not need updates. Other teams reduce the same pressure by dropping unused indexes and keeping rows narrow.",
-   "lesson": "Index count is a write-cost decision; count the trees touched per row change before adding another."
+   "title": "Freshly rebuilt index slowed the next day's writes",
+   "concept": "Reserved free space and node splits",
+   "page": 74,
+   "source": "Common production pattern (illustrative)",
+   "what_happened": "After a weekend rebuild packed an index on a random-key column with leaves 100% full, the index was smaller and scans were faster. On Monday, insert latency and write volume jumped for several hours, then slowly settled back.",
+   "why": "With no free space left, almost every random insert landed in a full leaf and forced a split: a new page, half the entries moved, a separator added to the parent. B-Trees normally keep spare room in nodes precisely to absorb inserts without splitting each time.",
+   "fix": "Rebuild random-insert indexes with some free space per leaf (a fill factor around 80-90%), and keep 100% only for append-only or read-only indexes where new keys land at the right edge.",
+   "lesson": "Packed leaves suit read-only data; leave free space where random inserts will arrive."
   },
   {
    "title": "Sequential keys created a hot spot",
@@ -1181,7 +1239,7 @@
   {
    "level": "deeper",
    "q": "Why can nodes be only half full, and does that hurt?",
-   "a": "Nodes keep spare room so that inserts and updates do not split the page every time. After a split, two nodes are about half full. Occupancy can drop to around 50%, though it is usually higher. Lookups do not suffer, but you pay in disk space and in cache memory, which holds half-empty pages.",
+   "a": "Nodes keep spare room so that inserts and updates do not split the page every time, and a split leaves two nodes about half full. Occupancy can drop to around 50%, though it is usually higher, and the chapter notes fuller nodes do not hurt performance. Low occupancy costs disk space, cache memory and extra pages read in range scans.",
    "page": 74
   },
   {
@@ -1235,7 +1293,7 @@
   {
    "level": "senior",
    "q": "When would you not choose a B-Tree for a store?",
-   "a": "B-Trees update pages in place, so heavy random writes mean many page rewrites and splits. For write-dominated or append-style workloads such as logs, metrics, or event streams, immutable structures that buffer and write sequentially, like LSM-style engines, can be better. For read-heavy, range-query workloads with updates, B+-Trees remain the safe default.",
+   "a": "B-Trees update pages in place, so heavy random writes mean many page rewrites and splits. For write-dominated or append-style workloads such as logs, metrics, or event streams, immutable structures that buffer and write sequentially, like LSM-style engines, can be better. For read-heavy, range-query workloads with updates, B+-Trees remain the safe default. (Extra context: LSM-style engines come in later chapters.)",
    "page": 56
   }
  ]
