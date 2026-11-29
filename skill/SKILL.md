@@ -29,6 +29,10 @@ One command does all the routine work: `python F:\newVentures\revision-saathi\rs
 4. Tell the owner in 3-5 lines: what the chapter covers, one hands-on or scenario to try, and the progress count. If they said "keep going", launch the next chapter straight away.
 5. When a book is finished, WhatsApp the link with the whatsapp-send skill if the owner asked.
 
+Every pack has real-world thinking sections (owner, 29 Nov 2026): `scenarios` (a real problem, 2-4 approaches real teams use, a recommendation and follow-ups; Practise → Scenarios), `field_notes` (real incidents and production lessons; Learn → From the field), `qa` (basic/deeper/senior revision Q&A; Revise → Q&A; senior Q&A also goes on the print sheet) and `more_examples` on walkthrough steps. For packs written before these existed: `python rs.py enrich <slug> <chNN>` prints an enrich prompt → ONE revision-writer agent → `rs.py finish <slug> <chNN>`. Same one-at-a-time rule.
+
+**Model choice:** Sonnet by default. Opus for the hardest units (consensus, distributed transactions and the like) and for review passes, when the owner agrees; it costs about 1.5x the tokens and 2x the time of Sonnet.
+
 ## 3. Study help in chat
 - **"interview me on chapter N"**: launch ONE `revision-interviewer` agent (sonnet) with the pack path, or run it inline. It asks one open design or scenario question, pushes back 3-4 times, scores 1-5 on accuracy, trade-offs and clarity, names the weak spots, and appends a line to PROGRESS.md (`interview chNN: score, weak spots`).
 - "quiz me on chapter N": 5 questions from the pack, one at a time.

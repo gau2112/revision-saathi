@@ -22,3 +22,4 @@ ch15 | 14. Consensus (part 2) | pp. 476-590 | 15455 words | status: todo
 
 Model plan (owner, 29 Nov 2026): units ch13-ch15 (distributed transactions, consensus) written by Opus; all others by Sonnet.
 After the book is done (owner, 29 Nov 2026): Opus review of ch05, ch06, ch07, one at a time: check every card and quiz answer against text/chNN.md, fill thin sections (worked examples), bring cloze to about 1/3; then rs.py finish each.
+Real-world sections added to the format (owner, 29 Nov 2026): scenarios, field_notes, qa, more_examples. Enrich ch01-ch14 one at a time (rs.py enrich); ch15 gets them when written. Sonnet for ch01-ch12 except ch05-ch07, which get enrich + Opus review in one pass; Opus for ch13-ch15.

@@ -7,6 +7,8 @@
   python rs.py finish SLUG CHID
         validate (+ run hands-on code), build app/Anki/print sheet, public copy (unless private),
         update PROGRESS.md and the site index, leak-check, commit and push
+  python rs.py enrich SLUG CHID
+        print the prompt to add scenarios / field notes / Q&A / more examples to an existing pack (then finish SLUG CHID)
   python rs.py status
         all books and their progress
   python rs.py rebuild [-m "message"]
@@ -70,10 +72,12 @@ def cmd_next(a):
     cid = todo[0]; ch = next(c for c in m['chapters'] if c['id'] == cid)
     goal = next((l for l in progress_lines(a.slug) if l.startswith('Learner goal')), '')
     mode = m.get('mode', 'technical')
-    extra = {'technical': '3 hands-on stdlib-Python programs (run each), real_world 5-8 items across >= 4 dimensions'
+    extra = {'technical': '3 hands-on stdlib-Python programs (run each), real_world 5-8 items across >= 4 dimensions, '
+                          'scenarios 3-5 (real problem, 2-4 approaches real teams use, recommendation), field_notes 3-5 (real incidents and production lessons), '
+                          'qa 15-30 (basic/deeper/senior), more_examples on 3-6 walkthrough steps'
                           + (f'; "Large government portal" items take inspiration from {bd / "case-brief.md"} (generic; never name a real project, organisation or vendor)' if (bd / 'case-brief.md').exists() else ''),
-             'policy': 'NO hands-on code; add clauses, risks, ambiguities, checklist (see the schema Modes section); scenario-style exercises',
-             'report': 'NO hands-on code; add claims, numbers, critique (see the schema Modes section)'}[mode]
+             'policy': 'NO hands-on code; add clauses, risks, ambiguities, checklist (see the schema Modes section); scenario-style exercises; scenarios 2-4, field_notes 2-4, qa 12-25',
+             'report': 'NO hands-on code; add claims, numbers, critique (see the schema Modes section); scenarios 2-4, field_notes 2-4, qa 12-25'}[mode]
     prompt = f"""Write the full study pack for one chapter.
 - Chapter text: {bd / 'text' / (cid + '.md')} ({ch['words']} words; read all of it, in parts if long)
 - Output: {bd / 'content' / (cid + '.json')}
@@ -83,6 +87,27 @@ def cmd_next(a):
 - Pages: use the [p. N] markers{' (virtual pages)' if m.get('page_kind') == 'virtual' else ''}.
 - Keep cloze cards to about one third; walkthrough 5-14 steps; counts scale down for short units.
 When done run: python {ENG / 'validate.py'} {bd} --only {cid} --run-code  and fix until 0 errors (warnings are printed; fix the easy ones)."""
+    (bd / 'next_prompt.txt').write_text(prompt, encoding='utf-8')
+    print(prompt)
+
+def cmd_enrich(a):
+    """Prompt to add the real-world sections (scenarios, field_notes, qa, more_examples) to an existing pack."""
+    bd = BOOKS / a.slug; m = man(a.slug); cid = a.chid
+    ch = next(c for c in m['chapters'] if c['id'] == cid)
+    goal = next((l for l in progress_lines(a.slug) if l.startswith('Learner goal')), '')
+    mode = m.get('mode', 'technical')
+    counts = 'scenarios 3-5, field_notes 3-5, qa 15-30' if mode == 'technical' else 'scenarios 2-4, field_notes 2-4, qa 12-25'
+    prompt = f"""Enrich an existing study pack with real-world thinking. Do NOT rewrite or shorten what is there.
+- Existing pack: {bd / 'content' / (cid + '.json')} (read it fully first)
+- Chapter text: {bd / 'text' / (cid + '.md')} ({ch['words']} words; read it, in parts if long, so every addition is grounded)
+- Schema: {R / 'references' / 'schema.md'} (read the scenarios, field_notes, qa and more_examples parts and the Quality bar). MODE: {mode}.
+- Document: {m['title']}, unit "{ch['title']}". {goal}
+- Add: {counts}; and a more_examples list (1-2 items) on 3-6 walkthrough steps. Keep every other field as it is, except fixing a clear factual error (say which in your reply).
+- Scenarios: real problems a practitioner meets, each solved 2-4 genuinely different ways that real teams use, with honest pros/cons, 'seen_in' systems (publicly known, or '(illustrative)'), and a recommendation that depends on the numbers. At least one is a "Large government portal" setting{f' (inspiration: {bd / "case-brief.md"}; generic, never name a real project, organisation or vendor)' if (bd / 'case-brief.md').exists() else ''}.
+- Field notes: well-known public incidents and postmortems where possible (public facts only, no blame), else common production patterns marked '(illustrative)'. Never invent a named company's incident.
+- Q&A: one third each basic / deeper / senior; answers you would say aloud in 30-60 seconds.
+- Own words only; page numbers from the [p. N] markers.
+When done run: python {ENG / 'validate.py'} {bd} --only {cid} --run-code  and fix until 0 errors."""
     (bd / 'next_prompt.txt').write_text(prompt, encoding='utf-8')
     print(prompt)
 
@@ -178,10 +203,11 @@ def main():
     n.add_argument('--target-words', type=int, default=9000)
     x = sp.add_parser('next'); x.add_argument('slug')
     f = sp.add_parser('finish'); f.add_argument('slug'); f.add_argument('chid')
+    en = sp.add_parser('enrich'); en.add_argument('slug'); en.add_argument('chid')
     sp.add_parser('status')
     rb = sp.add_parser('rebuild'); rb.add_argument('-m', '--message')
     a = ap.parse_args()
-    {'new': cmd_new, 'next': cmd_next, 'finish': cmd_finish, 'status': cmd_status, 'rebuild': cmd_rebuild}[a.cmd](a)
+    {'new': cmd_new, 'next': cmd_next, 'finish': cmd_finish, 'enrich': cmd_enrich, 'status': cmd_status, 'rebuild': cmd_rebuild}[a.cmd](a)
 
 if __name__ == '__main__':
     main()

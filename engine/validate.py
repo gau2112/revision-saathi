@@ -46,14 +46,34 @@ def check(path, man, textdir):
         if n < lo_ or n > hi: warn.append(f'{k}: {n} items (expected {lo_}-{hi})')
     extra = {'policy': {'clauses': 5, 'risks': 3, 'ambiguities': 2, 'checklist': 5},
              'report': {'claims': 4, 'numbers': 3, 'critique': 3}}.get(mode, {})
+    rich = {'scenarios': (3, 5), 'field_notes': (3, 5), 'qa': (15, 30)} if mode == 'technical' else {'scenarios': (2, 4), 'field_notes': (2, 4), 'qa': (12, 25)}
+    for k, (lo, hi) in rich.items():
+        n = len(d.get(k, []))
+        lo_ = max(2, int(lo * scale))
+        if n < lo_ or n > hi: warn.append(f'{k}: {n} items (expected {lo_}-{hi})')
+    for i, s in enumerate(d.get('scenarios', [])):
+        ap_ = s.get('approaches', [])
+        if not s.get('situation') or not s.get('question') or not s.get('recommended'):
+            err.append(f'scenarios[{i}]: needs situation, question and recommended')
+        if len(ap_) < 2: err.append(f'scenarios[{i}]: needs at least 2 approaches')
+        for j, x in enumerate(ap_):
+            if not all(x.get(f) for f in ('name', 'how', 'pros', 'cons')): err.append(f'scenarios[{i}].approaches[{j}]: needs name, how, pros, cons')
+    for i, x in enumerate(d.get('field_notes', [])):
+        if not all(x.get(f) for f in ('title', 'what_happened', 'why', 'lesson')): err.append(f'field_notes[{i}]: needs title, what_happened, why, lesson')
+    lv = Counter()
+    for i, x in enumerate(d.get('qa', [])):
+        if not x.get('q') or not x.get('a'): err.append(f'qa[{i}]: needs q and a')
+        if x.get('level') not in ('basic', 'deeper', 'senior'): err.append(f'qa[{i}]: level must be basic, deeper or senior')
+        lv[x.get('level')] += 1
+    if d.get('qa') and len(lv) < 3: warn.append(f'qa levels not mixed: {dict(lv)}')
     for k, lo in extra.items():
         if len(d.get(k, [])) < max(2, int(lo * scale)): warn.append(f'{mode} mode: {k} has {len(d.get(k, []))} items (aim {lo}+)')
     ch = next((c for c in man['chapters'] if c['id'] == path.stem), None)
     lo, hi = (ch['pages'] if ch else (0, 10 ** 6))
-    for k in ('walkthrough', 'tradeoffs', 'terms', 'cards', 'exercises', 'quiz', 'real_world', 'clauses', 'risks', 'ambiguities', 'claims', 'numbers'):
+    for k in ('walkthrough', 'tradeoffs', 'terms', 'cards', 'exercises', 'quiz', 'real_world', 'clauses', 'risks', 'ambiguities', 'claims', 'numbers', 'scenarios', 'field_notes', 'qa'):
         for i, it in enumerate(d.get(k, [])):
             p = it.get('page')
-            if k == 'real_world' and p is None:
+            if k in ('real_world', 'field_notes') and p is None:
                 continue                                   # page optional for real-world examples
             if not isinstance(p, int) or not (lo <= p <= hi):
                 err.append(f'{k}[{i}]: page {p!r} outside {lo}-{hi}')

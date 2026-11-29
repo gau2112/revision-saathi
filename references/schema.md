@@ -18,6 +18,7 @@ One JSON file per chapter, UTF-8. Everything is in the writer's **own words**. N
       "page": 31,
       "explain": "80-160 words, plain English, explains the idea and the WHY behind it.",
       "example": "1-3 sentences: a concrete example (the book's, or a fresh one).",
+      "more_examples": ["optional, 1-2 extra examples from a different angle (another industry, a failure, an everyday case), 1-2 sentences each"],
       "diagram": "optional ASCII diagram, max 12 lines x 60 chars; use \\n for new lines",
       "pitfall": "1 sentence: the common misunderstanding or trap.",
       "remember": "≤ 15 words, one complete sentence: shown FIRST as the green takeaway above the explanation."
@@ -54,6 +55,28 @@ One JSON file per chapter, UTF-8. Everything is in the writer's **own words**. N
       "how": "1-3 sentences; publicly known facts, or '(illustrative)' when it is a reasonable sketch",
       "lesson": "≤ 20 words: what to take away" }
   ],
+  "scenarios": [                     // 3-5 real-world problems solved several ways (the "how would you solve this?" drill)
+    { "title": "≤ 8 words, e.g. 'Seat booking during a flash sale'", "concept": "the chapter idea it exercises", "page": 31,
+      "situation": "2-4 sentences: a concrete real-world setting with numbers (users, data size, latency, failure)",
+      "question": "the problem to solve, phrased as a design or interview question",
+      "approaches": [                // 2-4 genuinely different ways real teams solve it
+        { "name": "≤ 6 words", "how": "40-90 words: how it works for THIS situation",
+          "pros": "≤ 30 words", "cons": "≤ 30 words",
+          "seen_in": "real systems or products that use it (publicly known), or '(illustrative)'" } ],
+      "recommended": "40-120 words: which approach (or mix) fits this situation and why; what would change the choice",
+      "follow_ups": [ { "q": "a follow-up an interviewer or reviewer would ask", "a": "30-80 words" } ] }   // 1-3
+  ],
+  "field_notes": [                   // 3-5 real-world experience: incidents, migrations, production lessons
+    { "title": "≤ 10 words", "concept": "chapter idea", "page": 33,
+      "source": "public postmortem / well-known incident / common production pattern (illustrative)",
+      "what_happened": "2-4 sentences: the symptom as operators saw it",
+      "why": "2-3 sentences: the root cause, in the chapter's terms",
+      "fix": "1-3 sentences: what was done, or what prevents it",
+      "lesson": "≤ 20 words: the practical takeaway" }
+  ],
+  "qa": [                            // 15-30 revision Q&A: short question, crisp spoken-style answer
+    { "level": "basic|deeper|senior", "q": "...", "a": "25-90 words, the answer you would say aloud", "page": 35 }
+  ],
   "connections": ["1-5 links to other chapters: 'Ch 5 Replication: ...'"],
   "interview": [ { "q": "a system-design or interview question this chapter prepares you for", "points": ["3-6 key points"] } ]
 }
@@ -67,6 +90,10 @@ One JSON file per chapter, UTF-8. Everything is in the writer's **own words**. N
 - Quiz distractors are real misconceptions, not silly options.
 - Exercises: at least 2 "design" questions that make the learner apply the chapter to a new system (e.g. a payments ledger, a railway booking system, a news feed).
 - Nothing that is not supported by the chapter, except clearly marked fresh examples.
+- Scenarios are the heart of "real-world thinking": pick problems a practitioner actually meets (booking rush, payments ledger, search index, OTP service, analytics, multi-region app...). Each must show 2-4 approaches that real teams genuinely use, with honest pros and cons, then a recommendation that depends on the situation's numbers. At least one scenario should be a "Large government portal" setting (generic, see below).
+- Field notes are real experience: prefer well-known public incidents and postmortems (described from public facts, no blame); otherwise common production patterns marked '(illustrative)'. Never invent a named company's incident.
+- Q&A: about one third each of basic, deeper and senior. Answers are what you would say aloud in 30-60 seconds; no "see page X".
+- More examples: give 3-6 walkthrough steps a `more_examples` entry so each key idea is seen from 2-3 angles.
 - Hands-on code is written fresh for learning (never copied from the book or from the learner's project code). It must be safe to run: no network, no deleting files, no installs.
 - "Large government portal" examples take inspiration from `case-brief.md` but stay generic: never name a real project, mission, organisation or vendor; round illustrative numbers only.
 
@@ -74,7 +101,9 @@ One JSON file per chapter, UTF-8. Everything is in the writer's **own words**. N
 
 The common core is required in every mode: big_idea, why_it_matters, eli5, walkthrough, terms, cards, exercises, quiz, quick_revision, connections, interview. Counts scale with chapter length: for a short unit (under ~4,000 words), about half the usual counts is right.
 
-**technical** (books on software, data, engineering): everything above. `handson` holds 1-3 safe stdlib-Python programs. `real_world` has 5-8 items across at least 4 dimensions.
+**technical** (books on software, data, engineering): everything above. `handson` holds 1-3 safe stdlib-Python programs. `real_world` has 5-8 items across at least 4 dimensions. `scenarios` 3-5, `field_notes` 3-5, `qa` 15-30.
+
+In **policy** and **report** modes, `scenarios` (2-4: realistic cases, e.g. "a bidder offers X"), `field_notes` (2-4: precedents and lessons from comparable schemes or studies) and `qa` (12-25) are also expected.
 
 **policy** (RFPs, tenders, scheme guidelines, concept notes, Acts, SOPs): `handson` stays empty and these are added:
 ```json

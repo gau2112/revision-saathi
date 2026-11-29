@@ -84,7 +84,9 @@ def quick_sheet(name, man, packs):
         terms = ''.join(f"<tr><td>{e(t['term'])}</td><td>{e(t['meaning'])}</td></tr>" for t in p.get('terms', []))
         body += (f"<section><h2>{e(ch['title'])} <span>pp. {ch['pages'][0]}-{ch['pages'][1]}</span></h2>"
                  f"<p class=big>{e(p.get('big_idea', ''))}</p><ul>" + ''.join(f'<li>{e(x)}</li>' for x in p.get('quick_revision', [])) +
-                 f"</ul><table>{terms}</table></section>")
+                 f"</ul><table>{terms}</table>" +
+                 (('<h3>Q&amp;A (senior)</h3><table>' + ''.join(f"<tr><td>{e(x['q'])}</td><td>{e(x['a'])}</td></tr>" for x in p.get('qa', []) if x.get('level') == 'senior') + '</table>')
+                  if any(x.get('level') == 'senior' for x in p.get('qa', [])) else '') + "</section>")
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{e(name)}: quick revision</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><style>
 @page{{size:A4;margin:14mm 13mm}} body{{font:9.6pt/1.45 "Segoe UI",Arial,sans-serif;color:#1b1b1a;background:#fff;max-width:820px;margin:0 auto;padding:12px}}
