@@ -63,7 +63,7 @@
    "explain": "Processes crash for many reasons: bugs, out-of-memory kills, hardware, maintenance. When a peer is silent we usually cannot tell why, so failure detectors and heartbeats only form a hypothesis. A network partition, where groups of nodes cannot reach each other, is worse than ordinary packet loss because each group may carry on and produce conflicting results. Links can also fail one-way. Partial failure means part of the system works while another part is down or wrong, and different observers see it differently. Since you cannot foresee every scenario, test for them: inject partitions, latency, clock drift, disk errors and random service kills. At large enough scale, every possible fault will eventually occur.",
    "example": "A write is replicated to three nodes, but only one acknowledgement returns. Is the data safe to read from the other two? The design must answer that.",
    "pitfall": "Assuming failures are rare, uniform and visible to everyone at once.",
-   "remember": "Partitions let both sides continue and conflict; the only reliable defence is testing failures on purpose."
+   "remember": "Partitions let both sides continue and conflict; prepare by injecting failures in tests."
   },
   {
    "concept": "Cascading failures: breakers, backoff, jitter",
@@ -73,7 +73,11 @@
    "example": "After a 5-minute outage, 10,000 clients retry at exactly 1, 2 and 4 seconds, creating synchronised waves; random jitter flattens those waves.",
    "pitfall": "Retrying in a tight loop, which turns a small slowdown into an outage.",
    "remember": "Retries need backoff plus jitter, and failing dependencies need circuit breakers.",
-   "diagram": "no jitter:   |#   #       #               #   (spikes)\nwith jitter: |.:.:.:.:.:.:.:.:.:.:.:.:.:.:.:    (spread)\n\nclients -> [circuit breaker] -> service\n   open breaker = skip call, use fallback, let it recover"
+   "diagram": "no jitter:   |#   #       #               #   (spikes)\nwith jitter: |.:.:.:.:.:.:.:.:.:.:.:.:.:.:.:    (spread)\n\nclients -> [circuit breaker] -> service\n   open breaker = skip call, use fallback, let it recover",
+   "more_examples": [
+    "Worked numbers: a service handles 1,000 req/s at capacity. It slows, 50% of calls time out and each client retries 3 times at once, so offered load climbs toward 2,500 req/s on a service that is already struggling.",
+    "With a circuit breaker opening after 20 failures in 10 s, callers serve a cached fallback for 30 s and send one trial request, so the service gets breathing room instead of extra load."
+   ]
   },
   {
    "concept": "Links: fair-loss to perfect link",
@@ -83,7 +87,11 @@
    "example": "Sender stamps messages 1..N; receiver holds message 5 aside until 4 arrives, then processes in order and ignores any repeat of 3.",
    "pitfall": "Thinking a 'perfect' link guarantees the other process is alive or has done the work.",
    "remember": "Acks plus retries plus receiver deduplication turn a lossy link into a perfect one.",
-   "diagram": "fair-loss   : may lose, but no invented msgs\n + ACK(n)    : sender learns of delivery\n + retransmit: stubborn link (duplicates!)\n + seq no. + dedup/reorder buffer\n            = perfect link (deliver once, in order)"
+   "diagram": "fair-loss   : may lose, but no invented msgs\n + ACK(n)    : sender learns of delivery\n + retransmit: stubborn link (duplicates!)\n + seq no. + dedup/reorder buffer\n            = perfect link (deliver once, in order)",
+   "more_examples": [
+    "Worked trace: A sends M1, M2, M3. M2 is lost; B gets M1 and M3, so n_consecutive=1 and M3 waits in the reorder buffer. A's timer fires, M2 is resent and arrives: B delivers 2 then 3, n_consecutive=3.",
+    "Then ACK(3) is lost, so A resends M3. B sees 3 <= n_processed and drops it, but re-sends ACK(3). The application saw M3 exactly once."
+   ]
   },
   {
    "concept": "Idempotence and exactly-once delivery",
@@ -92,7 +100,11 @@
    "explain": "Retrying is only safe if the operation is idempotent: doing it many times has the same effect as doing it once. Shutting a server down is; charging a credit card is not. Since we cannot make every operation idempotent, we deduplicate by remembering which messages were already handled. Real systems use at-least-once delivery (retry until acknowledged) or at-most-once (send and forget). True exactly-once delivery would require both sides to have common knowledge of the outcome, which is theoretically impossible. What we achieve is exactly-once processing: deliveries may repeat, but the effect is applied once because duplicates are ignored. The apparent disagreement about its possibility comes from using 'delivery' at different levels.",
    "example": "A payment API stores each request's unique id; a retried request with a known id returns the stored result instead of charging again.",
    "pitfall": "Claiming exactly-once delivery without saying what 'delivery' and 'processed' mean.",
-   "remember": "Exactly-once is an illusion built from at-least-once delivery plus deduplication."
+   "remember": "Exactly-once is an illusion built from at-least-once delivery plus deduplication.",
+   "more_examples": [
+    "For example, an SMS gateway call times out after 5 s. Retrying without a key may send two OTP messages; retrying with key 'otp-7781' lets the gateway return 'already sent' instead.",
+    "Idempotent by design: 'set balance-check status = DONE' is safe to repeat; 'add Rs 500 to wallet' is not, unless the request id is stored and checked first."
+   ]
   },
   {
    "concept": "Two Generals' Problem",
@@ -102,7 +114,11 @@
    "example": "A coordinator asks a service to commit and gets no reply after the commit message; it can never be perfectly sure whether the commit happened.",
    "pitfall": "Believing more acknowledgements eventually remove the last doubt.",
    "remember": "Over a lossy channel, certain agreement between two parties is impossible.",
-   "diagram": "A --MSG--> B\nA <--ACK-- B     (B: did my ACK arrive?)\nA --ACK(ACK)--> B (A: did that arrive?)\n   ... always one message short of certainty"
+   "diagram": "A --MSG--> B\nA <--ACK-- B     (B: did my ACK arrive?)\nA --ACK(ACK)--> B (A: did that arrive?)\n   ... always one message short of certainty",
+   "more_examples": [
+    "Suppose each messenger has a 10% chance of capture. After MSG, ACK and ACK(ACK) all arrive, A still sent the last message and cannot know it arrived; adding a fourth only moves the doubt to B.",
+    "Everyday version: you text 'meet at 6?', get 'yes', reply 'great'. Your friend cannot be sure 'great' arrived, yet both usually go: real systems accept a tiny risk instead of chasing certainty."
+   ]
   },
   {
    "concept": "FLP impossibility and consensus properties",
@@ -111,16 +127,24 @@
    "explain": "Consensus means every process starts with a value and all non-faulty processes must settle on one value. A correct protocol needs three properties: agreement (everyone decides the same value), validity (the value was proposed by someone, not invented or a fixed default), and termination (every process eventually decides). The FLP result says that in a fully asynchronous system, with no timeouts and no shared clock, no deterministic protocol can guarantee consensus in bounded time if even one process may crash silently. The reason is that a crashed process and a very slow one are indistinguishable. This does not make consensus impossible in practice; real systems have some timing behaviour, so we use a refined model.",
    "example": "A three-node cluster must pick one leader. If one node goes silent, the other two cannot tell whether to wait or proceed, without some time assumption.",
    "pitfall": "Reading FLP as 'consensus is impossible' rather than 'not guaranteed in bounded time without timing assumptions'.",
-   "remember": "Pure asynchrony plus one crash makes guaranteed consensus impossible; some timing assumption rescues us."
+   "remember": "Pure asynchrony plus one crash makes guaranteed consensus impossible; some timing assumption rescues us.",
+   "more_examples": [
+    "Intuition with values: nodes A=0, B=1, C=1. If A waits for C before deciding and C is silent, A cannot tell crashed from slow; waiting forever breaks termination, deciding alone risks breaking agreement if C reappears with another choice.",
+    "Practical escape: protocols like Raft (covered later) add election timeouts, so they always stay safe and make progress whenever the network behaves for long enough."
+   ],
+   "diagram": "A=0   B=1   C=?  (silent for 30 s)\n  C crashed?  -> wait forever: no termination\n  C slow?     -> decide now: C may later decide\n                 differently: agreement broken\nNo clock, no timeout: A cannot tell the two cases apart\nAdd a timeout: progress again, but only when timing holds"
   },
   {
    "concept": "System synchrony: async, sync, partial",
    "section": "System Synchrony",
    "page": 306,
-   "explain": "Timing assumptions are a core property of a system model. Asynchronous: no bounds on process speed or message delay, so failures cannot be reliably detected. Synchronous: processes progress at comparable rates, delays are bounded, and local clocks differ by at most a known amount; this allows timeouts, and so leader election, failure detection and consensus. The price is that when timing assumptions break, correctness can too: two nodes may both think they lead, or a live node may be declared dead. Partially synchronous systems sit in between: bounds exist but hold only most of the time. This is the realistic model, and synchrony affects performance, scalability and what is solvable at all.",
+   "explain": "Timing assumptions are a core property of a system model. Asynchronous: no bounds on process speed or message delay, so failures cannot be reliably detected. Synchronous: processes progress at comparable rates, delays are bounded, and local clocks differ by at most a known amount; this allows timeouts, and so leader election, failure detection and consensus. The price is that when timing assumptions break, correctness can too: two nodes may both think they lead, or a live node may be declared dead. Partially synchronous systems sit in between: bounds exist but hold only most of the time. It is closer to how real networks behave, and synchrony affects performance, scalability and what is solvable at all.",
    "example": "A failure detector times out after 3 seconds. During a long garbage-collection pause, a healthy node is wrongly suspected.",
    "pitfall": "Assuming a timeout proves the other node is dead.",
-   "remember": "Timeouts buy solvability but can be wrong; real systems are partially synchronous."
+   "remember": "Timeouts buy solvability but can be wrong; real systems are partially synchronous.",
+   "more_examples": [
+    "For example, a leader lease of 10 s assumes clocks run at similar rates; if a VM is paused for 15 s, it may wake still believing it leads, which is why fencing tokens or term numbers are needed (extra context)."
+   ]
   },
   {
    "concept": "Failure models: crash, omission, Byzantine",
@@ -172,7 +196,7 @@
      "name": "Partially synchronous",
      "good": "Realistic: bounds hold most of the time.",
      "bad": "Needs care for periods when bounds fail.",
-     "use_when": "Most real distributed systems."
+     "use_when": "Reasoning about real networks (extra context: most practical protocols assume it)."
     }
    ]
   },
@@ -344,22 +368,8 @@
  "cards": [
   {
    "type": "basic",
-   "front": "Why does a two-thread update of one variable produce several results?",
-   "back": "Each thread reads, computes and writes back. Steps can interleave, so one thread may overwrite the other's write after both read the same old value.",
-   "page": 279,
-   "tag": "concurrency"
-  },
-  {
-   "type": "basic",
    "front": "Concurrent vs parallel execution?",
    "back": "Concurrent: sequences overlap in time, only one runs at any instant. Parallel: steps run simultaneously on multiple processors.",
-   "page": 280,
-   "tag": "concurrency"
-  },
-  {
-   "type": "basic",
-   "front": "Shared memory vs message passing: how do processes exchange information?",
-   "back": "Concurrent programs can share memory. Distributed processes keep local state and communicate only by sending messages.",
    "page": 280,
    "tag": "concurrency"
   },
@@ -373,13 +383,6 @@
    "type": "basic",
    "front": "Why is a single shared database not a full answer to shared state?",
    "back": "It is reached through messages that can fail or be slow, it is a single point of failure, and adding a backup raises the problem of keeping copies in sync.",
-   "page": 281,
-   "tag": "shared-state"
-  },
-  {
-   "type": "basic",
-   "front": "When a database does not reply, what can you conclude?",
-   "back": "Nothing certain. It may be overloaded, down, slow, or the network may be at fault. A synchrony model is needed to define 'too long'.",
    "page": 281,
    "tag": "shared-state"
   },
@@ -478,8 +481,8 @@
   },
   {
    "type": "basic",
-   "front": "Why can a link failure be asymmetric?",
-   "back": "Messages may still flow from A to B but not from B to A, so the two sides hold different views of the connection.",
+   "front": "What is an asymmetric link failure, and why does it matter?",
+   "back": "Messages still flow from A to B but not from B to A. The two sides then hold different views: A thinks B is fine, B thinks A is gone.",
    "page": 290,
    "tag": "failures"
   },
@@ -637,6 +640,31 @@
    "back": "Crash-fault algorithms are simpler, faster and easier to implement; failures are masked by redundancy such as process groups.",
    "page": 312,
    "tag": "failure-models"
+  },
+  {
+   "type": "cloze",
+   "text": "A perfect-link receiver tracks {{c1::n_consecutive}} (all messages seen up to here) and {{c2::n_processed}} (handled in order), which it uses to drop duplicates.",
+   "page": 299,
+   "tag": "links"
+  },
+  {
+   "type": "cloze",
+   "text": "TCP's reliable delivery holds only within a single {{c1::session}}; if the ack is lost before the connection drops, the application may resend.",
+   "page": 300,
+   "tag": "delivery"
+  },
+  {
+   "type": "cloze",
+   "text": "A crash-stop algorithm does not rely on {{c1::recovery}} for correctness or liveness, though a node may rejoin a later run.",
+   "page": 309,
+   "tag": "failure-models"
+  },
+  {
+   "type": "basic",
+   "front": "Why does consensus need the validity property?",
+   "back": "Without it a protocol could always decide a fixed default such as 0, trivially meeting agreement and termination yet useless. Validity requires the decided value to have been proposed by a participant.",
+   "page": 304,
+   "tag": "consensus"
   }
  ],
  "exercises": [
@@ -700,7 +728,7 @@
    "level": "design",
    "q": "You must pick a failure model and synchrony model for a three-node coordination service run by one team inside one data centre. Which and why, and what breaks if you are wrong?",
    "hint": "Crash-recovery with partial synchrony.",
-   "answer": "Assume partial synchrony and crash-recovery faults with durable state: nodes are trusted (no Byzantine), delays are usually bounded but sometimes not, and nodes restart. Timeouts drive failure detection and leader election, and three nodes tolerate one crash. If timing assumptions break (long GC pause, congestion) you may get false suspicion or two leaders, so protocols must stay safe then and recover liveness later. If nodes can be malicious, this model is insufficient.",
+   "answer": "Assume partial synchrony and crash-recovery faults with durable state: nodes are trusted (no Byzantine), delays are usually bounded but sometimes not, and nodes restart. Timeouts drive failure detection and leader election, and three nodes can survive one crash (extra context: majority quorums, covered later). If timing assumptions break (long GC pause, congestion) you may get false suspicion or two leaders, so protocols must stay safe then and recover liveness later. If nodes can be malicious, this model is insufficient.",
    "page": 306
   }
  ],
@@ -781,23 +809,23 @@
    "q": "What is realistically achievable regarding exactly-once?",
    "options": [
     "Exactly-once delivery over any lossy link",
-    "Exactly-once processing by tolerating duplicates and ignoring repeats",
     "At-most-once with guaranteed delivery",
-    "Zero retransmissions"
+    "Zero retransmissions",
+    "Exactly-once processing by tolerating duplicates and ignoring repeats"
    ],
-   "answer": 1,
+   "answer": 3,
    "why": "Exactly-once delivery needs common knowledge, which is impossible; deduplicated processing creates the illusion.",
    "page": 301
   },
   {
    "q": "What does the Two Generals' Problem show?",
    "options": [
-    "Messengers should be faster",
     "Agreement over an unreliable channel cannot be guaranteed with finitely many acknowledgements",
+    "Messengers should be faster",
     "Three generals are needed for majority",
     "TCP removes the problem"
    ],
-   "answer": 1,
+   "answer": 0,
    "why": "The last acknowledgement can always be lost, so one side is always uncertain.",
    "page": 303
   },
@@ -982,23 +1010,362 @@
    ]
   },
   {
-   "q": "Explain FLP and its practical impact.",
+   "q": "Explain FLP. What breaks if you rely on timeouts for leader election, and why not avoid timeouts?",
    "points": [
     "Async, no timing, one crash: no guaranteed termination",
     "Slow and crashed are indistinguishable",
     "Practical systems add timeouts, partial synchrony",
-    "Safety kept always, liveness only when timing behaves"
+    "Safety kept always, liveness only when timing behaves",
+    "With timeouts, a paused but alive leader may be replaced: two leaders briefly",
+    "Short timeout: fast failover, more false suspicions; long: slower recovery"
    ]
   },
   {
-   "q": "Compare crash, omission and Byzantine failure models.",
+   "q": "Compare crash, omission and Byzantine failure models. Why not design every service for Byzantine faults?",
    "points": [
     "Crash-stop vs crash-recovery with durable state",
     "Omission covers partitions and slow nodes",
     "Byzantine means arbitrary or malicious behaviour",
     "Cost rises sharply from crash to Byzantine",
-    "Most systems assume crash faults with redundancy"
+    "Most systems assume crash faults with redundancy",
+    "Inside one trusted team, checksums plus crash/omission models are usually the better trade"
    ]
+  },
+  {
+   "q": "Why not simply retry every timed-out call immediately until it succeeds?",
+   "points": [
+    "Timeout means unknown outcome, not failure: retries can duplicate side effects",
+    "Non-idempotent calls need idempotency keys or dedup first",
+    "Tight loops multiply load on a struggling service: cascading failure",
+    "Exponential backoff plus jitter, a retry cap or budget, and a circuit breaker",
+    "Trade-off: more retries raise success odds but also tail load"
+   ]
+  },
+  {
+   "q": "Why not order audit events from many servers by their wall-clock timestamps?",
+   "points": [
+    "Clocks drift and can jump; an effect may sort before its cause",
+    "Use a sequencer, per-source sequence numbers, or logical clocks",
+    "Uncertainty-bound clocks (Spanner style) need special time sources and waits",
+    "Keep wall time for display; trade-off is a central sequencer as a bottleneck"
+   ]
+  }
+ ],
+ "scenarios": [
+  {
+   "title": "Slow identity-verification API at sign-up",
+   "concept": "Cascading failures: breakers, backoff, jitter",
+   "page": 292,
+   "situation": "A large government learning portal (generic) verifies each new learner through a third-party identity API. Normally it answers in 300 ms; during an announcement spike of 2,000 sign-ups per second its p99 jumps to 8 s. The sign-up service has a pool of 200 worker threads shared with course browsing, and the whole site starts timing out.",
+   "question": "How do you stop one slow external dependency from taking the whole portal down?",
+   "approaches": [
+    {
+     "name": "Tight timeouts with capped retries",
+     "how": "Give the identity call a 1.5 s timeout and at most two retries with exponential backoff and jitter (for example 200 ms, then 400-800 ms). Threads are freed quickly instead of waiting 8 s, and retries are spread out rather than arriving in waves. Each retry carries the same request id so the provider can deduplicate.",
+     "pros": "Simple, cheap, frees threads fast; works with any client library.",
+     "cons": "Retries still add load during an outage; a short timeout fails some requests that would have succeeded.",
+     "seen_in": "Standard practice in cloud SDKs, which ship backoff-with-jitter retry policies by default."
+    },
+    {
+     "name": "Circuit breaker with fallback",
+     "how": "Wrap the call in a breaker that opens when, say, 50% of calls fail in a 10 s window. While open, sign-up skips the live call, saves the learner as 'verification pending' and shows a friendly message; a background job verifies later. After 30 s the breaker lets a few trial calls through and closes if they succeed.",
+     "pros": "Stops hammering a sick provider; users still finish sign-up; recovery is automatic.",
+     "cons": "Needs a pending state, a background worker and careful thresholds; some features wait until verified.",
+     "seen_in": "Popularised by Netflix's Hystrix library; resilience4j and service meshes offer the same."
+    },
+    {
+     "name": "Bulkhead: separate thread pools",
+     "how": "Give identity calls their own pool of 40 threads and a small bounded queue, separate from the 160 threads that serve browsing. When the provider slows, only the identity pool fills up and extra sign-ups get a fast 'try again shortly', while catalogue pages keep working.",
+     "pros": "Contains the damage to one feature; the rest of the portal stays fast.",
+     "cons": "Pools must be sized and tuned; idle capacity in one pool cannot help another.",
+     "seen_in": "Bulkhead pattern in resilience4j and Hystrix; separate connection pools per dependency are common."
+    },
+    {
+     "name": "Queue verification asynchronously",
+     "how": "Accept the sign-up immediately, write a 'verify' job to a durable queue and let workers call the API at a controlled rate, say 300 per second. Backpressure lives in the queue, and the learner gets a notification when verification completes.",
+     "pros": "Smooths spikes completely; provider sees a steady rate; no user-facing timeouts.",
+     "cons": "Verification becomes delayed; needs queue monitoring, idempotent workers and a user-visible status.",
+     "seen_in": "(illustrative) common for KYC and document checks on high-traffic portals."
+    }
+   ],
+   "recommended": "Use a bulkhead plus a circuit breaker as the base: at 2,000 sign-ups per second against an 8 s p99, without isolation 200 shared threads are exhausted in well under a second. Add tight timeouts with at most one or two jittered retries. If verification does not have to finish before the learner can browse, move it to an asynchronous queue, which removes the spike entirely. If the provider has a hard contract limit (say 500 calls per second), the queue becomes mandatory.",
+   "follow_ups": [
+    {
+     "q": "How do you pick the timeout value?",
+     "a": "Start from the provider's measured latency distribution: set the timeout a little above its normal p99 (here 300 ms normal, so perhaps 1-1.5 s), not at the worst case. Then check the end-to-end budget: timeout times attempts plus backoff must fit the page's limit. Revisit after load tests, since planning numbers are guesses until measured."
+    },
+    {
+     "q": "What should the breaker do when it is half-open?",
+     "a": "Let a small number of trial requests through, for example 5. If most succeed, close the breaker and resume normal traffic, ideally ramping up; if they fail, open it again for another cooling period. This avoids sending the full load to a provider that has only partly recovered."
+    }
+   ]
+  },
+  {
+   "title": "Send each OTP SMS exactly once",
+   "concept": "Idempotence and exactly-once delivery",
+   "page": 300,
+   "situation": "A large government portal (generic) sends about 50,000 sign-in OTPs per hour through an SMS gateway. About 2% of gateway calls time out after 5 s even though many of those messages are actually delivered. Retrying blindly sends duplicate OTPs that confuse learners and cost money; not retrying leaves some learners with no OTP.",
+   "question": "How do you get effectively exactly-once OTP sending over an unreliable gateway call?",
+   "approaches": [
+    {
+     "name": "Idempotency key on each send",
+     "how": "Create a key per OTP request (for example learner id + OTP challenge id) and pass it with every attempt. If the gateway supports keys, it returns 'already accepted' for repeats. The portal retries timed-out calls with backoff, knowing a duplicate attempt will not become a second SMS.",
+     "pros": "Clean exactly-once processing at the gateway; retries become safe.",
+     "cons": "Only works if the gateway honours keys and stores them long enough.",
+     "seen_in": "Payment APIs such as Stripe accept an Idempotency-Key header; many messaging APIs offer client reference ids."
+    },
+    {
+     "name": "Transactional outbox plus relay",
+     "how": "In the same database transaction that creates the OTP challenge, insert an outbox row 'send SMS for challenge 9123'. A relay process reads unsent rows, calls the gateway and marks them sent. A crash after sending but before marking means one possible duplicate, so the key is still passed along.",
+     "pros": "Never loses a send even if the app crashes; the OTP and the send intent commit together.",
+     "cons": "Adds a table, a relay and a little delay; still at-least-once without receiver dedup.",
+     "seen_in": "Outbox pattern; tools like Debezium support it via change-data capture."
+    },
+    {
+     "name": "Status check before retry",
+     "how": "On a timeout, do not resend at once; ask the gateway for the status of message reference 9123 after a short wait. Resend only if the gateway reports it unknown or failed. This avoids duplicates even when the gateway does not deduplicate.",
+     "pros": "Works with gateways that lack idempotency keys; fewer duplicates.",
+     "cons": "Status may itself be slow or stale; adds latency for the learner waiting on an OTP.",
+     "seen_in": "(illustrative) common with SMS and payment providers that expose delivery-status APIs."
+    }
+   ],
+   "recommended": "Combine the outbox (so a send intent is never lost) with an idempotency key on every gateway call. At 50,000 per hour, a 2% timeout rate means about 1,000 uncertain sends per hour, too many to ignore. If the gateway has no key support, use status checks before retrying and accept a small duplicate rate; an OTP is short-lived, so a duplicate is annoying but harmless, unlike a double payment.",
+   "follow_ups": [
+    {
+     "q": "Why is this exactly-once processing rather than exactly-once delivery?",
+     "a": "The network may still carry the request two or three times; we cannot stop that. What we guarantee is that the gateway acts on it once, because it recognises the repeated key and ignores it. That is the chapter's point: duplicates in transit are fine if they have no extra effect."
+    },
+    {
+     "q": "How long must the dedup keys be kept?",
+     "a": "At least as long as any retry could still arrive: the maximum retry window plus clock and queue delays. For OTPs valid for 5 minutes, keeping keys for an hour is ample. Keeping them forever wastes storage; dropping them too early lets a late retry slip through as a new send."
+    }
+   ]
+  },
+  {
+   "title": "Retry storm after a 90-second outage",
+   "concept": "Cascading failures: breakers, backoff, jitter",
+   "page": 292,
+   "situation": "A popular consumer app has 300,000 connected mobile clients. Its API cluster restarts after a 90-second outage. Every client had been retrying every 2 seconds and reconnects the instant the health check passes, so the cluster, sized for 20,000 requests per second, receives about 150,000 in the first second and falls over again, repeatedly.",
+   "question": "How do you bring the service back without the clients knocking it over each time?",
+   "approaches": [
+    {
+     "name": "Client backoff with full jitter",
+     "how": "Ship clients that double their wait after each failure (1, 2, 4, 8 s, capped at 60 s) and pick a random time between zero and that value. Reconnections then spread over tens of seconds instead of one instant, so the first second sees a small fraction of the 300,000 clients.",
+     "pros": "Fixes the root cause; costs almost nothing to run.",
+     "cons": "Only helps once updated clients are installed; old app versions keep misbehaving.",
+     "seen_in": "AWS Architecture Blog's 'Exponential Backoff and Jitter' analysis; built into AWS and gRPC client libraries."
+    },
+    {
+     "name": "Server-side load shedding",
+     "how": "The API rejects work above, say, 18,000 requests per second with a cheap 503 and a Retry-After header, before doing any expensive processing. Admitted requests finish quickly, so the cluster stays healthy and gradually drains the backlog. Load balancers can also hold back new connections until the cluster reports healthy.",
+     "pros": "Protects the server regardless of client behaviour; immediate to deploy.",
+     "cons": "Some users see errors during recovery; rejection itself still costs some CPU.",
+     "seen_in": "Load shedding described in the Google SRE book; common in large web services."
+    },
+    {
+     "name": "Retry budgets and gradual admission",
+     "how": "Clients cap retries at a fraction of normal traffic (for example, retries may be at most 10% of requests). Meanwhile, the load balancer ramps admitted traffic up over 5 minutes, 10% at a time, rather than opening fully at once.",
+     "pros": "Prevents retry amplification and lets caches and connections warm up.",
+     "cons": "Slower full recovery; needs coordination between clients and load balancer.",
+     "seen_in": "Retry budgets in the Google SRE book and gRPC retry throttling; slow-start modes in common load balancers."
+    }
+   ],
+   "recommended": "Do server-side load shedding today, because it works with clients already in the field: 150,000 requests per second against a 20,000 capacity cannot be absorbed. Ramp admission over a few minutes. Then ship exponential backoff with full jitter and retry budgets in the next app release. If most clients auto-update within a week, client changes become the main defence; if many stay on old versions, shedding must remain permanent.",
+   "follow_ups": [
+    {
+     "q": "Why does backoff alone not fix this?",
+     "a": "If every client uses the same backoff schedule and the outage started for all of them at the same moment, they all wait 1, 2, 4 seconds together and still arrive in synchronised waves. Jitter adds randomness so their retries spread out, which is exactly the chapter's distinction between backoff and jitter."
+    }
+   ]
+  },
+  {
+   "title": "Ordering audit events across many servers",
+   "concept": "Clocks, consistency and local vs remote",
+   "page": 286,
+   "situation": "A large government portal (generic) keeps an append-only audit log of staff actions such as 'certificate approved' and 'approval revoked'. Twelve application servers write events, and their clocks can differ by up to 200 ms; one server was once found 4 s off after its time-sync agent stopped. An auditor finds a revocation logged before the approval it revoked.",
+   "question": "How do you record audit events so their order is trustworthy?",
+   "approaches": [
+    {
+     "name": "Central sequencer",
+     "how": "Every event is written through one database table or log partition that assigns an increasing sequence number at insert time. Order is defined by that number, not by server clocks. Wall-clock time is still stored for humans to read. Replicate the sequencer so its failure does not stop audit writes.",
+     "pros": "Simple, total order, easy for auditors to understand.",
+     "cons": "One point of contention; a single writer caps throughput and is a failure point unless replicated.",
+     "seen_in": "Database sequences and log offsets in systems such as Kafka partitions."
+    },
+    {
+     "name": "Logical clocks per entity",
+     "how": "Each certificate carries a version counter. 'Approved' sets version 5; 'revoked' must reference version 5 and sets version 6. Order between related events is then explicit, whatever the wall clocks say; unrelated events need no global order. A write that references a stale version is rejected, so the problem surfaces immediately.",
+     "pros": "Scales well; captures cause and effect precisely where it matters.",
+     "cons": "No single global order for reports; developers must carry versions through every action.",
+     "seen_in": "Optimistic version columns in ORMs; Lamport-style counters in distributed databases."
+    },
+    {
+     "name": "Hybrid or bounded-uncertainty clocks",
+     "how": "Use timestamps that combine physical time with a logical counter (hybrid logical clocks) so causally related events never go backwards, or a time service that reports uncertainty bounds and waits them out before committing. Events from the same certificate then always carry increasing timestamps, even if a server's clock steps back.",
+     "pros": "Close to real time and still causally safe; works across many writers.",
+     "cons": "More complex; bounded-uncertainty designs need special time infrastructure and commit waits.",
+     "seen_in": "CockroachDB uses hybrid logical clocks; Spanner uses TrueTime uncertainty bounds."
+    }
+   ],
+   "recommended": "For an audit log writing perhaps a few hundred events per second, a central sequencer is ample and easiest to defend to auditors; add per-entity version numbers so cause and effect are checked at write time. Keep server timestamps only as informative fields and monitor clock offset. Only if the audit stream grows to tens of thousands of events per second across regions would hybrid clocks be worth their complexity.",
+   "follow_ups": [
+    {
+     "q": "Should the servers simply run NTP and trust timestamps?",
+     "a": "NTP narrows the gap but does not remove it: offsets of milliseconds remain, clocks can step backwards after corrections, and a stopped agent lets a server drift by seconds. The chapter's advice holds: do not use timestamps for ordering unless you have high-precision time sources; use monotonic clocks for durations."
+    }
+   ]
+  }
+ ],
+ "field_notes": [
+  {
+   "title": "Configuration check that fed a database feedback loop",
+   "concept": "Cascading failures: breakers, backoff, jitter",
+   "page": 292,
+   "source": "Public engineering postmortem of a large social network's outage, September 2010",
+   "what_happened": "The site was largely unavailable for about two and a half hours. A database cluster received hundreds of thousands of queries per second and could not recover on its own.",
+   "why": "An automated system that fixed invalid cached configuration values saw a value it treated as invalid, so every client queried the databases to repair it. Overloaded databases returned errors, which clients also took as invalid values, triggering more queries: a self-reinforcing cascade.",
+   "fix": "Engineers stopped all traffic to that database cluster, which meant taking the site down, let it recover, then let users back gradually. The automatic repair path was turned off pending a safer design.",
+   "lesson": "Error handling that adds load can turn a small fault into a feedback loop; cap and test it."
+  },
+  {
+   "title": "Metadata timeouts and retries in a cloud database",
+   "concept": "Processing, queues and backpressure",
+   "page": 284,
+   "source": "Public postmortem of a cloud key-value database service, September 2015",
+   "what_happened": "After a brief network disruption in one region, many storage servers asked an internal metadata service for their membership data at the same time. Requests timed out, error rates rose sharply and the service was degraded for several hours.",
+   "why": "The membership data had grown large, so answering took longer than the clients' timeout. Timed-out servers retried, adding more load on the metadata service, so even more requests timed out: retries with fixed timeouts amplified overload.",
+   "fix": "Operators added metadata capacity, paused some requests to shed load, and raised timeouts; longer term the membership data was split up and its handling made cheaper.",
+   "lesson": "Timeouts must match real processing time, and retries need backpressure, or recovery traffic causes the outage."
+  },
+  {
+   "title": "Leap second made elapsed time negative",
+   "concept": "Clocks, consistency and local vs remote",
+   "page": 286,
+   "source": "Public postmortem of a large CDN's DNS service, 1 January 2017",
+   "what_happened": "At the leap second inserted at midnight UTC, part of the company's DNS resolution started failing for a fraction of requests until a fix was rolled out.",
+   "why": "Code measured a duration by subtracting two wall-clock readings. When the clock repeated a second, the result was negative, and a random-number function given that negative value panicked. Wall-clock time is not monotonic.",
+   "fix": "The code was patched to guard against negative durations; the language runtime later added monotonic clock readings for measuring elapsed time.",
+   "lesson": "Measure durations with a monotonic clock; wall-clock time can jump or repeat."
+  },
+  {
+   "title": "Duplicate notifications after gateway timeouts",
+   "concept": "Idempotence and exactly-once delivery",
+   "page": 298,
+   "source": "Common production pattern (illustrative)",
+   "what_happened": "During a busy evening a notification service's calls to its SMS provider began timing out. Users reported receiving two or three identical messages, and the monthly SMS bill came in noticeably higher.",
+   "why": "The provider had accepted the messages but replied slowly; the service treated each timeout as a failure and resent. A timeout leaves the outcome unknown, and resending a non-idempotent action duplicates it.",
+   "fix": "Each send got a stable reference id that the provider deduplicates, retries moved behind backoff with jitter, and an outbox table recorded what had been requested.",
+   "lesson": "Treat a timeout as 'unknown', not 'failed'; retry only with an idempotency key."
+  }
+ ],
+ "qa": [
+  {
+   "level": "basic",
+   "q": "Why is concurrency called the first problem of distributed systems?",
+   "a": "Because you hit it before any network is involved. Two threads that read, compute and write one variable can interleave in several ways, so x can end up 2, 3, 4 or 6. Distributed nodes do the same thing on a larger scale: work locally on shared state and push results back. Consistency models are how we limit which outcomes are allowed.",
+   "page": 279
+  },
+  {
+   "level": "basic",
+   "q": "What is the difference between concurrent and parallel?",
+   "a": "Concurrent means two sequences of work overlap in time, but at any instant only one is actually running, like two queues sharing one coffee machine. Parallel means they truly run at the same moment on separate processors, like two queues at two machines. In practice people often say concurrent for both.",
+   "page": 280
+  },
+  {
+   "level": "basic",
+   "q": "Why is 'the database did not reply' so hard to interpret?",
+   "a": "Because many different causes look identical from the caller's side: the database may be overloaded, crashed or just slow, or the request or the reply may be stuck or lost in the network. Without a timing model you cannot even say what 'too long' means. So silence is a hint, never proof of failure.",
+   "page": 281
+  },
+  {
+   "level": "basic",
+   "q": "What is backpressure?",
+   "a": "Backpressure is the system telling producers to slow down when consumers cannot keep up. Instead of letting a queue grow without limit, which only adds waiting time, the producer is blocked, throttled or rejected. It keeps latency bounded. The chapter notes it is often added after an incident instead of being designed in from the start.",
+   "page": 284
+  },
+  {
+   "level": "basic",
+   "q": "What is an idempotent operation? Give one example of each kind.",
+   "a": "An idempotent operation has the same effect whether you run it once or many times. Setting a learner's status to 'completed' or shutting a server down are idempotent; repeating them changes nothing. Charging a card or adding Rs 100 to a balance are not: every repeat adds another effect. Idempotence is what makes retries safe.",
+   "page": 298
+  },
+  {
+   "level": "basic",
+   "q": "What are crash-stop, omission and Byzantine faults in one line each?",
+   "a": "Crash-stop: a process stops and, as far as the algorithm is concerned, stays stopped. Omission: a process or link skips steps or loses messages, which covers partitions, congestion and very slow nodes. Byzantine or arbitrary: a process keeps running but does the wrong thing, through bugs, mixed versions or deliberate lying. They get harder to tolerate in that order.",
+   "page": 308
+  },
+  {
+   "level": "deeper",
+   "q": "Why does making the queue bigger not fix an overloaded service?",
+   "a": "A queue does not process anything; it only holds work. If requests arrive faster than the service can handle them, a larger queue just means each request waits longer before failing or completing, so latency rises while throughput stays the same. Queues are good for absorbing short bursts and decoupling stages. For sustained overload you need backpressure or more capacity.",
+   "page": 284
+  },
+  {
+   "level": "deeper",
+   "q": "Why must you be careful with timestamps from different machines?",
+   "a": "Each machine's clock drifts and gets corrected at different times, so their readings can disagree by milliseconds or, if sync breaks, by seconds. Sorting events by those timestamps can put an effect before its cause. Use sequence numbers or a single ordering point for order, a monotonic clock for durations, and wall time only for display or timeouts, unless you have high-precision time with known uncertainty.",
+   "page": 286
+  },
+  {
+   "level": "deeper",
+   "q": "Walk through how a perfect link is built from a fair-loss link.",
+   "a": "Start with a link that may lose messages but delivers eventually if you keep resending, and never invents messages. Add sequence numbers and acknowledgements so the sender knows what arrived. Add timed retransmission so nothing is permanently lost; this alone gives a stubborn link that creates duplicates. Finally the receiver tracks which sequence numbers it has seen and processed, reorders and drops repeats. Result: reliable, no duplicates, no creation.",
+   "page": 295
+  },
+  {
+   "level": "deeper",
+   "q": "How do backoff, jitter and circuit breakers differ?",
+   "a": "Backoff makes one client wait longer between its own retries, so it stops hammering a struggling server. Jitter adds randomness so many clients with the same backoff do not all retry at the same instant. A circuit breaker sits in front of a dependency, notices it is failing and stops calling it for a while, using a fallback, giving it time to recover.",
+   "page": 292
+  },
+  {
+   "level": "deeper",
+   "q": "Why is a network partition worse than ordinary packet loss?",
+   "a": "Packet loss and delay are annoying but retries and timeouts deal with them. In a partition, whole groups of nodes cannot talk to each other, yet each group may keep running the algorithm. Both sides can then accept conflicting writes or each elect a leader, and the conflict must be resolved later. Links can also fail in one direction only, which confuses failure detection further.",
+   "page": 290
+  },
+  {
+   "level": "deeper",
+   "q": "What does crash-recovery require that crash-stop does not?",
+   "a": "If a process can come back and continue, it must remember where it was: durable state written before acknowledging, and a recovery protocol to catch up. The algorithm must handle every point at which the process might have crashed. Simply restarting a node under a new identity is not the same thing, because algorithms usually work with a fixed list of participants.",
+   "page": 309
+  },
+  {
+   "level": "senior",
+   "q": "A colleague says 'our queue gives exactly-once delivery'. How do you respond?",
+   "a": "I'd ask what they mean by delivery. Over a lossy network, a sender that never gets an acknowledgement must either resend, risking duplicates, or not, risking loss; full certainty needs common knowledge, which is impossible. What systems actually provide is at-least-once delivery plus deduplication or idempotent consumers, so each message is processed once. I'd check where dedup happens and what happens if a consumer crashes after acting but before committing.",
+   "page": 301
+  },
+  {
+   "level": "senior",
+   "q": "How does the Two Generals' Problem show up in real system design?",
+   "a": "Any time two systems must both commit to an action over a network, the last message's fate is unknown. A payment request times out: did the bank debit or not? You cannot fix this with more acknowledgements. Real designs accept the uncertainty and make it recoverable: unique transaction ids, status queries, idempotent retries and reconciliation jobs that compare both sides later.",
+   "page": 302
+  },
+  {
+   "level": "senior",
+   "q": "What is the practical meaning of FLP for a consultant reviewing a design?",
+   "a": "FLP says that with no timing assumptions and even one possible silent crash, no deterministic protocol can guarantee consensus in bounded time, because a dead node and a slow one look the same. So any real consensus or leader-election system depends on timeouts. The questions to ask: is safety preserved when timeouts misfire, for example two leaders, and how is liveness restored once the network calms down?",
+   "page": 304
+  },
+  {
+   "level": "senior",
+   "q": "Your timeouts are too short and the failure detector keeps evicting healthy nodes. What do you change?",
+   "a": "This is the synchronous assumption failing: GC pauses or network jitter exceed the bound. Measure real latency and pause distributions, then set the timeout above the high percentiles, or use an adaptive detector. Make sure evictions are safe, with fencing or term numbers so a returning node cannot act as a stale leader. The trade-off is slower detection of real failures, which is usually acceptable.",
+   "page": 306
+  },
+  {
+   "level": "senior",
+   "q": "When would you design for Byzantine faults instead of crash faults?",
+   "a": "When you cannot trust all participants: nodes run by different parties with incentives to cheat, as in cryptocurrencies, or safety-critical systems like avionics that cross-check components. Inside one organisation, Byzantine tolerance costs more replicas, messages and complexity than it is worth; crash-fault algorithms plus checksums and validation catch corruption more cheaply. Most algorithms in this book assume crash faults for that reason.",
+   "page": 311
+  },
+  {
+   "level": "senior",
+   "q": "How would you test a distributed system's failure handling before launch?",
+   "a": "Since you cannot reason through every failure, inject them. Use a proxy that adds latency, drops connections and limits bandwidth between services; kill instances at random; skew clocks; fill disks; partition a subset of nodes and check that the system degrades gracefully and recovers. Run these in staging first, then cautiously in production. A large enough cluster will eventually hit every fault anyway.",
+   "page": 290
   }
  ]
 }
