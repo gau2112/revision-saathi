@@ -5,28 +5,19 @@
   220,
   277
  ],
- "minutes": 55,
+ "minutes": 85,
  "big_idea": "Instead of updating files in place, log-structured storage buffers writes in memory and appends immutable sorted files, merging them later. Writes become cheap and sequential, and the price is paid at read time and in compaction rewrites. Read, write and space cost cannot all be minimised at once.",
  "why_it_matters": "Cassandra, RocksDB and many cloud data stores use LSM Trees, so tombstones, compaction strategy and Bloom filters appear in tuning and design interviews. The same log-structured idea runs in filesystems and SSDs, which explains puzzling write-amplification numbers.",
  "eli5": "Imagine a shop owner who never rubs out the ledger. When a price changes she writes a new line on a notepad, and when the notepad is full she copies it neatly into a sorted booklet. To find a price you check the notepad, then booklets, newest first. Now and then she merges small booklets into big ones and throws the old ones away. A crossed-out line, the tombstone, says an item no longer exists, so older booklets cannot bring it back.",
  "walkthrough": [
   {
-   "concept": "Mutable vs immutable storage",
-   "section": "Log-Structured Storage",
+   "concept": "Append-only storage and the LSM Tree",
+   "section": "Log-Structured Storage; LSM Trees",
    "page": 220,
-   "explain": "A mutable structure such as a B-Tree finds a record on disk and overwrites it where it sits. An immutable structure never touches written files. A new version is appended somewhere new, and the true value is rebuilt later by looking across files. The idea is borrowed from accountants, who add a correcting entry instead of erasing a figure. The trade is clear. In-place updates make reads cheap, because once you find the record you are done, but writes are costly because every write must first locate the record, and one changed cell still rewrites a whole page. Append-only writes are cheap, because nothing needs locating, but reads must gather several versions and reconcile them. B-Trees do mostly random I/O and split or merge pages; the chapter looks at immutable designs to get sequential I/O instead.",
-   "example": "A ledger where a wrong amount is fixed by adding a correction line, and the balance is worked out by summing the lines.",
-   "pitfall": "Thinking immutable means 'no duplicates': files do hold several copies of a key, and the duplicates are sorted out at read time.",
-   "remember": "B-Trees favour reads by updating in place; log-structured stores favour writes by only appending."
-  },
-  {
-   "concept": "LSM Tree: buffer and append",
-   "section": "LSM Trees",
-   "page": 222,
-   "explain": "The Log-Structured Merge Tree combines two tricks: buffer writes in memory, and write them to disk only as whole, sorted, never-modified files. The name comes from log-structured filesystems and from 'merge', since files are combined like a merge sort, both in the background and during reads. Because files are written in one sequential pass, they can be packed completely full, with no spare room for future growth. Inserts, updates and deletes never search the disk first, so write throughput is high. Readers and writers never touch the same file, so there is no need for page locks; only the small structure that lists the current files needs guarding. The cost is housekeeping: files multiply and must be merged so reads touch few of them. Files often carry their own index, sometimes a B-Tree.",
-   "example": "A telemetry service ingesting millions of small events per second suits this, because it mostly writes and rarely reads any single record.",
-   "pitfall": "Treating LSM and B-Tree as rivals that exclude each other; B-Trees are often the index inside an LSM file.",
-   "remember": "LSM Trees turn random writes into sequential ones and pay for it with read-time merging."
+   "explain": "A mutable structure such as a B-Tree finds a record and overwrites it where it sits. Reads are cheap, since finding the record ends the job, but every write must first locate its page, splits move records about, pages keep spare room, and one changed cell rewrites a whole page. An immutable structure never edits a written file. New versions are appended and the current value is rebuilt across files at read time, the way an accountant adds a correcting entry instead of erasing. The Log-Structured Merge Tree applies this with two tricks: buffer writes in memory, then write them out as whole sorted files in one sequential pass. Files are packed full, writes never search the disk, and readers never share a file with writers, so only the list of current files needs guarding. The bill arrives later: reads merge versions, and background merges rewrite files.",
+   "example": "A telemetry service taking millions of small events a second suits this shape: it writes constantly and rarely rereads any single event.",
+   "pitfall": "Treating LSM and B-Tree as exclusive rivals; a B-Tree is often the index inside each LSM file.",
+   "remember": "B-Trees favour reads by updating in place; LSM Trees favour writes by appending."
   },
   {
    "concept": "Memtable, WAL and flush",
@@ -45,7 +36,7 @@
    "explain": "The original two-component design has one memory part and one disk part, laid out as a fully packed B-Tree. Each flush merges memory pieces into the matching disk subtrees and writes new segments, which makes merges very frequent and write amplification high. The author knows of no real implementation. Practical engines use multicomponent trees: the whole memtable is flushed as a new standalone table in one run. Tables then accumulate, and a lookup may have to visit many of them, so a background process called compaction picks several tables, merges them into one, and discards the inputs at the moment the result appears. Any flush design must guarantee three things: new writes go to the new memtable, the flushing data stays readable, and swapping old for new is atomic.",
    "example": "After ten flushes there are ten tables; a compaction merges four of them into one larger table and removes the four.",
    "pitfall": "Assuming the number of tables stays small by itself; without compaction it only grows and reads slow down.",
-   "remember": "Real engines flush whole memtables as new tables and let compaction keep the table count low."
+   "remember": "Real engines flush whole memtables as new tables; compaction keeps the table count low."
   },
   {
    "concept": "Deletes and tombstones",
@@ -61,18 +52,27 @@
    "section": "LSM Tree Lookups",
    "page": 232,
    "explain": "A read may need data from the memtable and several sorted tables. Each source gives a cursor, and a multiway merge produces one sorted stream. A min-heap (priority queue) holds the current head of each cursor. Take the smallest head, output it, and refill the heap from the cursor it came from. Memory is proportional to the number of cursors, and each step costs a logarithmic heap operation. If the heap ever contains the same key twice, the copies come from different sources, and they must be reconciled: the record with the newest timestamp wins, shadowed records are skipped, and tombstones filter out older values. Compaction uses the same machinery but writes the result out instead of returning it.",
-   "example": "Table 1 has k2, k4; table 2 has k1, k2, k3. The merge outputs k1, then one k2 (the newer one), then k3, then k4.",
+   "example": "Three sources, newest first: memtable M, then tables T2 and T1 (value@timestamp). The read returns a=1, c=3, d=x; b is hidden because the newest record for b is a tombstone. The diagram walks the heap step by step.",
    "pitfall": "Believing the heap holds all the data; it holds only one head per source.",
-   "remember": "Reads merge sorted sources with a heap, and the newest timestamp wins for equal keys."
+   "remember": "Reads merge sorted sources with a heap, and the newest timestamp wins for equal keys.",
+   "diagram": "M : b@9=DEL  d@8=x\nT2: a@5=1    b@6=2   c@7=3\nT1: a@1=0    b@2=1   d@3=y\nstep  heap holds        action\n 1    a@5 a@1 b@9      two a's: @5 wins, emit a=1\n 2    b@9 b@6 b@2      newest b is DEL: hide b\n 3    c@7 d@8 d@3      c smallest: emit c=3\n 4    d@8 d@3          @8 wins: emit d=x\nread result: a=1  c=3  d=x",
+   "more_examples": [
+    "A compaction of the same three sources that is not writing the bottommost level would output a=1, b=DEL, c=3, d=x: the shadowed b@6 and b@2 go, but the tombstone stays because some older table elsewhere might still hold b."
+   ]
   },
   {
    "concept": "Compaction: leveled and size-tiered",
    "section": "Maintenance in LSM Trees",
    "page": 237,
    "explain": "Compaction is the LSM maintenance job: read several tables sequentially, reconcile them, write one new sorted table, then drop the inputs. It needs little memory, only the iterator heads, but needs free disk space for the output while the inputs remain readable. Tombstones must survive compaction until nothing older could be hiding below them; RocksDB keeps them until the bottommost level, Cassandra until a grace period passes. Leveled compaction puts tables in levels whose size limits grow exponentially. Level 0 tables may overlap; deeper levels hold non-overlapping key ranges, so a read checks few tables. Size-tiered compaction instead groups tables of similar size and merges them. It can suffer table starvation, where small results leave higher groups without work. Time-window compaction suits data with expiry, since whole old files are simply dropped.",
-   "example": "A metrics store with 30-day retention may choose time-window compaction, dropping a whole day's file when it expires.",
+   "example": "Rough model (extra context, not from the chapter): 64 MB flushes, size ratio 10. Leveled rewrites a byte about 10 times per level it descends, roughly 30 rewrites to reach a 64 GB bottom level; size-tiered merging 4 similar tables rewrites it about once per tier, roughly 4 times to reach 16 GB.",
    "pitfall": "Dropping tombstones as soon as they are merged; an older copy elsewhere would come back to life.",
-   "remember": "Leveled compaction favours reads, size-tiered favours write cost; tombstones must outlive older data."
+   "remember": "Leveled compaction favours reads, size-tiered favours write cost; tombstones must outlive older data.",
+   "diagram": "LEVELED (ratio 10)        SIZE-TIERED (merge 4 alike)\nL0: 4 x 64MB, overlap     T0: 4 x 64MB  -> 256MB\nL1: 640MB, disjoint       T1: 4 x 256MB -> 1GB\nL2: 6.4GB, disjoint       T2: 4 x 1GB   -> 4GB\nL3: 64GB,  disjoint       T3: 4 x 4GB   -> 16GB\nper step: ~10x rewrite    per step: ~1x rewrite\ntotal: ~2 + 3x10 = ~32    total: ~2 + 4 = ~6\nread: L0 + 1 per level    read: up to 4 per tier\nspace: ~10% dead          space: big merge needs 2x\n(+2 = WAL write and flush; rough model)",
+   "more_examples": [
+    "For example, a metrics store with 30-day retention can use time-window compaction: each day's file is dropped whole when it expires, with no rewrite at all.",
+    "Size-tiered starvation, worked: four 256 MB tables merge, but tombstones cancel most rows and the output is 60 MB, so it lands back in the small tier and the 1 GB tier, holding the older values, is never merged."
+   ]
   },
   {
    "concept": "Three amplifications and RUM",
@@ -90,26 +90,31 @@
    "explain": "Disk tables are usually Sorted String Tables: a data file of key-value pairs in key order plus an index file mapping keys to offsets. The index can be a B-Tree or even a hash table, because after locating the first key a range scan simply reads the sorted data on. Everything is written sequentially and never changed, so the offsets are known when the index is built. Compaction reads data files in order without touching the index. Engines still use the page cache, but cached data is immutable, so no latches are needed, and records need not align to pages; pointers are absolute offsets. Compressed pages have uneven sizes, so a mapping table records each page's offset and compressed size. Cassandra's SASI builds a secondary index per SSTable, created at flush or compaction.",
    "example": "To read key 'u42', look up its offset in the index, seek into the data file, and read the record.",
    "pitfall": "Assuming a hash-indexed SSTable cannot do range scans; the data file is still sorted.",
-   "remember": "An SSTable is a sorted data file plus an index, written once in a single pass."
+   "remember": "An SSTable is a sorted data file plus an index, written once sequentially."
   },
   {
    "concept": "Bloom filters cut table lookups",
    "section": "Bloom Filters",
    "page": 246,
    "explain": "Reading from many tables is the main LSM read cost. Key ranges per table help a little but only say a key could be there. A Bloom filter does better: a compact bit array plus several hash functions. To add a key, set the bits its hashes point to. To check a key, look at those bits; if any bit is 0 the key is definitely absent, and the table is skipped. If all are 1, the key may be present, which can be a false positive caused by other keys setting the same bits. False negatives never happen. A bigger bit array and a suitable number of hashes lower the false-positive rate, at the cost of memory and hashing time. Since tables are immutable, the key count is known up front for sizing.",
-   "example": "With 10 bits per key and 4 hashes, only about 1 percent of absent-key checks need to open the table (see the hands-on).",
+   "example": "Worked numbers (formula is extra context): n = 10 lakh keys, m = 1 crore bits (1.25 MB, 10 bits per key), k = 7 hashes. False-positive rate = (1 - e^(-kn/m))^k = (1 - e^-0.7)^7, about 0.8%; with k = 4 it is about 1.2%.",
    "diagram": "key1 -> bits 3,5,10 set   key2 -> bits 5,8,14 set\nkey3 -> 3,10,14 all set -> 'maybe' (false positive)\nkey4 -> 5,9,15: bit 9 is 0 -> 'definitely absent'\n\n bit: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15\n      . . . 1 . 1 . . 1 . 1  .  .  .  1  .",
    "pitfall": "Trusting a positive answer; it only means 'maybe', and the table must still be read.",
-   "remember": "A Bloom filter says 'definitely not here' or 'maybe here', never a false negative."
+   "remember": "A Bloom filter says 'definitely not here' or 'maybe here', never a false negative.",
+   "more_examples": [
+    "For example, a lookup for a missing key across 8 tables opens all 8 without filters; at a 0.8% rate it opens on average 8 x 0.008 = 0.07 tables, about one stray read per fifteen lookups.",
+    "Halving memory to 5 bits per key (best k about 3) lifts the rate to roughly 9%, so filter memory is a real tuning knob (extra context)."
+   ]
   },
   {
    "concept": "Skiplist as memtable structure",
    "section": "Skiplist",
    "page": 249,
    "explain": "A memtable needs a sorted in-memory structure. A skiplist is a popular choice because it is not much harder to write than a linked list. Nodes have random heights; taller nodes give express links that skip over many items, and there are exponentially fewer nodes on each higher level. A search starts on the top level, moves forward while keys are smaller, and drops a level when the next key would overshoot. Insertion finds the spot, picks a random height and splices the node in; no rotations or rebalancing are needed, since randomness balances it probabilistically. A concurrent version uses a fully_linked flag set with compare-and-swap. Skiplists are less cache-friendly than in-memory B-Trees because their small nodes are scattered in memory.",
-   "example": "Cassandra uses a skiplist for its secondary-index memtable; WiredTiger uses skiplists for some in-memory work.",
+   "example": "Find 23 in the diagram: three forward moves (H to 12, 12 to 19, 19 to 23) plus three drops, against six moves along the bottom list. Cassandra uses skiplists for its secondary-index memtable.",
    "pitfall": "Expecting a strict worst-case guarantee; skiplist balance is probabilistic, only close to tree behaviour.",
-   "remember": "A skiplist is a randomly balanced sorted list with express lanes, ideal for concurrent memtables."
+   "remember": "A skiplist is a randomly balanced sorted list with express lanes, ideal for concurrent memtables.",
+   "diagram": "L3: H----------------------->30--------->nil\nL2: H------->12------------->30----->41->nil\nL1: H->5---->12----->19----->30----->41->nil\nL0: H->5->9->12->15->19->23->30->35->41->nil\nfind 23:\n L3: H, next is 30 > 23 -> drop down\n L2: H -> 12, next is 30 > 23 -> drop down\n L1: 12 -> 19, next is 30 > 23 -> drop down\n L0: 19 -> 23 found"
   },
   {
    "concept": "Unordered stores: Bitcask, WiscKey",
@@ -118,7 +123,11 @@
    "explain": "Unordered stores keep records in arrival order. Bitcask appends every write straight to a log file and keeps an in-memory hash map, the keydir, pointing to the latest record of each key. It needs no memtable and no separate write-ahead log, since the data file is the log. Reads are one hash lookup plus one seek. Compaction copies live records into new files and updates the keydir. Limits: all keys must fit in memory, the keydir is rebuilt on startup, and range scans are impossible. WiscKey keeps only keys, with pointers, in a sorted LSM Tree and the values in unordered value logs. That allows range scans and a small, cheap-to-compact key tree, but scans become random I/O and garbage collection must check the key tree for liveness.",
    "example": "A session store keyed by token, with lots of point reads and no range queries, fits a Bitcask-style design.",
    "pitfall": "Calling WiscKey unordered throughout: its keys are sorted; only the values sit in arrival order.",
-   "remember": "Bitcask trades range scans and memory for simplicity; WiscKey separates sorted keys from bulky values."
+   "remember": "Bitcask trades range scans and memory for simplicity; WiscKey separates sorted keys from bulky values.",
+   "diagram": "key LSM: u9 -> @120     u7 -> @9100\nvLog: tail                              head\n      [u9@120][u7@300][u4@410] ... [u7@9100]\nGC reads a 64 MB chunk at the tail:\n u9@120: tree says @120  -> live, re-append at head\n u7@300: tree says @9100 -> dead, skip\n 30% live -> copy ~19 MB, update ~30k pointers\ntail moves past the chunk: 64 MB freed\n90% live -> copy ~58 MB to free ~6 MB (costly)",
+   "more_examples": [
+    "Worked WiscKey GC (illustrative numbers): each value read from the vLog tail needs a lookup in the key tree to learn if it is live, so freeing 64 MB costs about 1 lakh key lookups plus the copy; with few updates most chunks stay live, which is why WiscKey suits low update rates."
+   ]
   },
   {
    "concept": "Concurrency: switching table views",
@@ -130,13 +139,32 @@
    "remember": "Switch, finalise and truncate are three atomic steps; ordering mistakes cause data loss."
   },
   {
-   "concept": "Log stacking and mindful layers",
-   "section": "Log Stacking",
+   "concept": "Log stacking: FTL and filesystems",
+   "section": "Log Stacking; Flash Translation Layer; Filesystem Logging",
    "page": 262,
-   "explain": "Flash drives, filesystems and databases are all log-structured. SSDs can write only into erased pages and erase only whole blocks of many pages, so a translation layer maps logical to physical pages, batches writes, relocates live pages and garbage-collects blocks, also spreading wear. Stack several such logs and each does its own bookkeeping and cleanup, repeating work, with misaligned segments causing fragmentation; multiple interleaved write streams, like log plus data, add more. The remedies are aligning partitions and writes to the hardware, or cooperation between layers. LLAMA, under Bw-Trees, knows tree semantics, so its garbage collection also consolidates delta chains into one base node. Open-channel SSDs skip the filesystem and translation layer, giving direct control at the price of effort.",
-   "example": "A database log-structured on a log-structured filesystem on an SSD cleans the same dead data three times (illustrative).",
+   "explain": "Log-structured ideas also run below the database. Flash can write only into erased pages and can erase only whole blocks of 64 to 512 pages, so the SSD's flash translation layer maps logical pages to physical ones, batches small writes, tracks which pages are live, relocates live pages before erasing a block, and spreads erase cycles for wear leveling. Many filesystems buffer and append as well. Put an LSM engine on such a filesystem on such an SSD and each layer keeps its own books and runs its own cleaner, blind to what the others will discard. A segment freed above may be only partly dead below, so lower layers copy live neighbours; segments of different sizes straddle each other; and two 'sequential' streams, such as log and data, interleave into a scattered pattern on the chip. Aligning partitions and writes to the hardware page size matters most; a separate log device also reduces interleaving.",
+   "example": "Worked (illustrative): a 2 MB LSM table straddles two 3 MB filesystem segments and two 4 MB flash blocks. When compaction deletes it, the filesystem copies the live rest of both segments, then the FTL moves the live pages left in both blocks before erasing. One delete, two cleanups.",
    "pitfall": "Assuming 'sequential' writes at the database stay sequential on the physical flash.",
-   "remember": "Stacked logs duplicate garbage collection; cooperation or direct hardware access removes the waste."
+   "remember": "Each stacked log cleans separately; align writes to hardware so cleanups do not multiply.",
+   "diagram": "LSM : |tbl A 2MB|tbl B 2MB|tbl C 2MB|\nFS  : |-- seg 1 3MB --|-- seg 2 3MB --|\nSSD : |-- blk 1 4MB -----|-- blk 2 4MB -----|\ndelete B (2MB):\n FS : seg 1 and seg 2 now part dead -> copy live A,C\n SSD: blk 1, blk 2 part dead -> move live pages first\nWAL + compaction streams interleave inside one block:\n short-lived and long-lived pages mixed -> more GC",
+   "more_examples": [
+    "Costs multiply rather than add: an engine at 10x write amplification on a filesystem at 1.5x and an SSD at 2x writes about 30 bytes of flash per user byte (illustrative).",
+    "Extra context: if the filesystem never tells the SSD that deleted space is free (no TRIM/discard), the FTL keeps copying dead pages as if they were live."
+   ]
+  },
+  {
+   "concept": "LLAMA and open-channel SSDs",
+   "section": "LLAMA and Mindful Stacking; Open-Channel SSDs",
+   "page": 267,
+   "explain": "Stacking need not be wasteful if layers share knowledge. LLAMA is the latch-free, log-structured storage layer under the Bw-Tree. A logical Bw-Tree node is a chain of small delta records ending in a base node, reached through an in-memory mapping table; LLAMA packs deltas into 4 MB flush buffers and later garbage-collects dead ones. A plain cleaner would only copy live deltas side by side, using the same space and leaving readers to replay every delta. Because LLAMA understands the tree, its cleaner writes one new base node with the deltas applied, and an insert later cancelled by a delete collapses to just the delete. Space, fragmentation and read latency fall in one pass. The opposite route removes layers: open-channel SSDs expose their internals, so the engine itself handles placement, garbage collection, wear leveling and scheduling, skipping filesystem and FTL. That gives control at a high engineering cost, much like O_DIRECT bypassing the page cache.",
+   "example": "Worked (illustrative): a node has an 8 KB base plus 5 deltas of 200 bytes spread over 5 flush buffers, so a read touches 6 places and replays 5 deltas. Aware GC writes one fresh 8 KB base, and the next read touches one place.",
+   "diagram": "unaware GC                 aware GC (LLAMA)\nbase 8KB + d1..d5 spread   base 8KB + d1..d5 spread\ncopy d1..d5 side by side   apply d1..d5 to base\nspace: same               space: one 8KB base\nread: 6 pieces, replay 5  read: 1 piece, replay 0\ninsert k then delete k:   collapses to the delete\n\nopen-channel: engine -> flash (no FS, no FTL)\n engine does placement, GC, wear, scheduling",
+   "more_examples": [
+    "Software Defined Flash makes the write unit equal to the erase block and exposes each flash channel as its own device, so only one software layer relocates pages; LOCS builds an LSM key-value store on open-channel SSDs and LightNVM brought them into the Linux kernel.",
+    "Extra context: NVMe zoned-namespace (ZNS) SSDs later standardised a milder version, where the host appends to zones and resets them, and LSM engines have been adapted to them."
+   ],
+   "pitfall": "Thinking the only cure for stacking is bypassing layers; exposing the right information through better APIs also works.",
+   "remember": "Aware layers cooperate and open-channel SSDs remove layers; both cut duplicate cleanup."
   }
  ],
  "tradeoffs": [
@@ -193,6 +221,30 @@
      "use_when": "Large values, few updates, need ordered keys."
     }
    ]
+  },
+  {
+   "topic": "Stacked logs vs aware layers vs raw flash",
+   "page": 265,
+   "options": [
+    {
+     "name": "Plain stacking (aligned)",
+     "good": "Standard filesystem and SSD; no special code.",
+     "bad": "Each layer cleans separately; misalignment and interleaving multiply writes.",
+     "use_when": "Most deployments; align partitions and writes to page size."
+    },
+    {
+     "name": "Access-method aware layer (LLAMA)",
+     "good": "GC consolidates delta chains, cutting space, fragmentation and read latency together.",
+     "bad": "Storage layer and access method must be designed together.",
+     "use_when": "Building the storage subsystem for a specific index structure."
+    },
+    {
+     "name": "Open-channel SSD",
+     "good": "Removes filesystem and FTL logs; full control over placement, GC, wear and scheduling.",
+     "bad": "Much more engineering; tied to special hardware.",
+     "use_when": "Very large fleets where flash efficiency justifies custom storage code."
+    }
+   ]
   }
  ],
  "terms": [
@@ -234,11 +286,6 @@
   {
    "term": "Reconciliation",
    "meaning": "Choosing the winning record, usually the newest timestamp, when sources hold the same key.",
-   "page": 236
-  },
-  {
-   "term": "Upsert",
-   "meaning": "Insert if absent, update if present; LSM writes behave this way by default.",
    "page": 236
   },
   {
@@ -315,6 +362,16 @@
    "term": "Log stacking",
    "meaning": "Several log-structured layers on top of each other, duplicating cleanup work.",
    "page": 262
+  },
+  {
+   "term": "LLAMA",
+   "meaning": "Latch-free, log-structured, access-method aware storage layer under Bw-Trees; its GC can consolidate delta chains.",
+   "page": 267
+  },
+  {
+   "term": "Open-channel SSD",
+   "meaning": "SSD that exposes its internals so software handles placement, garbage collection and wear leveling without an FTL.",
+   "page": 269
   }
  ],
  "cards": [
@@ -327,15 +384,8 @@
   },
   {
    "type": "basic",
-   "front": "Why are in-place update structures good for reads but weaker at writes?",
-   "back": "After finding the record the read is done. A write must also locate the record first, and one changed cell still rewrites its whole page.",
-   "page": 221,
-   "tag": "basics"
-  },
-  {
-   "type": "basic",
-   "front": "Why are append-only structures good at writes and weaker at reads?",
-   "back": "Writes never search for the old record; they just append. Reads must collect several versions of a key and reconcile them.",
+   "front": "In-place update vs append-only storage: which favours reads, which favours writes, and why?",
+   "back": "In-place favours reads: once the record is found the read is done, but each write must locate its page first. Append-only favours writes: nothing is located, but reads must gather and reconcile several versions.",
    "page": 221,
    "tag": "basics"
   },
@@ -373,24 +423,10 @@
   },
   {
    "type": "basic",
-   "front": "What must happen when a memtable is switched?",
-   "back": "A new memtable is allocated for all writes and the old one becomes flushing, atomically. The old one stays readable until its disk table is ready.",
-   "page": 227,
-   "tag": "lsm"
-  },
-  {
-   "type": "basic",
    "front": "Why do real engines avoid two-component LSM Trees?",
    "back": "Each flush merges into the single disk tree, so merges are frequent and write amplification is high. Multicomponent trees flush whole memtables as new tables instead.",
    "page": 226,
    "tag": "lsm"
-  },
-  {
-   "type": "basic",
-   "front": "What does compaction do in a multicomponent LSM Tree?",
-   "back": "It merges several tables into a new one, reconciling duplicates, and discards the inputs when the output appears, keeping the number of tables low.",
-   "page": 227,
-   "tag": "compaction"
   },
   {
    "type": "basic",
@@ -468,7 +504,7 @@
   {
    "type": "basic",
    "front": "What is table starvation in size-tiered compaction?",
-   "back": "Compacted output stays small, for example because tombstones consumed records, so higher groups never fill and never compact. Compaction must be forced, or read cost rises.",
+   "back": "Merged output stays small, for example because tombstones cancelled most records, so it never reaches the higher tier and the bigger tables there are not compacted. Their shadowed data and tombstones linger, raising read cost, so compaction must be forced.",
    "page": 240,
    "tag": "compaction"
   },
@@ -521,13 +557,6 @@
    "tag": "sstable"
   },
   {
-   "type": "basic",
-   "front": "What problem does a Bloom filter solve in an LSM read?",
-   "back": "It cheaply tells whether a table can possibly hold a key, letting the engine skip tables that definitely lack it and so reducing read amplification.",
-   "page": 246,
-   "tag": "bloom"
-  },
-  {
    "type": "cloze",
    "text": "A Bloom filter can give false {{c1::positives}} but never false negatives.",
    "page": 246,
@@ -537,13 +566,6 @@
    "type": "basic",
    "front": "What two settings control a Bloom filter's false-positive rate?",
    "back": "The size of the bit array and the number of hash functions. More bits cut collisions; more hashes check more bits, but memory and hashing cost rise.",
-   "page": 247,
-   "tag": "bloom"
-  },
-  {
-   "type": "basic",
-   "front": "Why is a Bloom filter easy to size for an SSTable?",
-   "back": "The table is immutable, so its key count is known before the filter is built, allowing the false-positive rate to be calculated up front.",
    "page": 247,
    "tag": "bloom"
   },
@@ -559,13 +581,6 @@
    "back": "Its nodes are small and allocated at scattered memory locations, so a search jumps around instead of reading contiguous blocks.",
    "page": 249,
    "tag": "skiplist"
-  },
-  {
-   "type": "basic",
-   "front": "How does Bitcask find a value?",
-   "back": "Its in-memory keydir hash map points to the latest record's place in a log file. A read is one hash lookup plus one disk seek.",
-   "page": 256,
-   "tag": "unordered"
   },
   {
    "type": "cloze",
@@ -620,6 +635,40 @@
    "back": "Buffering, immutability and ordering. They can be mixed to get different trade-offs.",
    "page": 272,
    "tag": "summary"
+  },
+  {
+   "type": "cloze",
+   "text": "With a size ratio of 10, leveled compaction rewrites a byte roughly {{c1::10}} times per level it descends, while size-tiered rewrites it about {{c2::once}} per tier.",
+   "extra": "Rough cost model, extra context beyond the chapter; leveled buys fewer tables per read with that extra rewriting.",
+   "page": 238,
+   "tag": "compaction"
+  },
+  {
+   "type": "cloze",
+   "text": "Open-channel SSDs let a storage engine skip the {{c1::filesystem and flash translation layer}}, taking over placement, garbage collection and wear leveling itself.",
+   "extra": "More control and fewer stacked logs, at a much higher engineering cost.",
+   "page": 269,
+   "tag": "stacking"
+  },
+  {
+   "type": "cloze",
+   "text": "If Bw-Tree deltas insert a key and a later delta deletes it, LLAMA's aware consolidation can persist {{c1::only the delete}}.",
+   "page": 267,
+   "tag": "stacking"
+  },
+  {
+   "type": "basic",
+   "front": "Why can two 'sequential' write streams, such as the WAL and compaction output, still fragment flash?",
+   "back": "On the device they interleave, so blocks are not filled in write order, and record sizes rarely match the page size. Pages with different lifetimes share erase blocks, forcing extra relocation. Align partitions and writes; isolate the log.",
+   "page": 266,
+   "tag": "stacking"
+  },
+  {
+   "type": "basic",
+   "front": "Bloom filter for 10 lakh keys at 10 bits per key with 7 hashes: roughly what memory and false-positive rate?",
+   "back": "1 crore bits, about 1.25 MB, and about 0.8% false positives from (1 - e^(-kn/m))^k. An SSTable's key count is fixed when written, so the filter can be sized exactly up front.",
+   "page": 247,
+   "tag": "bloom"
   }
  ],
  "exercises": [
@@ -648,7 +697,7 @@
    "level": "apply",
    "q": "A Bloom filter says 'maybe' for 1 in 100 absent keys. A read for a missing key currently checks 8 tables. Estimate the tables opened with filters.",
    "hint": "Probability of false positive times number of tables.",
-   "answer": "With a 1 percent false-positive rate and 8 tables, the expected number of tables opened for an absent key is about 8 x 0.01 = 0.08, so roughly one read in twelve opens any table at all, against 8 without filters. For a present key, the one table with the key is still opened, plus an occasional extra. This is why filters cut read amplification, at the cost of some memory per table.",
+   "answer": "With a 1 percent false-positive rate and 8 tables, the expected number of tables opened for an absent key is about 8 x 0.01 = 0.08, so only about one lookup in thirteen opens any table at all, against 8 without filters. For a present key, the one table with the key is still opened, plus an occasional extra. This is why filters cut read amplification, at the cost of some memory per table.",
    "page": 246
   },
   {
@@ -664,6 +713,13 @@
    "hint": "Time-window drops whole files; leveled limits tables per read.",
    "answer": "For (a), time-window compaction fits: data is grouped by write time, and a whole expired file is deleted without rewriting, so write cost stays low. For (b), leveled compaction is better: non-overlapping key ranges on deeper levels mean a read touches few tables, which suits read-heavy random access, although compaction rewrites data more. Size-tiered would suit a write-heavy case where read cost matters less.",
    "page": 240
+  },
+  {
+   "level": "apply",
+   "q": "An LSM store ingests 20 MB/s. Estimate disk write bandwidth under leveled compaction (size ratio 10, three levels below L0) and under size-tiered (4 tables per tier, four tiers). Which needs more free disk headroom?",
+   "hint": "Count WAL and flush, then rewrites per level or tier. The cost model is a rough rule, not from the chapter.",
+   "answer": "Leveled: each byte is written to the WAL, flushed once, then rewritten roughly 10 times per level for three levels, about 32 writes per byte, so close to 640 MB/s of device writes in the worst case. Size-tiered: WAL, flush and about one rewrite per tier for four tiers, about 6 writes, roughly 120 MB/s. Size-tiered needs more free disk, because merging the largest tier writes a new table as big as all its inputs before they can be deleted. Leveled reads touch fewer tables. Measure real amplification; the model is a first guess.",
+   "page": 241
   },
   {
    "level": "design",
@@ -703,12 +759,12 @@
   {
    "q": "What does a Bloom filter answer?",
    "options": [
-    "Exactly which table holds a key",
     "Definitely absent or maybe present",
+    "Exactly which table holds a key",
     "The newest version of a key",
     "The number of keys in the table"
    ],
-   "answer": 1,
+   "answer": 0,
    "why": "It never gives false negatives, but may give false positives, so a 'maybe' needs a real lookup.",
    "page": 246
   },
@@ -819,13 +875,25 @@
    "answer": 1,
    "why": "Random heights provide near-tree guarantees without rotations or relocation.",
    "page": 249
+  },
+  {
+   "q": "A write-heavy table moves from leveled to size-tiered compaction. What is the most likely effect?",
+   "options": [
+    "Less rewriting per byte, but more overlapping tables per read and more temporary disk space",
+    "Fewer tables per read and less disk space used",
+    "No change, since both merge tables in the same way",
+    "Tombstones are no longer needed"
+   ],
+   "answer": 0,
+   "why": "Size-tiered merges similar-sized tables, so a byte is rewritten less often; the price is overlapping tables on reads and big merges needing spare space.",
+   "page": 239
   }
  ],
  "quick_revision": [
   "Immutable storage appends new versions and reconciles at read time; mutable storage overwrites in place.",
   "LSM Trees buffer writes in a memtable, protected by a write-ahead log.",
   "A full memtable is switched, flushed as a sorted immutable table, then its log is trimmed.",
-  "Flushing memtables remain readable until the new disk table is ready.",
+  "Leveled rewrites a byte about ratio-times per level; size-tiered about once per tier but reads more tables.",
   "Compaction merges tables, drops shadowed records, and keeps the table count low.",
   "Deletes are tombstones; dropping them early causes resurrection of old values.",
   "Reads merge sorted sources with a min-heap; the newest timestamp wins per key.",
@@ -841,7 +909,7 @@
   "WiscKey: sorted keys in an LSM Tree, unordered values in logs; scans become random I/O.",
   "Flush, table-view swaps and log truncation must be ordered correctly to avoid data loss.",
   "Stacked logs (database, filesystem, flash layer) duplicate garbage collection; align or cooperate.",
-  "Part I's lens: buffering, immutability and ordering can be mixed, each with trade-offs."
+  "LLAMA's aware GC turns delta chains into one base node; open-channel SSDs skip filesystem and FTL."
  ],
  "handson": [
   {
@@ -981,6 +1049,414 @@
     "Misaligned segments and interleaved streams",
     "Fixes: alignment, cooperation, direct hardware access"
    ]
+  },
+  {
+   "q": "What breaks if compaction drops a tombstone as soon as it has hidden the values in the tables being merged?",
+   "points": [
+    "An older value in a table outside this compaction becomes visible again: resurrection",
+    "Safe only when no older copy can exist: bottommost level, or after a grace period in replicated stores",
+    "Keeping tombstones longer costs read work and space, and can stall erasure deadlines",
+    "Trade-off: correctness first, then force compactions on tombstone-heavy ranges"
+   ]
+  },
+  {
+   "q": "Size-tiered compaction writes far less. Why not use it for every table?",
+   "points": [
+    "Overlapping tables per tier raise read amplification and tail latency",
+    "Merging the largest tier needs free space about the size of its inputs",
+    "Table starvation can leave tombstones and stale data unmerged",
+    "Leveled costs more rewriting but bounds tables per read and dead space",
+    "Choose per table from its read/write ratio and disk headroom"
+   ]
+  },
+  {
+   "q": "What breaks if the WAL segment is truncated at memtable switch instead of after flush finalisation?",
+   "points": [
+    "Between switch and flush completion the log is the only durable copy",
+    "A crash in that window loses every write in the flushing memtable",
+    "Correct order: switch, flush, atomically swap the table view, then truncate",
+    "Same rule as B-Trees: log truncation follows the flush of dirty data"
+   ]
+  },
+  {
+   "q": "Why not use a Bitcask-style store for 2 crore learner sessions, and when would WiscKey be better?",
+   "points": [
+    "Bitcask keeps every key in an in-memory hash map: memory grows with key count",
+    "Restart rebuilds the keydir from log files, so recovery time grows with data",
+    "No range scans, such as all sessions of one user",
+    "WiscKey keeps keys sorted in a small LSM Tree and values in a vLog: ranges possible, bounded memory",
+    "But WiscKey scans are random I/O and value-log GC needs key-tree lookups"
+   ]
+  },
+  {
+   "q": "Your LSM database runs on a log-structured filesystem over consumer SSDs, and device writes are 30 times user writes. What is happening and what would you change?",
+   "points": [
+    "Log stacking: engine compaction, filesystem cleaning and FTL GC each rewrite, and the factors multiply",
+    "Misaligned segments make one freed segment partly dead in two lower layers",
+    "Interleaved WAL and data streams mix lifetimes inside erase blocks",
+    "Fixes: align partitions and writes, TRIM, separate log device, tune compaction",
+    "Extreme scale: aware layers (LLAMA idea) or open-channel or zoned SSDs"
+   ]
+  }
+ ],
+ "scenarios": [
+  {
+   "title": "Notification inbox: B-Tree or LSM?",
+   "concept": "Append-only storage and the LSM Tree",
+   "page": 222,
+   "situation": "A large government learning portal sends in-app notifications: about 20 lakh a day, with bursts of 3,000 writes a second for an hour after a public announcement. Each learner's inbox shows the latest 20, read about 800 times a second. Rows are about 500 bytes and kept 90 days, so the table holds about 18 crore rows (90 GB). Consent withdrawal must remove a learner's notifications within 30 days.",
+   "question": "Which storage design would you choose for the notification log, and how do retention and deletes work in it?",
+   "approaches": [
+    {
+     "name": "Partitioned relational B-Tree table",
+     "how": "Keep notifications in the existing relational database, partitioned by week, with an index on (learner_id, created_at). Retention drops the oldest partition as a whole, the same idea as dropping an expired file. Consent withdrawal is an indexed delete across about 13 partitions. 3,000 inserts a second fits one well-sized primary.",
+     "pros": "No new system; transactional with other portal data; simple backups and skills already in the team.",
+     "cons": "Index inserts land at random learner positions; a 20 GB index may outgrow cache; ten times the burst needs a redesign.",
+     "seen_in": "Common default for portal inboxes (illustrative)"
+    },
+    {
+     "name": "Wide-column LSM store with TTL",
+     "how": "Partition by learner_id, cluster by time descending, set a 90-day TTL and use time-window compaction with 1-day windows. Bursts become memtable appends and sequential flushes; the inbox read is one partition slice. Expired days are dropped as whole files. Consent withdrawal writes one partition-level tombstone.",
+     "pros": "Absorbs bursts cheaply; expiry costs no rewrite; scales out by adding nodes.",
+     "cons": "A new cluster to run; tombstones and grace periods to manage; late writes into old windows upset time-window compaction.",
+     "seen_in": "Cassandra time-window compaction for TTL data (public pattern)"
+    },
+    {
+     "name": "Capped recent list plus archive",
+     "how": "Keep only the latest 20 notifications per active learner in an in-memory capped list, and append every notification to a day-partitioned archive for audit and rebuilds. Inbox reads hit memory; a miss rebuilds the list from the last few days of archive.",
+     "pros": "Very fast inbox reads; the archive is cheap append-only storage.",
+     "cons": "Two copies to keep in step and to purge; 1 crore learners x 20 x 500 bytes is 100 GB, so only active learners fit.",
+     "seen_in": "Feed and inbox designs with capped lists (illustrative)"
+    }
+   ],
+   "recommended": "At 3,000 writes a second at peak and 90 GB, the partitioned relational table is enough and cheapest: drop old partitions instead of deleting rows, and keep the composite index. Move to the LSM store if bursts reach tens of thousands a second or the index stops fitting in memory, because the LSM path turns random index inserts into sequential flushes and time windows give free expiry. Add the capped list only if inbox p99 suffers for the most active learners.",
+   "follow_ups": [
+    {
+     "q": "On the LSM store, how do you meet the 30-day erasure promise?",
+     "a": "The tombstone hides the data at once, but older copies stay in older window files, which time-window compaction does not revisit and which expire only at 90 days. So schedule a targeted compaction of the affected windows before day 30, after the grace period and a repair, or encrypt per learner and destroy the key (extra context)."
+    },
+    {
+     "q": "Why not leveled compaction with a TTL?",
+     "a": "Each notification would be rewritten roughly ten times per level on its way down, only to expire at 90 days. That burns disk bandwidth on data about to die, and expired rows still need merges to remove them. Time windows let whole files go at once."
+    }
+   ]
+  },
+  {
+   "title": "Delete-heavy job queue on an LSM store",
+   "concept": "Deletes and tombstones",
+   "page": 229,
+   "situation": "A team built a background-job queue as a table in an LSM key-value store, keyed by (status, enqueue_time, job_id). About 2,000 jobs a second are added and deleted within seconds of finishing, roughly 17 crore deletes a day. Workers poll for the first 100 pending jobs. After a week the poll went from 2 ms to 800 ms and storage CPU doubled.",
+   "question": "Why did polling slow down, and how would you fix the queue?",
+   "approaches": [
+    {
+     "name": "Range deletes plus eager compaction",
+     "how": "Replace millions of point tombstones with one range delete up to a processed watermark, enable compaction that triggers on files dense with deletes, and start each poll from the last watermark rather than the front of the key range. The engine stays; the access pattern stops walking dead keys.",
+     "pros": "Same store and code path; quick to try.",
+     "cons": "Depends on engine features; still fights the grain of an LSM store; needs tuning per release.",
+     "seen_in": "RocksDB DeleteRange and deletion-triggered compaction (public features)"
+    },
+    {
+     "name": "Time buckets dropped whole",
+     "how": "Write jobs into per-hour buckets (separate tables or column families). Workers scan the current bucket; once every job in a bucket is done, the bucket is dropped as a unit, so no tombstones are written. Failed jobs are re-enqueued into the current bucket.",
+     "pros": "No tombstones; poll cost stays flat; deletion costs nothing.",
+     "cons": "Application must track buckets and stragglers; more tables to manage.",
+     "seen_in": "Time-partitioned work tables (illustrative)"
+    },
+    {
+     "name": "Move to a log-based broker",
+     "how": "Put jobs on an append-only log or message broker partitioned for the 2,000-a-second rate. Consumers track an offset per partition, so finishing a job means moving the offset, not deleting a row; whole old segments are removed after retention. Failed jobs go to a retry or dead-letter topic.",
+     "pros": "Built for exactly this; offsets replace scans; very high throughput.",
+     "cons": "Another system to run; per-job visibility and retry semantics differ from a table.",
+     "seen_in": "Kafka-style logs and managed queues (public)"
+    },
+    {
+     "name": "Relational queue with SKIP LOCKED",
+     "how": "Keep jobs in a B-Tree table indexed by status and enqueue time. Workers claim a batch with SELECT ... FOR UPDATE SKIP LOCKED, so they never wait on each other, and delete the rows in the same transaction as the business change. Vacuum reclaims the dead rows later.",
+     "pros": "Exactly-once with business data in one transaction; no new system.",
+     "cons": "At 2,000 a second, dead rows and index bloat put heavy pressure on vacuum.",
+     "seen_in": "Many Postgres-based job libraries (public)"
+    }
+   ],
+   "recommended": "The slowdown is read amplification from tombstones: each poll starts at the front of the range and must merge past millions of not-yet-compacted delete markers, and Bloom filters cannot help a range scan. At 2,000 jobs a second the broker is the cleanest fit. If you must stay on the LSM store, combine time buckets with a watermark so polls never walk dead keys. The relational queue suits a few hundred jobs a second when jobs must commit with business rows.",
+   "follow_ups": [
+    {
+     "q": "Why don't Bloom filters help here?",
+     "a": "A Bloom filter answers whether one exact key might be in a table. A poll asks for the first pending keys in a range, so every table overlapping that range must be opened and merged, tombstones included."
+    },
+    {
+     "q": "How would you catch this before users notice?",
+     "a": "Track tombstones scanned per read, which many engines report (extra context), along with poll latency and pending compaction bytes. Alert when a poll scans, say, more than 1,000 tombstones, well before latency moves."
+    }
+   ]
+  },
+  {
+   "title": "Server metrics with 15-day retention",
+   "concept": "Compaction: leveled and size-tiered",
+   "page": 240,
+   "situation": "An operations team monitors 2,000 servers, each sending 200 metrics every 10 seconds: 40,000 points a second from 4 lakh series, about 35 crore points a day. Raw points are kept 15 days and hourly roll-ups for a year. Dashboards mostly read the last 1 to 6 hours; alerts read the last 5 minutes.",
+   "question": "How would you store the metrics so ingest stays cheap and expiry does not cost a rewrite?",
+   "approaches": [
+    {
+     "name": "LSM with TTL and time windows",
+     "how": "Key by (series, timestamp), set a 15-day TTL and use time-window compaction with 1-day windows. Within the open window, small tables merge size-tiered; when the window closes it gets one final compaction and is never touched again. Expired windows are dropped as whole files.",
+     "pros": "Sequential ingest; expiry is free; scales across nodes.",
+     "cons": "Late or back-filled points land in closed windows and create overlap; window count needs tuning.",
+     "seen_in": "Cassandra time-window compaction (public)"
+    },
+    {
+     "name": "Purpose-built TSDB blocks",
+     "how": "An in-memory head block with its own WAL takes writes, like a memtable; every 2 hours it is cut into an immutable block, and blocks are later merged into longer time ranges. Retention deletes whole blocks. Delta and XOR encoding shrink samples to a byte or two.",
+     "pros": "Very compact; time-range queries are fast; simple single-node operation.",
+     "cons": "Memory grows with series count, so label explosions hurt; clustering and long retention need extra systems.",
+     "seen_in": "Prometheus TSDB design (public)"
+    },
+    {
+     "name": "Time-partitioned relational table",
+     "how": "Store points in a relational table split into daily chunks, each with its own small index. Inserts arrive in batches of a few thousand rows to keep index work sequential, old chunks are dropped whole for retention, and chunks older than a day are compressed into a columnar form. Roll-ups run as scheduled SQL.",
+     "pros": "Plain SQL; joins with server inventory; familiar tools.",
+     "cons": "B-Tree index inserts at 40,000 a second need batching and care; more bytes per point.",
+     "seen_in": "TimescaleDB-style chunks (public)"
+    }
+   ],
+   "recommended": "This is a time-bucketed shape whichever tool you pick. For one team that needs dashboards and alerts, the TSDB is the best fit: 4 lakh series fit comfortably in memory and 15 days of samples need only tens of GB. If you already run a wide-column cluster or need multi-node writes, use the LSM with time windows. Use the relational option if metrics must join business data and the rate is nearer 10,000 points a second. In all cases reject points later than a set lateness, say one hour.",
+   "follow_ups": [
+    {
+     "q": "What goes wrong if this table uses leveled compaction?",
+     "a": "Each point is rewritten roughly ten times per level on its way to the bottom and then deleted after 15 days. Expired data must be filtered out by merges instead of dropped as files, so disk bandwidth is spent on data about to die."
+    },
+    {
+     "q": "A back-fill loads 15 days of history. What happens?",
+     "a": "Old timestamps go into windows already closed, creating overlapping files that must be merged again. Load back-fills in time order, window by window, or into staging tables built offline, rather than through the live write path."
+    }
+   ]
+  },
+  {
+   "title": "Two tables, two compaction strategies",
+   "concept": "Three amplifications and RUM",
+   "page": 241,
+   "situation": "A large government learning portal keeps two tables in one LSM cluster of 6 nodes with 8 TB disks and three replicas. Learner profiles: 2 crore rows, 60 GB, 8,000 point reads a second, 200 writes a second, p99 read target 10 ms. Partner progress events: 300 writes a second on average, bursts of 3,000 after deadlines, 500 bytes each, about 5 TB a year raw, kept two years and read mainly by nightly reconciliation. Compaction saturates disks at night.",
+   "question": "Which compaction strategy would you give each table, and how do the numbers justify it?",
+   "approaches": [
+    {
+     "name": "Leveled for both tables",
+     "how": "Profiles read about one table per level plus level 0. Events are rewritten roughly 30 times on the way down: a 1.5 MB/s burst becomes about 45 MB/s of compaction writes per replica copy, landing at the same time as reconciliation reads.",
+     "pros": "Predictable reads; low space amplification; one strategy to operate.",
+     "cons": "Events pay heavy write amplification for data that is read about once.",
+     "seen_in": "RocksDB default leveled compaction (public)"
+    },
+    {
+     "name": "Size-tiered for both tables",
+     "how": "Similar-sized tables merge together, so each byte is rewritten only a handful of times, about once per tier. Event bursts become cheap, but a profile key that is updated now and then may sit in several overlapping tables in each tier, and every point read must check them all, Bloom filters permitting.",
+     "pros": "Lowest write cost; simple.",
+     "cons": "Profile reads touch more tables, risking the 10 ms p99; the largest merges need spare disk about the size of their inputs.",
+     "seen_in": "Cassandra size-tiered default (public)"
+    },
+    {
+     "name": "Leveled profiles, time-window events",
+     "how": "Profiles stay leveled: 200 writes a second x 1 KB x about 30 is only 6 MB/s, and reads touch one or two tables. Events use monthly time windows, since they arrive roughly in time order: each byte is rewritten a few times inside its window, then frozen, and whole months are dropped after two years.",
+     "pros": "Each table gets the trade-off it needs; expiry is free.",
+     "cons": "Two strategies to monitor; a per-learner event query spans up to 24 windows.",
+     "seen_in": "Per-table compaction choice (illustrative)"
+    },
+    {
+     "name": "Hybrid or incremental compaction",
+     "how": "Use an engine mode that is tiered in the upper levels, where fresh data churns, and leveled at the bottom, where most data rests; or one that splits each big tier into many small fragments so a merge never needs temporary space the size of a whole tier.",
+     "pros": "Middle ground on write and read cost; caps temporary disk use.",
+     "cons": "Engine-specific; more tuning knobs; less widely understood.",
+     "seen_in": "RocksDB universal compaction; ScyllaDB incremental compaction (public)"
+    }
+   ],
+   "recommended": "Choose leveled profiles with time-window events. Profile writes are tiny, so leveled's rewriting costs little and buys one or two table reads inside 10 ms. Events dominate write volume, and leveled would spend tens of MB/s rewriting data read once a night; time windows keep rewriting near the minimum and make two-year expiry a file drop. If partners send heavily back-dated events, switch events to size-tiered or a hybrid, keeping disks under about half full.",
+   "follow_ups": [
+    {
+     "q": "What would make you pick size-tiered over time windows for the events?",
+     "a": "Heavily out-of-order or back-dated events. Time windows then overlap and must be re-merged, while size-tiered accepts any order. You pay with free-space headroom for the biggest merges and must watch for table starvation."
+    },
+    {
+     "q": "How would you prove the choice before go-live?",
+     "a": "Replay a peak day on staging and measure, per table, bytes compacted divided by bytes flushed, tables touched per read, p99 latency and peak disk use. Planning numbers stay assumptions until load is measured."
+    }
+   ]
+  }
+ ],
+ "field_notes": [
+  {
+   "title": "Deleted rows returned after a long node outage",
+   "concept": "Deletes and tombstones",
+   "page": 237,
+   "source": "Documented behaviour in a widely used wide-column database's operations guide; common production pattern (facts from memory)",
+   "what_happened": "In an eventually consistent LSM cluster, one replica was offline for about two weeks. After it rejoined, rows deleted during its absence started appearing in query results again.",
+   "why": "The other replicas held tombstones only until the grace period (10 days by default) and then dropped them in compaction. The returning replica still had the old values and nothing newer to shadow them, so repair treated the old values as live and spread them back.",
+   "fix": "Run repair on every node more often than the grace period; never rejoin a node that was down longer than the grace period without wiping and rebuilding it.",
+   "lesson": "A tombstone's lifetime must exceed the longest time any replica can miss it."
+  },
+  {
+   "title": "Writes stalled while compaction fell behind",
+   "concept": "Compaction: leveled and size-tiered",
+   "page": 238,
+   "source": "Documented write-stall triggers of a widely used embedded LSM engine; common production pattern (illustrative)",
+   "what_happened": "During a bulk import, write latency jumped from milliseconds to seconds in waves, and throughput fell close to zero for short spells while CPU and disk were busy.",
+   "why": "Flushes created level-0 tables faster than compaction could merge them into level 1. Level-0 tables overlap, so each extra one adds read work; at a slowdown count (20 by default) the engine throttles writes and at a stop count (36) it halts them.",
+   "fix": "Add compaction threads, size level 1 to match level 0, rate-limit the import, or bulk-load pre-sorted tables directly instead of through the memtable.",
+   "lesson": "Compaction throughput is a hard ceiling on sustained LSM write throughput."
+  },
+  {
+   "title": "Size-tiered node ran out of disk mid-merge",
+   "concept": "Compaction: leveled and size-tiered",
+   "page": 237,
+   "source": "Common production pattern behind vendor guidance to keep about half the disk free with size-tiered compaction (illustrative)",
+   "what_happened": "Nodes at about 70% disk use started merging their largest tier. The merge failed for lack of space, new flushes kept piling up, reads slowed as table counts grew, and the disks filled.",
+   "why": "Compaction writes the new table before deleting its inputs. In size-tiered compaction the biggest merge can need free space equal to all of its inputs, which here exceeded what was left.",
+   "fix": "Add capacity or nodes, move big tables to leveled or incremental compaction, and alert at about 50% use for size-tiered tables.",
+   "lesson": "Plan disk headroom for the largest merge, not just for the data."
+  },
+  {
+   "title": "SSD slowed down as the disk filled",
+   "concept": "Log stacking: FTL and filesystems",
+   "page": 263,
+   "source": "Common production pattern on SSD-backed databases (illustrative)",
+   "what_happened": "A database on SSDs ran smoothly for months, then write latency spiked and throughput dropped as the volume passed about 80% full, though the application load had not changed.",
+   "why": "The filesystem never told the SSD which pages belonged to deleted files (no TRIM or discard), so the flash translation layer kept relocating dead pages as if they were live. With little free space left, its garbage collection ran constantly, on top of the database's own compaction.",
+   "fix": "Enable periodic TRIM, leave spare free space for the drive, and align partitions and writes to the device page size.",
+   "lesson": "Tell lower layers what is dead, or they keep copying garbage."
+  },
+  {
+   "title": "Value-log disk use grew without limit",
+   "concept": "Unordered stores: Bitcask, WiscKey",
+   "page": 259,
+   "source": "Documented API behaviour of an open-source WiscKey-style embedded store; common production pattern (illustrative)",
+   "what_happened": "A service using a key-value-separated store saw disk use climb to about five times its live data over a few weeks, even though most writes replaced existing values.",
+   "why": "Old values stay in the value log until garbage collection rewrites the live ones elsewhere, and in this store GC runs only when the application calls it. Nobody called it, so dead values were never reclaimed.",
+   "fix": "Schedule a periodic GC call with a discard threshold (for example half the file dead), repeat while it frees space, and monitor value-log size against live data.",
+   "lesson": "Separating values from keys moves cleanup to you; schedule and watch it."
+  }
+ ],
+ "qa": [
+  {
+   "level": "basic",
+   "q": "What is an LSM Tree, in one breath?",
+   "a": "It is a storage structure that buffers writes in a sorted in-memory table, writes that buffer out as an immutable sorted file when it fills, and merges those files in the background. Writes become sequential and cheap; reads must check and reconcile several files.",
+   "page": 222
+  },
+  {
+   "level": "basic",
+   "q": "Why does an LSM engine need a write-ahead log if it already has a memtable?",
+   "a": "The memtable lives in memory and disappears on a crash. Every write is appended to the log before it is applied to the memtable and acknowledged, so unflushed writes can be replayed after a restart. The log section is trimmed only once its memtable is safely on disk.",
+   "page": 224
+  },
+  {
+   "level": "basic",
+   "q": "What is a tombstone?",
+   "a": "A tombstone is a delete marker written as an ordinary new record. Because older files cannot be edited, the engine cannot erase the old value, so the tombstone shadows it during reads and compaction. Without it, the older value would resurface.",
+   "page": 229
+  },
+  {
+   "level": "basic",
+   "q": "What does compaction do?",
+   "a": "It picks several disk tables, merge-reads them in key order, keeps only the newest version of each key, and writes one new sorted table, then discards the inputs. It keeps the number of tables, and so read cost and wasted space, under control.",
+   "page": 237
+  },
+  {
+   "level": "basic",
+   "q": "What can a Bloom filter tell you, and what can it not?",
+   "a": "It can say a key is definitely not in a table, or that it might be. It can give false positives but never false negatives. It cannot say which version is newest or answer range questions; it only lets you skip tables for point lookups.",
+   "page": 246
+  },
+  {
+   "level": "basic",
+   "q": "What is an SSTable?",
+   "a": "A Sorted String Table: a data file of key-value records in key order, plus an index from keys to offsets. It is written once in a single sequential pass and never changed, which is why offsets are known when the index is built.",
+   "page": 244
+  },
+  {
+   "level": "basic",
+   "q": "What does the flash translation layer do?",
+   "a": "Flash pages can only be written after being erased, and erasing happens per block of many pages. The FTL maps logical to physical pages, batches writes, tracks live and dead pages, relocates live pages before erasing a block, and spreads wear evenly.",
+   "page": 263
+  },
+  {
+   "level": "deeper",
+   "q": "Walk me through a point read in an LSM engine.",
+   "a": "Check the active memtable, then any memtable being flushed, then disk tables from newest to oldest. Tables whose key range or Bloom filter rules the key out are skipped. Candidates are merged and reconciled by timestamp; if the winning record is a tombstone, the answer is not found.",
+   "page": 231
+  },
+  {
+   "level": "deeper",
+   "q": "Why are range tombstones tricky?",
+   "a": "One marker hides a whole span of keys, so reconciliation must check every record against overlapping ranges, which may start and end in different tables. Ranges can overlap one another and cross table boundaries, so the rules for which record wins need care.",
+   "page": 230
+  },
+  {
+   "level": "deeper",
+   "q": "Explain table starvation.",
+   "a": "In size-tiered compaction, a merge whose output stays small, for instance because tombstones cancelled most rows, lands back among small tables. The bigger tier never collects enough tables to compact, so its stale data and tombstones linger and reads slow. The fix is to force compaction of that tier.",
+   "page": 240
+  },
+  {
+   "level": "deeper",
+   "q": "Why is comparing B-Tree and LSM write amplification risky?",
+   "a": "They come from different places. A B-Tree rewrites whole pages on writeback and may rewrite the same page many times; an LSM Tree rewrites data as compaction moves it between files. One headline number for each hides different behaviours under different workloads.",
+   "page": 241
+  },
+  {
+   "level": "deeper",
+   "q": "How does a skiplist search work, and why is it popular for memtables?",
+   "a": "Start at the top level and move forward while the next key is smaller than the target; when it would overshoot, drop a level. Repeat until the bottom. Balance comes from random node heights, so there are no rotations, and concurrent versions are relatively simple to build.",
+   "page": 249
+  },
+  {
+   "level": "deeper",
+   "q": "Why is WiscKey's garbage collection costlier than normal compaction?",
+   "a": "Its value log holds no liveness information, so for every value read from the tail it must look up the key in the sorted key tree to see if that value is still current. Live values are re-appended and their pointers updated. Normal compaction decides liveness just by merging files.",
+   "page": 259
+  },
+  {
+   "level": "deeper",
+   "q": "Why do compressed SSTable pages need a mapping table?",
+   "a": "Compressed pages vary in size and no longer line up with page boundaries. To find page N, the reader needs its compressed offset and length, which the writer records in a separate segment during flush or compaction. Padding to full pages would waste the compression.",
+   "page": 253
+  },
+  {
+   "level": "senior",
+   "q": "When would you still pick a B-Tree engine for a write-heavy table?",
+   "a": "When reads are latency-critical and the write rate fits comfortably, when the working set fits in cache, when you need transactions with other tables, or when operating a new LSM system is a bigger risk than the I/O saved. RUM says you are only moving cost.",
+   "page": 242
+  },
+  {
+   "level": "senior",
+   "q": "How do you meet a 30-day erasure promise on an LSM store?",
+   "a": "A delete only writes a tombstone; old copies remain until compaction merges them with it at the bottom. Force or schedule compactions covering tombstoned ranges before the deadline, respect grace periods and repairs in replicated stores, and purge backups too. Per-user encryption with key deletion is an alternative (extra context).",
+   "page": 237
+  },
+  {
+   "level": "senior",
+   "q": "Name the flush synchronisation points and what breaks if each is wrong.",
+   "a": "Memtable switch: writes still entering the old memtable may land in a part already flushed and vanish. Flush finalisation: if the view drops the old memtable before the disk table is ready, reads miss data. Log truncation: trimming before the flush completes loses writes on a crash.",
+   "page": 260
+  },
+  {
+   "level": "senior",
+   "q": "How much memory do Bloom filters need for 50 crore keys on a node?",
+   "a": "At 10 bits per key, about 5 billion bits, roughly 625 MB, for around 1% false positives. If that is too much, cut bits per key for the largest bottom level, where most keys live, or accept more misses. Memory is the real price of fewer disk reads.",
+   "page": 247
+  },
+  {
+   "level": "senior",
+   "q": "How does log stacking affect SSD capacity planning?",
+   "a": "Write amplification from the engine, filesystem and flash translation layer multiplies, so device writes can be tens of times user writes. Size for endurance and bandwidth using measured device writes, keep spare free space for the drive's garbage collection, enable TRIM, and align partitions and writes.",
+   "page": 265
+  },
+  {
+   "level": "senior",
+   "q": "What design lesson does LLAMA teach?",
+   "a": "Layers can cooperate instead of duplicating work. Because LLAMA knows Bw-Tree semantics, its cleaner consolidates delta chains into one base node, cutting space and read latency in the same pass. Good interfaces that expose the right information can beat both blind stacking and bypassing layers.",
+   "page": 268
+  },
+  {
+   "level": "senior",
+   "q": "How do you use the RUM conjecture in a design review?",
+   "a": "As a check that every proposal names what it gives up. Lowering read and update cost raises memory or space; cutting space and reads raises write cost. It ignores latency, access patterns and operations, so it frames the conversation and measurements settle it.",
+   "page": 242
   }
  ]
 }
