@@ -24,7 +24,7 @@
    "section": "Binary Encoding",
    "page": 90,
    "explain": "Every record is built from primitives: bytes, 2-byte shorts, 4-byte ints, 8-byte longs and IEEE 754 floats. Numbers larger than one byte can be ordered two ways. Big-endian writes the most significant byte first; little-endian writes the least significant byte first. The writer and the reader must agree, otherwise a value is silently decoded as a different number. Floats store sign, exponent and fraction, so they are approximations. Disks and networks carry only bytes, so records are serialized on write and deserialized on read. Engines such as RocksDB include code that checks platform byte order and reverses bytes when needed.",
-   "example": "0xAABBCCDD is stored as AA BB CC DD in big-endian and DD CC BB AA in little-endian.",
+   "example": "0xAABBCCDD is stored AA BB CC DD big-endian and DD CC BB AA little-endian. Likewise 0x0A0B0C0D (168,496,141) is 0A 0B 0C 0D vs 0D 0C 0B 0A; reading the big-endian bytes as little-endian gives 0x0D0C0B0A, i.e. 218,893,066.",
    "diagram": "value 0xAABBCCDD\naddress:   a   a+1  a+2  a+3\nbig:       AA   BB   CC   DD\nlittle:    DD   CC   BB   AA",
    "pitfall": "Forgetting that files moved between machines may carry a different byte order than the reader expects.",
    "remember": "Writer and reader must use the same byte order, or numbers decode wrongly.",
@@ -78,11 +78,7 @@
    "example": "PostgreSQL uses this style of page for table data.",
    "diagram": "+--------+---------------+-------------+-----------+\n| header | pointers ->   | free space  | <- cells  |\n+--------+---------------+-------------+-----------+\n ptr[0] -> cell C        (cells sit in arrival order)\n ptr[1] -> cell B",
    "pitfall": "Thinking cell order in memory equals key order; only the pointer order is sorted.",
-   "remember": "Slotted pages separate sorted pointers from freely placed cells to handle variable-size records.",
-   "more_examples": [
-    "A school notebook with a contents list at the front: you can reorder the list alphabetically without rewriting the pages, and a teacher can refer to 'entry 7' even if you later tidy the page.",
-    "A railway reservation chart where seat numbers (slots) stay put while passengers' details are shuffled underneath (illustrative)."
-   ]
+   "remember": "Slotted pages separate sorted pointers from freely placed cells to handle variable-size records."
   },
   {
    "concept": "Cell layout: key and key-value cells",
@@ -113,9 +109,10 @@
    "pitfall": "Assuming free bytes in a page can always be used; they may be scattered in useless holes.",
    "remember": "Deletes leave holes; defragment when total space suffices, overflow when it does not.",
    "more_examples": [
-    "A document container such as a PDF starts with a header line naming its version so each viewer can decide whether it can open the file.",
-    "A mobile app stores its local database with a schema version number; at start it checks the number and runs the matching migration (illustrative)."
-   ]
+    "Worked case on a 4,096-byte page, each cell = 1 length byte + name: Tom sits at 4092, Leslie at 4085 (7 bytes), Ron at 4081; pointers in key order are [4085, 4081, 4092]. Delete Leslie: its pointer goes and (offset 4085, 7 bytes) enters the availability list. Insert Priyanka (9 bytes): the 7-byte hole is too small, so the cell is appended at 4072 and the pointers become [4072, 4081, 4092]. A later 3-byte cell such as Om can reuse the hole, leaving 4 spare bytes.",
+    "First fit vs best fit with holes of 24 and 12 bytes (in that order): a 10-byte cell under first fit takes the 24-byte hole, leaving 14 and 12, so a following 20-byte cell fits nowhere without defragmenting. Best fit puts the 10-byte cell in the 12-byte hole, leaving 24, which the 20-byte cell can use."
+   ],
+   "diagram": "4 KB page after deleting Leslie, inserting Priyanka\nptrs: [Priyanka][Ron][Tom] ->  free  <- cells\ncells: 4072 Priyanka | 4081 Ron | 4085 hole(7) | 4092 Tom\navailability list: (4085, 7 bytes)"
   },
   {
    "concept": "Versioning file formats",
@@ -126,8 +123,8 @@
    "pitfall": "Changing the header encoding so that old readers cannot even find the version field.",
    "remember": "Record the version where any reader can find it, then pick a matching reader.",
    "more_examples": [
-    "Download pages publish a hash next to an installer so users can check that the file they got is the one published; for accidental corruption a simple CRC would do, for attackers a strong hash is needed.",
-    "Archive formats such as ZIP store a CRC per entry, so one broken file does not make the others unreadable."
+    "A document container such as a PDF starts with a header line naming its version so each viewer can decide whether it can open the file.",
+    "A mobile app stores its local database with a schema version number; at start it checks the number and runs the matching migration (illustrative)."
    ]
   },
   {
@@ -135,9 +132,13 @@
    "section": "Checksumming",
    "page": 108,
    "explain": "Disks and software can corrupt data. To avoid spreading bad data, compute a small number from the content when writing, store it, and recompute on read; a mismatch means corruption and the data must be discarded. Plain checksums (sum or XOR) are weak and can miss multi-bit damage. CRCs use polynomial division and catch burst errors, where consecutive bits are damaged, a common failure pattern. Neither is meant to prove tampering; use cryptographic hashes for that. Checksums are normally kept per page in the page header, so one bad page does not force discarding the whole file.",
-   "example": "A page whose stored CRC differs from the recomputed one is rejected and recovered from elsewhere (illustrative).",
+   "example": "CRC32 of the bytes 'Tom;Leslie;Ron' is 0xF9C61855. Flip one bit so the 'e' of Leslie becomes 'd', and the recomputed CRC is 0xEEBD0C16; the mismatch with the stored value tells the reader to reject the page.",
    "pitfall": "Using CRC as a security signature; an attacker can forge matching data.",
-   "remember": "Store a checksum with each page and verify it on every read."
+   "remember": "Store a checksum with each page and verify it on every read.",
+   "more_examples": [
+    "Download pages publish a hash next to an installer so users can check that the file they got is the one published; for accidental corruption a simple CRC would do, for attackers a strong hash is needed.",
+    "Archive formats such as ZIP store a CRC per entry, so one broken file does not make the others unreadable."
+   ]
   }
  ],
  "tradeoffs": [
@@ -438,7 +439,7 @@
   {
    "type": "basic",
    "front": "Why store only a page ID, not a file offset, in a key cell?",
-   "back": "Pages have fixed size and a lookup translates ID to file offset. Small IDs keep cells compact, and the page can be relocated without rewriting references.",
+   "back": "Pages are fixed-size and managed by the page cache, so an ID is enough; a lookup table turns it into a file offset. Cell offsets, by contrast, are page-local, so small integers suffice and cells stay compact.",
    "page": 101,
    "tag": "cells"
   },
@@ -517,6 +518,70 @@
    "back": "On write, compute the checksum of the data and store it with it. On read, recompute and compare; a mismatch means corruption and the data must not be used.",
    "page": 108,
    "tag": "checksum"
+  },
+  {
+   "type": "cloze",
+   "text": "The 32-bit value 0x0A0B0C0D is stored as bytes {{c1::0D 0C 0B 0A}} in little-endian order.",
+   "page": 90,
+   "tag": "encoding",
+   "extra": "Big-endian: 0A 0B 0C 0D."
+  },
+  {
+   "type": "cloze",
+   "text": "In the chapter's sizes, a short is {{c1::2}} bytes, an int {{c2::4}} bytes and a long {{c3::8}} bytes.",
+   "page": 91,
+   "tag": "encoding"
+  },
+  {
+   "type": "cloze",
+   "text": "An IEEE 754 single-precision float has {{c1::23}} fraction bits, {{c2::8}} exponent bits and 1 sign bit.",
+   "page": 91,
+   "tag": "encoding"
+  },
+  {
+   "type": "cloze",
+   "text": "To clear a flag, AND the flags with the {{c1::bitwise negation (~)}} of its mask.",
+   "page": 94,
+   "tag": "bits",
+   "extra": "Set: flags |= mask. Test: (flags & mask) != 0."
+  },
+  {
+   "type": "cloze",
+   "text": "With 64-byte fixed segments, a 70-byte record wastes {{c1::58}} bytes, since it needs two segments.",
+   "page": 98,
+   "tag": "slotted",
+   "extra": "Waste = 64 - (n mod 64) when n is not a multiple of 64."
+  },
+  {
+   "type": "cloze",
+   "text": "In a slotted page, cell pointers grow from the {{c1::start}} of the page while cells are appended from the {{c2::end}}.",
+   "page": 103,
+   "tag": "slotted"
+  },
+  {
+   "type": "cloze",
+   "text": "Key cells hold a separator key and a {{c1::child page ID}}; key-value cells hold a key and a {{c2::data record}}.",
+   "page": 101,
+   "tag": "cells"
+  },
+  {
+   "type": "cloze",
+   "text": "A deleted cell is marked deleted and its offset and size go into the in-memory {{c1::availability list}}.",
+   "page": 105,
+   "tag": "free-space"
+  },
+  {
+   "type": "cloze",
+   "text": "SQLite calls freed segments {{c1::freeblocks}} and keeps a pointer to the first one in the {{c2::page header}}.",
+   "page": 105,
+   "tag": "free-space",
+   "extra": "It also stores total free bytes to judge whether defragmenting would help."
+  },
+  {
+   "type": "cloze",
+   "text": "CRC implementations usually rely on {{c1::polynomial division}} and lookup tables.",
+   "page": 108,
+   "tag": "checksum"
   }
  ],
  "exercises": [
@@ -556,6 +621,13 @@
    "page": 106
   },
   {
+   "level": "apply",
+   "q": "A 4,096-byte slotted page holds cells (1 length byte + name) Tom at 4092, Leslie at 4085 and Ron at 4081. Leslie is deleted, then Priyanka is inserted. Give the new pointer array and the availability list.",
+   "hint": "Priyanka needs 9 bytes; the hole is 7.",
+   "answer": "Deleting Leslie removes its pointer, leaving [4081 Ron, 4092 Tom], and records (4085, 7 bytes) in the availability list; the cell bytes stay. Priyanka needs 9 bytes, so the 7-byte hole cannot take it and the cell is appended at the free-space boundary, offset 4072. Its pointer is placed first in key order: [4072 Priyanka, 4081 Ron, 4092 Tom]. The availability list still shows (4085, 7), ready for a small cell or a later defragmentation.",
+   "page": 105
+  },
+  {
    "level": "design",
    "q": "Design a binary page format for a ledger of payment entries (id, amount, timestamp, narration up to 500 bytes). Cover header, cell layout, versioning and corruption detection.",
    "hint": "Think header fields, slotted pointers, checksum.",
@@ -588,6 +660,18 @@
    ],
    "answer": 1,
    "why": "Big-endian starts with the most significant byte. Writer and reader must agree for any multibyte number.",
+   "page": 90
+  },
+  {
+   "q": "A big-endian writer stores 0x0A0B0C0D. Which bytes appear in the file, lowest address first?",
+   "options": [
+    "0D 0C 0B 0A",
+    "0B 0A 0D 0C",
+    "0D 0B 0C 0A",
+    "0A 0B 0C 0D"
+   ],
+   "answer": 3,
+   "why": "Big-endian puts the most significant byte (0A) at the lowest address; 0D 0C 0B 0A is the little-endian layout.",
    "page": 90
   },
   {
@@ -822,10 +906,10 @@
   }
  ],
  "connections": [
-  "Ch 2 B-Trees: nodes become pages, splits and merges become page-level operations here.",
-  "Ch 4 Implementing B-Trees: builds on the slotted page, page headers, overflow pages and defragmentation.",
-  "Ch 5 Transactions and Recovery: checksums and page headers support crash recovery and detecting damaged pages.",
-  "Ch 1 Architecture: data and index files are the files whose formats are designed here."
+  "Ch 1 Introduction and Overview: data and index files are the files whose formats are designed here.",
+  "Ch 2 B-Tree Basics: nodes become pages, so splits and merges become page-level operations.",
+  "Ch 4 Implementing B-Trees: page headers, magic numbers, overflow pages and defragmentation build on the slotted page.",
+  "Ch 5 Transaction Processing and Recovery: the page cache translates page IDs to pages, and logging works on these page formats."
  ],
  "interview": [
   {
@@ -857,6 +941,42 @@
     "Convert lazily or in background",
     "Test with a corpus of old files"
    ]
+  },
+  {
+   "q": "What breaks if other tables store a record's raw byte offset instead of (page ID, slot ID)?",
+   "points": [
+    "Every defragmentation or in-page move silently invalidates outside references",
+    "Fix-ups would touch every referencing structure: slow and error-prone",
+    "Slot IDs add one small pointer per cell but make moves page-local",
+    "Trade-off: one extra indirection on read for stable references"
+   ]
+  },
+  {
+   "q": "Why not carve each page into fixed 64-byte segments instead of using slotted pages?",
+   "points": [
+    "Allocation is trivial and holes always fit one segment",
+    "But waste is 64 - (n mod 64) bytes per record; a 70-byte record burns 128",
+    "Slotted pages give each cell its exact size, paying only a pointer",
+    "Cost of slotted: availability list, fit strategy, defragmentation code"
+   ]
+  },
+  {
+   "q": "What breaks if the format never fixes a byte order, or dumps in-memory structs as-is?",
+   "points": [
+    "Files read on another platform decode to wrong numbers, with no error",
+    "Compiler padding shifts field offsets between builds",
+    "Fix one byte order in the spec and encode field by field",
+    "Golden-file tests on each platform catch it early; cost is a little conversion CPU"
+   ]
+  },
+  {
+   "q": "Why not keep one checksum for the whole file instead of one per page?",
+   "points": [
+    "Verifying needs a full-file read, impractical on every access",
+    "One flipped bit would condemn the entire file",
+    "Per-page checks localise damage so only that page is repaired",
+    "Cost: a few header bytes per page plus CPU on each read; scrub cold pages"
+   ]
   }
  ],
  "scenarios": [
@@ -886,7 +1006,7 @@
      "how": "Each file embeds its schema, or each record carries field names, as in JSON or Avro-style containers. The reader maps fields by name, ignores unknown ones and fills defaults for missing ones, so small changes need no new reader.",
      "pros": "Tolerates additive change without code releases.",
      "cons": "Larger files; slower parsing; renames and type changes still need explicit handling.",
-     "seen_in": "Avro container files, JSON feeds, protobuf-style evolution rules"
+     "seen_in": "Avro container files (schema embedded), JSON feeds; Protocol Buffers' numbered-field evolution is a close cousin"
     }
    ],
    "recommended": "For 50,000 rows a night, size and speed hardly matter, so choose for safety. Use a frozen header with magic and version, plus the version echoed in the file name for routing and reports. Add self-describing fields for the optional extras partners keep inventing. Keep a corpus of old sample files in the test suite and read all of them in every build. If partners were sending billions of rows, a compact binary with a schema registry would start to win.",
@@ -934,7 +1054,7 @@
    "follow_ups": [
     {
      "q": "A row grows from 400 B to 5 KB. What happens?",
-     "a": "No page-local hole can hold it, and defragmenting cannot help since the page is 8 KB with other rows. The main cell keeps a small prefix and a pointer to an overflow page, so the slot ID stays valid. Reading becomes two page reads, which is why very large values are often stored separately."
+     "a": "With about 20 other rows already using most of the 8 KB page, neither a hole nor defragmentation frees 5 KB. Following the chapter, the data goes to an overflow page; the slot ID stays valid because the main cell points onward. Reading becomes two page reads, which is why very large values are often stored separately."
     },
     {
      "q": "How do you know defragmentation is worth doing?",
@@ -954,7 +1074,7 @@
      "how": "Compute a CRC32 over the page body on write and store it in the header. Every read recomputes and compares. A mismatch refuses the page and triggers repair from a replica or backup, for that page only.",
      "pros": "Early, cheap, isolates damage to one page; catches burst errors.",
      "cons": "Does not detect tampering; checks only pages actually read; adds a few bytes per page.",
-     "seen_in": "PostgreSQL optional data checksums, InnoDB page checksums, SQLite WAL frames"
+     "seen_in": "InnoDB page checksums (CRC32 by default); PostgreSQL optional data checksums (a non-CRC 16-bit page checksum); SQLite WAL frame checksums"
     },
     {
      "name": "Whole-file checksum",
@@ -978,7 +1098,7 @@
      "seen_in": "Audit archives, software release manifests"
     }
    ],
-   "recommended": "Use per-page CRC32 in headers as the first line, because 25 million CRCs per full scan cost seconds of CPU and the failure is isolated to one 8 KB page. Add a scheduled scrub that reads every page, since cold pages otherwise stay unchecked: 200 GB at about 500 MB/s is roughly 7 minutes. Keep whole-file hashes for verifying copies and a signed SHA-256 manifest only for audit archives needing tamper evidence.",
+   "recommended": "Use a per-page CRC32 in the header as the first line: checking all 25 million pages costs tens of seconds of CPU on one core, far less than the time to read 200 GB, and a failure is isolated to one 8 KB page. Add a scheduled scrub that reads every page, since cold pages otherwise stay unchecked: 200 GB at about 500 MB/s is roughly 7 minutes. Keep whole-file hashes for verifying copies and a signed SHA-256 manifest only for audit archives needing tamper evidence.",
    "follow_ups": [
     {
      "q": "A page fails its CRC. What exactly do you do?",
@@ -1034,31 +1154,31 @@
  ],
  "field_notes": [
   {
-   "title": "A length field that was trusted too much",
+   "title": "Heartbleed: a length field trusted too much",
    "concept": "Strings and variable-size data",
    "page": 92,
-   "source": "Well-known public vulnerability, 2014 (details recalled from memory)",
-   "what_happened": "A widely used secure-connection library answered a small keep-alive message by echoing back a number of bytes that the sender declared. Attackers declared a size far larger than the data they actually sent. Servers returned chunks of their own memory, which could include private keys and user data.",
+   "source": "Well-known public vulnerability, 2014 (Heartbleed, CVE-2014-0160); public facts, no blame",
+   "what_happened": "A widely used open-source TLS library answered a small heartbeat (keep-alive) message by echoing back as many bytes as the sender declared, up to about 64 KB. Attackers declared far more than they sent, and servers returned chunks of their own memory, which could include private keys, passwords and session data.",
    "why": "The record was length-then-data, but the reader trusted the length field without checking it against the bytes really present in the message. A length prefix tells you how much to slice; it does not prove that much data exists.",
    "fix": "The library added a bounds check that discards messages whose declared length exceeds what arrived. Format readers should validate every length against the remaining buffer.",
    "lesson": "Treat a length prefix as untrusted input: check it against the bytes actually available before slicing."
   },
   {
-   "title": "A number too large for its field",
+   "title": "1996 rocket lost to a 16-bit overflow",
    "concept": "Primitive types and fixed sizes",
    "page": 91,
-   "source": "Well-known public failure of a launch vehicle, 1996 (details recalled from memory)",
-   "what_happened": "On its first flight, a rocket's guidance software veered off and the vehicle was destroyed shortly after launch. Inquiry reports traced it to one conversion in the navigation code.",
-   "why": "A value held as a wide floating-point number was converted into a narrow 16-bit integer. On the new, faster rocket the value grew beyond what 16 bits could hold, the conversion failed, and the error was not handled. It is the same family of mistake as a length field that is too small.",
-   "fix": "Later software checked ranges and removed the unneeded computation. In format design, choose field sizes from the maximum possible value, not the typical one.",
+   "source": "Well-known public launch failure, June 1996 (maiden flight; public inquiry report)",
+   "what_happened": "About 37 seconds after lift-off on its maiden flight, a new heavy launcher swung off course, broke up and was destroyed. The inquiry found that both inertial reference units had shut down within moments of each other, and the flight computer then acted on diagnostic output as if it were flight data.",
+   "why": "Code reused from the previous, slower rocket converted a 64-bit floating-point value (a horizontal velocity term) into a 16-bit signed integer. The new rocket's trajectory pushed the value past 32,767, the conversion raised an unhandled error, and the backup unit, running identical software, failed the same way. It is the same family of mistake as a length field that is too small.",
+   "fix": "The inquiry recommended re-checking range assumptions in reused code, protecting such conversions, and not running functions that were unnecessary in flight. In format design, size fields from the maximum possible value, not the typical one.",
    "lesson": "Size every on-disk field for the worst case you can imagine, and check ranges when narrowing a type."
   },
   {
-   "title": "Silent corruption inside healthy-looking fleets",
+   "title": "Silent corruption in published fleet studies",
    "concept": "Checksums and CRCs",
    "page": 108,
-   "source": "Public engineering papers from large operators on silent data corruption (details recalled from memory, kept generic)",
-   "what_happened": "Large operators have published that, across very big server fleets, a small number of machines silently produce wrong data: flipped bits on disks, bad memory, or processor cores that miscompute. Nothing crashed. Wrong values were written and later found when results disagreed.",
+   "source": "Published studies, e.g. a 2008 storage-stack study of about 1.5 million disks over three-plus years, and 2021 papers from large operators on CPU cores that silently miscompute (kept generic)",
+   "what_happened": "The storage study found hundreds of thousands of checksum mismatches, blocks whose content no longer matched what was written, that the drives themselves never reported. Later operator papers showed a small fraction of servers whose processor cores occasionally compute wrong results. Nothing crashed; wrong values were stored and surfaced only when results disagreed.",
    "why": "Without an end-to-end check, a wrong block looks like any other block, and replication copies it faithfully to other nodes. Checks that live only in one layer cannot catch faults introduced above or below it.",
    "fix": "Operators add checksums that travel with the data, verify them on read and before replication, scrub cold data on a schedule, and quarantine suspect machines.",
    "lesson": "Plan for corruption at scale: checksum with the data, verify on read, and scrub on a schedule."
@@ -1136,7 +1256,7 @@
   {
    "level": "deeper",
    "q": "Why do cells store a page ID for children but only small offsets inside a page?",
-   "a": "A page ID is file-level: a lookup table turns it into a file offset, so pages can be relocated without rewriting every reference. An offset inside a page is relative to the page start and the page is only a few KB, so a small integer is enough. That keeps cells compact.",
+   "a": "A page ID names a whole fixed-size page; the page cache and a lookup table translate it into the actual file offset, so cells never carry long file positions. An offset inside a page is measured from the page start, and a page is only a few KB, so a small integer is enough. Both choices keep cells compact.",
    "page": 101
   },
   {
@@ -1160,7 +1280,7 @@
   {
    "level": "deeper",
    "q": "When is an overflow page the right answer?",
-   "a": "When a single cell is too large for even a freshly defragmented page, or storing it inline would leave the page nearly empty for other cells. The main page keeps a prefix or pointer, and the rest lives in linked pages. The cost is extra reads for large values, so keep them rare or store big blobs outside the table.",
+   "a": "The chapter's rule: when a new cell does not fit even after the page is defragmented, the data goes to an overflow page. As extra context, engines also spill very large values early so one cell does not crowd out the rest of the page. The cost is extra page reads for large values, so keep them rare or store big blobs separately.",
    "page": 106
   },
   {
