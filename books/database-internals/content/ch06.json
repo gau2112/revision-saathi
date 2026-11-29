@@ -5,7 +5,7 @@
   190,
   219
  ],
- "minutes": 35,
+ "minutes": 50,
  "big_idea": "Variants keep the B-Tree shape but change how updates are stored: copy pages, buffer in memory, merge into immutable runs, or chain small deltas. Each trades write cost, space and concurrency against more expensive reads or complexity.",
  "why_it_matters": "These ideas sit inside real engines: LMDB, WiredTiger and Bw-Tree-style stores. Design interviews ask why a store buffers writes, when snapshots are cheap, and why latch-free structures need careful memory reclamation.",
  "eli5": "Imagine a school register. One clerk never erases: he copies the page, fixes it, then swaps the file label so everyone sees a clean version. Another clerk keeps a pile of sticky notes on each page and rewrites it only when the pile is thick. A third drops new entries in a small tray and merges the tray into bigger sorted files at night. All keep the register correct; they differ in when the writing is paid for.",
@@ -24,10 +24,14 @@
    "section": "Copy-on-Write",
    "page": 191,
    "explain": "Instead of latching pages and editing them, a copy-on-write B-Tree copies a page before changing it. The copy is modified, which forces its parent to be copied too, and so on up to the root, so a new path of pages grows beside the old tree. Untouched pages are simply shared between old and new versions. When everything is ready, one atomic pointer switch makes the new root the live one. Readers who started earlier keep walking the old tree and never see half-finished work, so readers need no latches and do not block writers. A crash cannot leave a corrupt tree because the root only moves after all pages are complete. The costs are extra space and CPU for copying, usually acceptable because trees are shallow.",
-   "example": "Updating one customer row in a four-level tree copies four pages, not the whole table; the rest are shared.",
-   "diagram": "  old root --> A --> B --> leaf1\n               \\---> C --> leaf2\n  new root --> A' --> C' --> leaf2'\n               \\---> B (shared with old)\n  switch the root pointer atomically at the end",
+   "example": "Root P1 points to P2 (keys below 50) and P3; key 72 sits in leaf P8 under P3. The writer makes copies P12, P11 and P10 of P8, P3 and P1, then flips the root to P10; P2, P7 and P9 are shared untouched.",
+   "diagram": "before: root=P1   P1 -> P2 (keys<50), P3 (keys>=50)\n                  P3 -> P7, P8, P9 (leaves)\nupdate key 72 (it lives in leaf P8):\n  copy P8 -> P12  and change 72 in the copy\n  copy P3 -> P11  child P8 replaced by P12\n  copy P1 -> P10  child P3 replaced by P11\nafter:  root=P10  P10 -> P2 (shared), P11\n                  P11 -> P7, P12, P9 (P7, P9 shared)\ncommit = one atomic switch of root: P1 -> P10\nP1, P3, P8 freed when readers of root P1 finish",
    "pitfall": "Thinking the whole tree is copied; only the pages on the root-to-leaf path are.",
-   "remember": "Copy the path, then flip one root pointer; readers and crashes both see a consistent tree."
+   "remember": "Copy the path, then flip one root pointer; readers and crashes both see a consistent tree.",
+   "more_examples": [
+    "Space bill (illustrative): in a 4-level tree with 4 KB pages, one committed change writes about 16 KB of fresh pages. Grouping many changes in one write transaction lets them share the copied upper pages, so the cost per change falls.",
+    "Everyday angle: saving an edited document as a new file and then repointing the 'latest' shortcut. Anyone who opened the old file keeps a complete, consistent copy."
+   ]
   },
   {
    "concept": "LMDB: copy-on-write in practice",
@@ -80,28 +84,41 @@
    "section": "Fractional Cascading",
    "page": 202,
    "explain": "Searching several sorted runs one by one would repeat a full binary search in each. Fractional cascading cuts that cost. Search the top array with a normal binary search (log n steps). Then follow a bridge, a pointer to the matching position one level down, so the next search starts near the answer and covers only a small gap. Bridges need elements to point at, so every Nth item is pulled up from the lower array into the upper one, which keeps gaps small without mapping every element. The book's example pulls every other element up between three small arrays. The FD-Tree paper calls these pointers fences. The original paper also has two-way bridges, which the book skips as not needed here.",
-   "example": "In arrays A1, A2, A3 with pulled-up elements, a hit at 25 in A1 points straight to 25 in A2.",
+   "example": "Lower run L2 = [5, 20, 30, 50, 60, 80, 90]. Pull every second key (20, 50, 80) into L1 = [10, 40, 70] with bridges. To find 60, binary-search L1, land just after 50, jump to 50's slot in L2 and step once to 60.",
    "pitfall": "Pulling up every element, which doubles pointer overhead, or too few, which leaves wide gaps.",
-   "remember": "Pull every Nth item up and link it down, so each lower search starts close."
+   "remember": "Pull every Nth item up and link it down, so each lower search starts close.",
+   "diagram": "L2 (lower): [5, 20, 30, 50, 60, 80, 90]  slots 0..6\npull every 2nd key of L2 up: 20, 50, 80\nL1 (upper): [10, 20*, 40, 50*, 70, 80*]  *=bridge\nbridges: 20*->L2[1]  50*->L2[3]  80*->L2[5]\nfind 60:\n 1. binary search L1: falls between 50* and 70\n 2. nearest bridge at or left of it: 50* -> L2[3]\n 3. scan L2 from slot 3: 50, 60 -> found in slot 4\nL2 work: one short gap, not a fresh log n search",
+   "more_examples": [
+    "Book's three arrays after pulling: searching 28, binary search in the widened A1 lands between 25 and 30; 25 came from A2, so jump to it and step past 26 to find 28. From there, 26 came from A3; jump to it, see 30 next, so A3 has no 28.",
+    "Rough scale (illustrative): four runs of 10 lakh keys each cost about 4 x 20 = 80 comparisons searched separately, but roughly 20 + 3 x 2 = 26 with bridges every second key."
+   ]
   },
   {
    "concept": "Bw-Tree: deltas, mapping, CAS",
    "section": "Bw-Trees",
    "page": 206,
    "explain": "Bw-Trees try to cure write amplification, wasted space and latch complexity together. A logical node is a base node plus a linked chain of delta nodes; each insert, update or delete is a new delta pointing at the previous head, so nothing on disk is rewritten and no spare space is reserved. Parents do not hold physical addresses. They hold logical ids, and an in-memory mapping table translates an id to the current head of its chain. To update, create a delta pointing at the current head, then use compare-and-swap to switch the mapping entry. If two threads race, one wins and the other retries, so there are no latches. Readers pay by walking and applying all deltas to the base.",
-   "example": "Two threads add deltas to the same leaf; the loser sees its CAS fail, rereads the new head and retries.",
-   "diagram": "  mapping table        chain (newest first)\n  id 7 -> [ delta: ins k5 ] -> [ delta: del k2 ] -> [ base ]\n  update = new delta -> old head; CAS(table[7], old, new)\n  CAS fails if another writer got there first: retry",
+   "example": "Node P7 has base {10:a, 20:b}. Deltas D1 insert 15:c, D2 delete 10 and D3 update 20:z are prepended; a read replays D1, D2, D3 onto the base and returns {15:c, 20:z}. The base is never rewritten.",
+   "diagram": "table[P7] -> D3 -> D2 -> D1 -> base{10:a, 20:b}\n  D1 ins 15:c   D2 del 10   D3 upd 20:z\nread P7: replay base, D1, D2, D3 -> {15:c, 20:z}\nrace: T1 and T2 both read head = D3\n  T1 builds D4 (ins 25)->D3; T2 builds D5 (ins 30)->D3\n  T1: CAS(table[P7], D3, D4)  succeeds\n  T2: CAS(table[P7], D3, D5)  fails, head is now D4\n  T2 rereads D4, relinks D5->D4, CAS(D4, D5) succeeds\nresult: P7 -> D5 -> D4 -> D3 -> D2 -> D1 -> base",
    "pitfall": "Believing a lock-free tree has no cost; long delta chains make reads slower.",
-   "remember": "Prepend deltas and swap one mapping-table entry atomically; no latches, no in-place rewrites."
+   "remember": "Prepend deltas and swap one mapping-table entry atomically; no latches, no in-place rewrites.",
+   "more_examples": [
+    "Readers racing the swap: a reader that loaded table[P7] just before T1's CAS walks from D3 and does not see key 25; one that loads it just after starts at D4 and does. Neither waits.",
+    "Everyday angle: clerks staple correction slips on top of a register page; whoever staples first wins, and the other checks the new top slip and staples onto that."
+   ]
   },
   {
    "concept": "Bw-Tree splits and merges",
    "section": "Structural Modification Operations",
    "page": 210,
    "explain": "Bw-Trees still split when nodes overflow and merge when they shrink, but without latches these changes happen in visible steps. A split first consolidates the node, creates a sibling with the upper half, and appends a split delta holding the separator key and the sibling link. At this point readers reach the new node through the old one, like a half-split in a Blink-Tree. Second, the parent gets a pointer to the new child. This second step is only an optimisation, since data stay reachable anyway. A merge uses a remove delta on the right sibling, a merge delta on the left, then a parent update. Since any thread may meet an unfinished change, it must help finish it first. An abort delta on the parent acts like a write lock against concurrent changes.",
-   "example": "A thread finding a split delta with no parent pointer finishes the parent update, then continues its own work.",
+   "example": "Leaf P7 holds keys 10 to 80 and overflows. Its right half (keys above 50) is copied to new node P9, a split delta [sep 50, sibling P9] is CASed onto P7, and later parent P2 gets an entry for P9.",
    "pitfall": "Thinking the parent update is required for correctness; it only shortens future routes.",
-   "remember": "Splits and merges are multi-step and visible; any thread that meets one helps finish it."
+   "remember": "Splits and merges are multi-step and visible; any thread that meets one helps finish it.",
+   "diagram": "P7 holds keys 10..80, too big; split point 50\n0. consolidate P7; new node P9 gets keys above 50\n1. CAS split delta onto P7: [sep=50, sibling=P9]\n   reader for 60: P2 -> P7 -> 60 > 50 -> P9\n2. CAS index entry onto parent P2: (50 -> P9)\n   reader for 60: P2 -> P9 directly\nbetween 1 and 2 any thread that passes by\nfinishes step 2 itself, then does its own work",
+   "more_examples": [
+    "Merge with values: P9 (keys 51 to 60) is nearly empty. A remove delta on P9 marks it for deletion; a merge delta on P7 points at P9's contents so P7 now covers 10 to 60; finally parent P2 drops its P9 entry. An abort delta on P2 keeps rival splits out meanwhile."
+   ]
   },
   {
    "concept": "Consolidation and epoch reclamation",
@@ -110,16 +127,26 @@
    "explain": "Long delta chains slow reads, so once a chain passes a configured length the node is consolidated: base plus all deltas are merged into one new base, written to a fresh location, and the mapping table is switched to it. The old base and deltas are no longer reachable from the table, but they cannot be freed immediately because readers that started earlier may still hold them. Because readers register nowhere and take no latches, the engine needs another way to know when it is safe. Epoch-based reclamation tags removals with an epoch and keeps the old memory until every reader that began in that epoch or earlier has finished. Later readers could never have seen those nodes. The book notes that Sled adopted a modified Bw-Tree and CMU built OpenBw-Tree.",
    "example": "A chain of 50 deltas is replaced by one base node, but the old chain stays in memory until the earlier readers are done.",
    "pitfall": "Freeing the old nodes at once after the pointer swap, which would crash readers still using them.",
-   "remember": "Consolidate to shorten chains; free old nodes only when earlier-epoch readers are gone."
+   "remember": "Consolidate to shorten chains; free old nodes only when earlier-epoch readers are gone.",
+   "diagram": "epoch 5: reader R1 starts, holds chain D5..D1+base\nepoch 5: P7 chain reaches threshold (say 5 deltas)\n         build new base B2 = base + D1..D5\n         CAS table[P7]: D5 -> B2\n         retire D1..D5 and old base, tag epoch 5\nepoch 6: reader R2 starts; can only reach B2\nR1 ends: no reader from epoch 5 or older remains\n         -> free D1..D5 and old base",
+   "more_examples": [
+    "Threshold arithmetic (illustrative, extra context): if each delta hop costs about 100 ns as a cache miss, a 200-delta chain adds roughly 20 microseconds to every read; consolidating at around 8 deltas keeps reads close to base-node cost.",
+    "Failure angle (illustrative): a thread that enters an epoch and then blocks on a slow network call stops the epoch advancing, so retired chains pile up and memory climbs."
+   ]
   },
   {
    "concept": "Cache-oblivious B-Trees",
    "section": "Cache-Oblivious B-Trees",
    "page": 214,
    "explain": "Ordinary B-Trees are tuned for two levels, cache and disk, with page size as the key parameter. Real machines have more levels, and tuning for them is hard to generalise. Cache-oblivious structures perform within a constant factor of optimal on any hierarchy without knowing block or cache sizes, because what is optimal for any two levels is optimal for all adjacent ones. The tree is built with the van Emde Boas layout: split at the middle level, recursively split the subtrees, and store each recursive piece contiguously. A packed array with deliberate gaps under the tree allows inserts with fewer moves, and it is rebuilt if too dense or sparse. The book knows of no non-academic implementation, as block transfers match the cache-aware design.",
-   "example": "Same code, same layout, runs well on a laptop SSD and a server with NVM, with no page-size tuning.",
+   "example": "A 15-node tree of height 4 is cut at the middle: top piece {1,2,3}, then bottoms {4,8,9}, {5,10,11}, {6,12,13}, {7,14,15}, each stored contiguously. Path 1-3-6-13 touches 2 three-slot blocks instead of 3.",
    "pitfall": "Expecting a practical win over tuned B-Trees; in block transfers they are equal.",
-   "remember": "Cache-oblivious designs need no tuning, yet are still mostly an academic idea."
+   "remember": "Cache-oblivious designs need no tuning, yet are still mostly an academic idea.",
+   "diagram": "logical tree (breadth-first ids), height 4:\n                 1\n         2               3\n     4       5       6       7\n    8 9    10 11   12 13   14 15\ncut at middle level: top {1,2,3}, four bottoms\nvEB memory: 1 2 3|4 8 9|5 10 11|6 12 13|7 14 15\nBFS memory: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15\npath 1-3-6-13 with blocks of 3 slots:\n  vEB slots 0,2,9,11 -> 2 blocks\n  BFS slots 0,2,5,12 -> 3 blocks",
+   "more_examples": [
+    "Why it works for any block size (extra context): the recursion produces pieces of every size, so some level has pieces about one block big, and a root-to-leaf walk touches roughly log base B of N blocks without knowing B.",
+    "Packed array: slots [3, _, 8, _, 15, _, 21, 30]. Inserting 10 drops into the gap after 8 with no moves; inserting 12 next shifts only 15 into the free slot after it."
+   ]
   }
  ],
  "tradeoffs": [
@@ -130,7 +157,7 @@
     {
      "name": "Copy-on-write",
      "good": "Lock-free readers, crash safe, simple model",
-     "bad": "Copies whole page paths; single writer at a time",
+     "bad": "Copies whole page paths; a writer waits for earlier writes to finish",
      "use_when": "Read-heavy stores, embedded engines, snapshot needs"
     },
     {
@@ -559,6 +586,46 @@
    "text": "Lazy trees cut write amplification, while FD-Trees and Bw-Trees cut {{c1::space}} amplification through immutability.",
    "page": 218,
    "tag": "summary"
+  },
+  {
+   "type": "cloze",
+   "text": "In a copy-on-write tree of height 4, changing one key writes {{c1::4}} new pages: copies of every page on the root-to-leaf path.",
+   "extra": "Every other page is shared between the old and new versions.",
+   "page": 191,
+   "tag": "cow"
+  },
+  {
+   "type": "cloze",
+   "text": "Fractional cascading pulls every {{c1::Nth}} element of a lower array into the array above, so no gap without a bridge grows large.",
+   "extra": "Mapping every element costs too many pointers; mapping only shared elements leaves wide gaps.",
+   "page": 202,
+   "tag": "cascade"
+  },
+  {
+   "type": "cloze",
+   "text": "The FD-Tree paper calls bridges {{c1::fences}} and calls tombstones {{c2::filter entries}}.",
+   "page": 203,
+   "tag": "fdtree"
+  },
+  {
+   "type": "cloze",
+   "text": "A Bw-Tree split is two steps: first a {{c1::split delta}} on the old node, then a {{c2::parent update}} that adds the new child.",
+   "extra": "Between the steps readers reach the sibling through the split delta, like a Blink-Tree half-split.",
+   "page": 210,
+   "tag": "bwtree"
+  },
+  {
+   "type": "cloze",
+   "text": "In the van Emde Boas layout of a 15-node tree, the top {{c1::3}} nodes are stored first, followed by four 3-node bottom subtrees, each contiguous.",
+   "page": 216,
+   "tag": "cacheobl"
+  },
+  {
+   "type": "basic",
+   "front": "WiredTiger reconciliation vs Bw-Tree consolidation: what is the difference?",
+   "back": "Both fold buffered changes into a fresh page image. WiredTiger merges an in-memory skiplist buffer and overwrites the page; a Bw-Tree merges a delta chain into a new base at a new location and CASes the mapping table.",
+   "page": 212,
+   "tag": "compare"
   }
  ],
  "exercises": [
@@ -594,7 +661,7 @@
    "level": "apply",
    "q": "An FD-Tree has head capacity 1,000 entries and growth factor 10. How big can the first two runs get before merging down, and when can a delete's tombstone vanish?",
    "hint": "Run sizes grow by the factor each level.",
-   "answer": "The first run can hold about 10,000 entries and the next about 100,000 before merging further, assuming the head size times the factor per level, as in the sketch. A tombstone travels down with each merge and is dropped only when it reaches the lowest level, since only there is it certain no older record remains. Until then it takes space and hides older versions.",
+   "answer": "The book only says run sizes grow by a factor k, so assume level i holds about head size x k^i. Then L1 can reach about 10,000 entries before it spills into L2, and L2 about 100,000 before spilling further. Each head flush merges 1,000 entries into L1, so L1 is rewritten about ten times before it spills. A tombstone travels down with these merges and is dropped only at the lowest level, where nothing older can remain; until then it costs space and hides older versions.",
    "page": 204
   },
   {
@@ -769,7 +836,7 @@
   "LMDB has no sibling pointers, so range scans climb back to the parent.",
   "Nodes can be raw bytes, native objects, or wrappers over buffers; separate forms allow buffering.",
   "WiredTiger buffers updates per page in a skiplist and reconciles them at flush.",
-  "Lazy B-Trees move splits, merges and flushes to background threads.",
+  "WiredTiger runs reconciliation, splits and merges on background threads, so reads and writes do not wait.",
   "LA-Tree buffers per subtree and cascades updates downward to batch leaf changes.",
   "Buffering costs extra lookups in buffers plus reconciliation with stale disk data.",
   "FD-Tree: a small mutable head tree plus immutable sorted runs growing by a constant factor.",
@@ -927,6 +994,405 @@
     "Dropped only at the lowest level",
     "Until then, deletes cost space and read work"
    ]
+  },
+  {
+   "q": "What breaks if a Bw-Tree frees the old delta chain right after the consolidation CAS succeeds?",
+   "points": [
+    "Readers take no latches and register nowhere, so some may still be walking the old chain",
+    "Freeing it gives use-after-free: wrong keys or a crash, rare and hard to reproduce",
+    "Epoch-based reclamation delays the free until readers from that epoch or earlier finish",
+    "Cost: retired memory lingers; one stalled reader can pin an epoch and grow memory",
+    "Trade-off: a short delay in freeing buys correctness without any read-side locking"
+   ]
+  },
+  {
+   "q": "Why not use a copy-on-write B-Tree for a write-heavy ingest table of tens of thousands of inserts a second?",
+   "points": [
+    "Each commit copies the whole root-to-leaf path: 3-4 page writes for one small row",
+    "Writers serialise behind earlier writes, so write throughput is capped",
+    "Batching many rows per commit amortises the copies but adds latency and loss window",
+    "Long readers pin old pages, so space grows during heavy writing",
+    "Better fit: buffered or immutable-run designs (lazy B-Tree, FD-Tree/LSM) for ingest; keep copy-on-write for read-heavy data"
+   ]
+  },
+  {
+   "q": "What breaks if update buffers in a WiredTiger-style engine fill faster than background reconciliation drains them?",
+   "points": [
+    "Reads slow down as each must merge a larger buffer with the page",
+    "Memory fills with dirty pages; the engine must evict to make room",
+    "Foreground threads get pulled into flushing, so the 'background' promise fails and latency spikes",
+    "Fixes: more cache or I/O, smoother write rate, batching at the client, monitoring dirty-cache share",
+    "Trade-off: buffering defers cost; sustained load must still fit disk bandwidth"
+   ]
+  },
+  {
+   "q": "Why not make every index latch-free like a Bw-Tree?",
+   "points": [
+    "Latch-free removes blocking but adds mapping-table indirection and delta pointer chasing",
+    "Hot nodes cause CAS retries, wasting work under contention",
+    "Multistep SMOs, helping protocols and epoch reclamation add a lot of complexity",
+    "Public benchmarks found well-tuned latched trees often as fast or faster in memory",
+    "Pick it when non-blocking progress matters and the team can test it deeply"
+   ]
+  },
+  {
+   "q": "An FD-Tree or LSM-style index must honour a citizen's request to erase data within 30 days. What breaks, and how do you design for it?",
+   "points": [
+    "A delete is only a tombstone; old copies stay in lower runs until merges reach them",
+    "The bottom run may merge rarely, so physical erasure can take far longer than 30 days",
+    "Force or schedule merges that cover tombstoned ranges before the deadline",
+    "Track tombstone age as a metric; also purge backups and replicas",
+    "Trade-off: forced merges cost write bandwidth; plan them off-peak"
+   ]
+  }
+ ],
+ "scenarios": [
+  {
+   "title": "Rules lookup store with all-at-once refresh",
+   "concept": "Copy-on-write and atomic root switch",
+   "page": 192,
+   "situation": "A large government learning portal checks every course page and enrolment against a lookup store: about 2 lakh course-to-scheme mappings, eligibility rules and state codes, roughly 300 MB. Peak load is 15,000 lookups a second across 40 app servers with a 2 ms p99 target. A nightly import replaces most rows and admins make about 50 edits a day. Last month a refresh left pages showing half old and half new mappings for 20 minutes.",
+   "question": "How would you serve fast lookups and make each refresh appear all at once?",
+   "approaches": [
+    {
+     "name": "Rows in the main database",
+     "how": "Keep the mappings in the relational database, updated in place under MVCC, and run the whole nightly import as one transaction so readers see either the old or the new set. App servers query a read replica for each lookup, perhaps with a short-lived cache in front.",
+     "pros": "No new component; one source of truth; admins edit with plain SQL.",
+     "cons": "A 2-lakh-row transaction is long and heavy on the log; replica lag; 15,000 network round trips a second makes 2 ms p99 hard.",
+     "seen_in": "Default for most portals (illustrative)"
+    },
+    {
+     "name": "Embedded copy-on-write store",
+     "how": "Each app server holds an LMDB-style memory-mapped file. A loader applies the import inside one write transaction; pages are copied, never edited, and the commit flips the root pointer. Request threads read in-process with no latches and always see one complete version.",
+     "pros": "Microsecond reads; a half-loaded state is impossible; crash during load leaves the old root intact.",
+     "cons": "40 copies to keep in step; file briefly holds both versions; one writer; long readers pin old pages.",
+     "seen_in": "LMDB in OpenLDAP and many embedded uses (public)"
+    },
+    {
+     "name": "Versioned table plus pointer flip",
+     "how": "Load tonight's data into a new version (rules_v42) offline, run row-count and spot checks, then change a one-row 'current version' setting in a tiny transaction. Readers and caches key everything by version, so the switch is instant and rollback is flipping back.",
+     "pros": "Validate before publishing; instant rollback; works with the existing database.",
+     "cons": "Double storage during the swap; every query and cache key must carry the version.",
+     "seen_in": "Blue-green table swaps in data warehouses (illustrative)"
+    },
+    {
+     "name": "Immutable in-memory map swap",
+     "how": "Each server downloads tonight's snapshot file, builds an immutable hash map beside the live one, checks its row count, then swaps a single reference so new requests use the new map. Requests already running finish on the old map, which is dropped afterwards. This is the root-pointer switch done at application level.",
+     "pros": "Simplest and fastest; no database on the read path.",
+     "cons": "Twice the memory during a swap; servers may differ for a minute; every small edit needs a full snapshot.",
+     "seen_in": "Feature-flag and config clients (illustrative)"
+    }
+   ],
+   "recommended": "At 300 MB, 15,000 reads a second and a handful of writes, build each refresh as a validated version in the database (the pointer flip) and serve reads from an in-process immutable map that swaps on the version change. Both apply the chapter's rule: build beside the live copy, then switch one pointer. If the data grows past a few GB per server, use an embedded copy-on-write store instead of heap memory. If edits rise to thousands a minute, keep reads on database replicas.",
+   "follow_ups": [
+    {
+     "q": "How do you stop the 40 servers showing different versions for long?",
+     "a": "Publish the version number centrally; each server polls every few seconds and swaps when it has built the new map. Responses carry the version id, so mismatches show up in logs. If strict agreement matters, servers switch at an announced time after all report ready."
+    },
+    {
+     "q": "An admin edit must be visible within one minute. Now what?",
+     "a": "Small edits do not justify a full snapshot. Keep a tiny overlay of recent edits that reads check first, the lazy B-Tree idea of merging a buffer on read, and fold it into the next nightly version. In an embedded copy-on-write store each edit is just a small write transaction copying one path."
+    }
+   ]
+  },
+  {
+   "title": "Offline exam-centre tablets on cheap flash",
+   "concept": "Copy-on-write crash safety and write amplification on flash",
+   "page": 193,
+   "situation": "About 2,000 test centres use tablets that record attendance and answer events offline and sync later. Each tablet has 8 GB of eMMC flash rated for about 3,000 erase cycles, and power cuts are common. A busy exam day produces around 30,000 small writes per tablet over 8 hours. The data must survive a power cut mid-write.",
+   "question": "Which embedded storage design survives power cuts and keeps the flash alive for five years?",
+   "approaches": [
+    {
+     "name": "SQLite in WAL mode",
+     "how": "Use an in-place B-Tree with a write-ahead log. Each commit appends the changed pages as frames to the log and syncs it; a checkpoint later copies those pages into the main file. After a power cut, frames without a commit record are simply ignored, so the database opens in its last committed state.",
+     "pros": "Mature, SQL queries, ships with mobile operating systems, crash-safe if sync is honoured.",
+     "cons": "Each change is written twice (log then page); a sync per tiny commit adds latency and wear.",
+     "seen_in": "SQLite on Android and iOS apps (public)"
+    },
+    {
+     "name": "Copy-on-write B-Tree store",
+     "how": "An LMDB-style store copies the 3-4 pages on the path for each commit and flips the root last. A power cut before the flip leaves the previous version whole, so there is no log and no recovery step at boot.",
+     "pros": "Instant, simple recovery; sync process reads a snapshot while the exam app writes.",
+     "cons": "Several page writes per small commit; map size set up front; fewer query features.",
+     "seen_in": "LMDB in embedded and directory software (public)"
+    },
+    {
+     "name": "Append-only event log",
+     "how": "Append each event with a checksum to a log file and keep a small in-memory index from key to offset. After a successful sync to the cloud, compact or delete old segments. On boot, scan the tail and drop a torn last record whose checksum fails, then rebuild the index.",
+     "pros": "Sequential writes, lowest wear, trivially fits 'sync events later'.",
+     "cons": "You own the code, the index and compaction; ad hoc queries are harder.",
+     "seen_in": "Log-structured embedded stores such as LevelDB and RocksDB (public)"
+    }
+   ],
+   "recommended": "Do the wear arithmetic first. 30,000 commits x about 16 KB each is roughly 0.5 GB a day; even with 3x flash-level amplification that is 1.5 GB against an endurance of about 8 GB x 3,000 = 24 TB, which lasts decades. So wear is not the constraint; crash safety and simplicity are. Choose SQLite in WAL mode for its tooling, or a copy-on-write store if you want no recovery step and lock-free snapshot reads during sync. Revisit with an append-only log only if verbose telemetry pushes writes 100 times higher.",
+   "follow_ups": [
+    {
+     "q": "What exactly happens if power fails mid-commit?",
+     "a": "Copy-on-write: new pages may be half written, but the root still points at the old version, so it opens cleanly. SQLite WAL: frames without a commit marker are discarded. Both depend on the device honouring sync; a cheap card that acknowledges writes early can still lose the last commits."
+    },
+    {
+     "q": "Would you batch commits?",
+     "a": "Yes, a little: grouping events for one or two seconds cuts page copies and syncs several-fold, at the cost of losing up to that window on a power cut. For attendance, a one-second window is usually acceptable; for answers, commit per question."
+    }
+   ]
+  },
+  {
+   "title": "Video heartbeat ingest on SSD",
+   "concept": "Buffering and immutable runs to cut write amplification",
+   "page": 201,
+   "situation": "Course players send a progress heartbeat every 30 seconds, peaking at 40,000 inserts a second and about 25 crore rows a month. A secondary index on (course, learner, time) gets keys in random order. On NVMe SSDs the in-place B-Tree index shows around 10 times write amplification, and insert p99 hits 50 ms whenever index pages miss the cache. The index is 3 times larger than RAM.",
+   "question": "How would you cut write amplification and keep inserts fast?",
+   "approaches": [
+    {
+     "name": "Bigger cache, buffered B-Tree",
+     "how": "Give the engine more memory and a longer checkpoint interval so many inserts landing on one index page are absorbed in memory and written once, the way WiredTiger-style update buffers with background reconciliation work. The hope is that each hot page is rewritten once per checkpoint rather than once per insert.",
+     "pros": "No change to the data model; reads stay simple.",
+     "cons": "Only works while hot index pages fit in memory; at 3 times RAM random keys still miss.",
+     "seen_in": "MongoDB WiredTiger, InnoDB change buffer (public)"
+    },
+    {
+     "name": "LSM or FD-Tree style store",
+     "how": "Move the heartbeat index to a store that writes inserts into a small in-memory tree, flushes it as an immutable sorted run when full, and merges runs into larger ones in the background. No index page is rewritten in place, so random inserts become large sequential writes the SSD handles well.",
+     "pros": "Low write amplification for random keys; SSD-friendly; high ingest.",
+     "cons": "Reads check several runs; compaction uses bandwidth; deletes are tombstones.",
+     "seen_in": "RocksDB, Cassandra (public)"
+    },
+    {
+     "name": "Queue then sorted micro-batches",
+     "how": "Put heartbeats on a message queue. A loader takes each 5-second batch of about 2 lakh events, sorts it by index key and bulk-inserts it. Keys that belong to the same index page now arrive together, so each page is read and written once per batch instead of once per insert.",
+     "pros": "Keeps the existing database; big cut in page writes.",
+     "cons": "Seconds of lag before data is queryable; another component to run.",
+     "seen_in": "Kafka-to-warehouse loaders (illustrative)"
+    },
+    {
+     "name": "Drop the random-key index",
+     "how": "Store heartbeats append-only in time order, partitioned by day, and keep only a per-learner latest-progress row that a batch job updates every minute. Most heartbeats are never looked up one by one, so the random-key index carries cost without serving real queries.",
+     "pros": "Removes the problem at the source; far less storage.",
+     "cons": "Loses ad hoc history queries by learner.",
+     "seen_in": "Time-series designs (illustrative)"
+    }
+   ],
+   "recommended": "Raw data is about 40,000 x 200 bytes = 8 MB/s; with 10 times amplification the SSD absorbs 80 MB/s, near 7 TB a day if the peak lasted, which exceeds a 3.84 TB drive rated at one drive-write per day. With the index at 3 times RAM, more cache will not fix it. First ask whether the per-heartbeat index is needed; usually a latest-progress row plus time-ordered history suffices. If the index must stay, sorted micro-batches are the cheapest fix; move to an LSM-style store if ingest grows past what batching absorbs.",
+   "follow_ups": [
+    {
+     "q": "How do reads stay fast with several runs?",
+     "a": "Each run is sorted, so a lookup is a binary search per run; filters skip runs that cannot hold the key, and fractional cascading, as in FD-Trees, lets a lower search start from the position found above instead of from scratch."
+    },
+    {
+     "q": "A learner withdraws consent. How is their data removed?",
+     "a": "In an immutable-run store a delete writes tombstones; the old rows remain until merges reach the bottom run. To meet a deadline, schedule compaction over those key ranges and track tombstone age."
+    }
+   ]
+  },
+  {
+   "title": "Many-core in-memory index for live ranks",
+   "concept": "Latch-free Bw-Tree vs alternatives",
+   "page": 208,
+   "situation": "A national online quiz shows live ranks for 50 lakh participants. Scores change about 3 lakh times a second and rank-around-me plus top-100 reads run at 5 lakh a second on a 64-core server. The current ordered index uses one global lock; throughput stops rising after 8 cores and CPU profiles show 30% time waiting.",
+   "question": "How would you make the ordered index scale across 64 cores?",
+   "approaches": [
+    {
+     "name": "Fine-grained or optimistic latching",
+     "how": "Replace the global lock with a B+Tree in which readers take no locks: they read a version counter on each node, read the node, and retry if the counter changed. Writers latch only the few nodes they modify, so threads touching different parts of the tree no longer wait for each other.",
+     "pros": "Proven, fast in memory, simple reads; supports ranges naturally.",
+     "cons": "Writers still contend on hot leaves, such as top ranks; retries under heavy churn.",
+     "seen_in": "Optimistic lock coupling in research engines such as HyPer (public)"
+    },
+    {
+     "name": "Latch-free Bw-Tree",
+     "how": "Each node becomes a base plus a delta chain behind a mapping table. A score change prepends a delta and installs it with CAS; losers retry. Splits and merges are cooperative multistep operations, and epochs decide when consolidated chains can be freed. No thread ever holds a latch.",
+     "pros": "No thread ever blocks on another; a paused thread cannot stall others.",
+     "cons": "Complex; CAS retries on hot nodes; delta chains slow reads; epoch management.",
+     "seen_in": "SQL Server in-memory range indexes, Azure Cosmos DB indexing, OpenBw-Tree (public)"
+    },
+    {
+     "name": "Partition per core",
+     "how": "Split participants into 64 shards by hash of their id, each owned by one thread with its own private index, so no synchronisation is needed inside a shard. A top-100 query asks every shard for its own top 100 and merges the 6,400 results.",
+     "pros": "Near-linear scaling; very simple per-shard code.",
+     "cons": "Global rank needs a merge across shards; skewed shards become hot.",
+     "seen_in": "Shard-per-core designs such as ScyllaDB and VoltDB (public)"
+    },
+    {
+     "name": "Single writer, copy-on-write snapshots",
+     "how": "One writer thread collects score changes for 50 ms, applies them to a copy of the affected paths, and publishes a new immutable version by swapping the root pointer. Readers always use the latest published snapshot and never take a lock or wait for the writer.",
+     "pros": "Readers never wait; consistent ranks across a whole page.",
+     "cons": "Ranks up to 50 ms stale; one writer must sustain 3 lakh changes a second.",
+     "seen_in": "LMDB, read-copy-update in the Linux kernel (public)"
+    }
+   ],
+   "recommended": "Ranks tolerate 50 to 100 ms of staleness, and writes cluster at the top. Partition per core for writes and publish a merged top-100 and rank bands as a copy-on-write snapshot every 50 ms; this removes contention instead of managing it. If exact, fresh range reads at any rank were required, an optimistic-latching B+Tree is the next choice. Pick a Bw-Tree only when non-blocking progress is a hard requirement and the team can test multistep SMOs and reclamation deeply.",
+   "follow_ups": [
+    {
+     "q": "Why not just shard the existing locked tree 64 ways?",
+     "a": "That is the partition approach and usually the biggest win. The remaining problem is cross-shard queries: rank-around-me needs counts from every shard, so precompute per-shard score histograms in the snapshot."
+    },
+    {
+     "q": "If you chose the Bw-Tree, what would you monitor?",
+     "a": "CAS retry rate per node, average delta chain length at read time, consolidation rate, and the gap between the current epoch and the oldest active one together with retired memory. A rising epoch gap means a stalled thread is blocking reclamation."
+    }
+   ]
+  }
+ ],
+ "field_notes": [
+  {
+   "title": "Chatty logging wore out in-car flash chips",
+   "concept": "Small random writes and flash endurance",
+   "page": 201,
+   "source": "Well-known 2020-21 automotive recall, public regulator reports (facts from memory)",
+   "what_happened": "A US safety regulator investigated failing touchscreens in several model years of a premium electric car. The media computer's 8 GB embedded flash chip had worn out, taking the display, rear camera view and some defrost controls with it. In early 2021 the maker recalled roughly 1.35 lakh vehicles.",
+   "why": "Software kept writing logs to the small chip. Every small write consumed erase cycles, and with little spare space the flash reached its endurance limit within a few years: the random-write cost on flash that the chapter's buffering designs try to avoid.",
+   "fix": "Firmware updates reduced logging writes and watched wear; affected units got a larger flash part.",
+   "lesson": "On flash, compare bytes written per day with rated endurance; batch and limit small writes."
+  },
+  {
+   "title": "Foreground threads drafted into cache eviction",
+   "concept": "Lazy B-Trees: background reconciliation",
+   "page": 197,
+   "source": "Common pattern on WiredTiger-based deployments; eviction thresholds are publicly documented (illustrative)",
+   "what_happened": "During a heavy update burst, write latency jumps from a few milliseconds to hundreds while the disk is not saturated. Server statistics show application threads spending time on eviction instead of their own work.",
+   "why": "Updates pile up in per-page update buffers as dirty memory. When dirty data passes a threshold share of the cache and background reconciliation cannot keep pace, the engine makes request threads help reconcile and evict pages, so the foreground pays the deferred cost.",
+   "fix": "Size cache and I/O for the peak dirty rate, smooth bursts at the client, add eviction threads if needed, and alert on dirty-cache percentage.",
+   "lesson": "Buffered writes are a loan; when the background falls behind, foreground requests repay it."
+  },
+  {
+   "title": "A crashed reader kept an LMDB file growing",
+   "concept": "Copy-on-write page reclamation",
+   "page": 193,
+   "source": "Documented LMDB behaviour, project documentation (facts from memory)",
+   "what_happened": "A service using an embedded copy-on-write store saw its data file grow steadily while live data stayed flat. Eventually writes failed with a map-full error.",
+   "why": "Pages freed by newer commits can be reused only after no reader still holds an older snapshot. A long read transaction, or a reader slot left by a process that died mid-read, pinned the old version, so every commit had to take fresh pages.",
+   "fix": "Keep read transactions short, run the library's stale-reader check at startup and periodically, and monitor oldest-reader age and map usage.",
+   "lesson": "Copy-on-write snapshots are cheap to read but not to keep; watch the oldest reader."
+  },
+  {
+   "title": "Latch-free Bw-Tree was not automatically faster",
+   "concept": "Bw-Tree costs: mapping table and delta chains",
+   "page": 212,
+   "source": "Public 2018 academic evaluation, the SIGMOD paper the chapter cites (facts from memory)",
+   "what_happened": "Researchers building an in-memory Bw-Tree found the original papers left out many details needed for a working version. After adding and tuning them, their Bw-Tree still trailed several other in-memory indexes, including latch-based B+Trees, in many benchmarks.",
+   "why": "Every node visit goes through the mapping table, delta chains add pointer chasing and cache misses, and CAS retries waste work on hot nodes. Latch-free removes blocking, not cost.",
+   "fix": "They published an implementation guide with their optimisations; teams now benchmark against a well-tuned latched tree before choosing latch-free.",
+   "lesson": "Lock-free buys progress guarantees, not speed; measure against a tuned latched baseline."
+  },
+  {
+   "title": "One stalled thread pinned the epoch",
+   "concept": "Epoch-based reclamation",
+   "page": 212,
+   "source": "Common pattern in systems using epoch-based reclamation (illustrative)",
+   "what_happened": "Memory used by an in-memory latch-free index grew by several GB over a few hours while the key count stayed flat. A restart cleared it until it happened again.",
+   "why": "One worker entered an epoch-protected section and then blocked on a slow network call. The global epoch could not advance past it, so retired delta chains and consolidated nodes could never be freed.",
+   "fix": "Never block inside a protected section; keep it to the index operation alone, and alert on epoch lag and retired-memory size.",
+   "lesson": "Epoch reclamation moves at the pace of the slowest reader; keep protected sections tiny."
+  }
+ ],
+ "qa": [
+  {
+   "level": "basic",
+   "q": "What does a copy-on-write B-Tree do differently from an ordinary one?",
+   "a": "It never edits a page in place. To change a key it copies the leaf, then each parent up to the root, edits the copies and finally switches one root pointer. Old readers keep the old version; new readers see the new one. Untouched pages are shared.",
+   "page": 191
+  },
+  {
+   "level": "basic",
+   "q": "Why does LMDB need no write-ahead log?",
+   "a": "Because it never overwrites live pages. A commit writes new copies and then switches the root. If the machine dies before the switch, the old root and all its pages are still intact, so there is nothing to replay. The memory map also removes the need for its own page cache.",
+   "page": 193
+  },
+  {
+   "level": "basic",
+   "q": "What is reconciliation in WiredTiger?",
+   "a": "Each in-memory page may carry an update buffer, a skiplist of recent changes. Reads merge it with the page image. Reconciliation is the flush step that folds the buffer into the page contents and writes the result to disk, splitting the page if it has grown too large.",
+   "page": 196
+  },
+  {
+   "level": "basic",
+   "q": "What is the head tree in an FD-Tree?",
+   "a": "A small mutable B-Tree that takes all incoming writes. It is the only part needing random writes. When it fills, its contents become an immutable sorted run, and runs merge downward into bigger ones as they pass size thresholds.",
+   "page": 201
+  },
+  {
+   "level": "basic",
+   "q": "What are delta nodes and the mapping table in a Bw-Tree?",
+   "a": "A delta node records one change, an insert, update or delete, and points at the previous state of the node. The mapping table maps each logical node id to the newest delta or base. Parents store ids, so one table entry changes per update.",
+   "page": 207
+  },
+  {
+   "level": "basic",
+   "q": "What does cache-oblivious mean?",
+   "a": "A structure that achieves near-optimal block transfers without knowing the block, cache-line or page sizes. It does not tune to the hardware; its recursive layout performs well at every level of the memory hierarchy at once.",
+   "page": 214
+  },
+  {
+   "level": "deeper",
+   "q": "Walk me through a fractional cascading lookup across two levels.",
+   "a": "Say the lower run is 5, 20, 30, 50, 60, 80, 90. Every second key, 20, 50 and 80, is copied into the upper run with a pointer down. To find 60, I binary-search the upper run, land just after 50, follow its bridge to slot 3 below, and step once to 60. Only the first level needs a full search.",
+   "page": 202
+  },
+  {
+   "level": "deeper",
+   "q": "Why is a Bw-Tree split done in two steps, and what does a reader do in between?",
+   "a": "Without latches, nothing can change the node and its parent together. Step one CASes a split delta onto the old node with the separator and a link to the new sibling; step two adds the sibling to the parent. In between, a reader for a key above the separator reaches the old node and follows the link, like a Blink-Tree half-split.",
+   "page": 210
+  },
+  {
+   "level": "deeper",
+   "q": "How do WiredTiger and the LA-Tree differ in where they buffer?",
+   "a": "WiredTiger buffers per page: each in-memory page has its own skiplist of updates. The LA-Tree buffers per subtree: writes land in the root buffer and cascade down to lower buffers when full, so leaves receive large batches, and splits and merges are batched too. Both make reads check buffers.",
+   "page": 199
+  },
+  {
+   "level": "deeper",
+   "q": "Why do FD-Trees need tombstones, and when do they disappear?",
+   "a": "Runs are immutable, so a key can exist at several levels and you cannot erase it from a lower run. A delete writes a tombstone that hides older versions. It moves down with merges and can be dropped only at the lowest level, where nothing older can remain.",
+   "page": 204
+  },
+  {
+   "level": "deeper",
+   "q": "How does epoch-based reclamation decide when memory is safe to free?",
+   "a": "Each operation runs inside an epoch. When consolidation removes a chain from the mapping table, the chain is retired and tagged with the current epoch. It is freed only once every operation that started in that epoch or earlier has finished, because later ones could never have reached it.",
+   "page": 212
+  },
+  {
+   "level": "deeper",
+   "q": "Show the van Emde Boas layout of a 15-node tree and why it helps.",
+   "a": "Cut the height-4 tree at its middle: the top three nodes, 1, 2 and 3, form one piece and four three-node subtrees hang below. Store the top piece, then each bottom piece, contiguously. A root-to-leaf path such as 1, 3, 6, 13 touches two pieces, so it costs fewer block loads, and this holds at every block size.",
+   "page": 216
+  },
+  {
+   "level": "senior",
+   "q": "When would you choose copy-on-write over an in-place B-Tree with a log?",
+   "a": "When reads dominate, readers must never block, snapshots are valuable and writes are modest: config stores, directories, embedded devices. You gain lock-free reads, instant recovery and no log. You pay page copies per commit, one writer at a time, and space held by long readers. For heavy small writes, in-place with a log or an LSM is cheaper.",
+   "page": 192
+  },
+  {
+   "level": "senior",
+   "q": "Is a latch-free index always faster than a latched one?",
+   "a": "No. Latch-free guarantees nobody blocks, but every access goes through a mapping table, reads replay delta chains and hot nodes cause CAS retries. A 2018 evaluation found tuned latched trees often matched or beat the Bw-Tree in memory. I'd choose latch-free for progress guarantees under many cores, not by default.",
+   "page": 212
+  },
+  {
+   "level": "senior",
+   "q": "How would you set a Bw-Tree consolidation threshold?",
+   "a": "Balance read cost against write cost. Each delta adds a pointer hop, often a cache miss, to every read; each consolidation rewrites the node and creates garbage. Read-heavy nodes want short chains, say under ten; write-heavy cold nodes can tolerate longer ones. I'd measure chain length at read time and tune per workload.",
+   "page": 212
+  },
+  {
+   "level": "senior",
+   "q": "For an SSD-heavy write path, how do you choose between buffering and immutability?",
+   "a": "Buffering, as in lazy B-Trees, keeps the tree and cuts repeated writes to hot pages, but helps little when keys are random and the index exceeds memory. Immutable runs, as in FD-Trees and LSMs, turn random writes into sequential merges at the cost of multi-run reads and tombstones. The deciding numbers are working set versus RAM and key locality.",
+   "page": 218
+  },
+  {
+   "level": "senior",
+   "q": "Why haven't cache-oblivious B-Trees appeared in production, and what might change that?",
+   "a": "In block-transfer terms they match a tuned cache-aware B-Tree, so the gain is small, and paging and eviction still hurt real systems. Engines also need concurrency and recovery that the academic designs leave out. The author suggests cheap byte-addressable non-volatile memory could change the balance, since block-size tuning matters less there.",
+   "page": 217
+  },
+  {
+   "level": "senior",
+   "q": "Copy-on-write and Bw-Trees both avoid reader latches. What does each give up?",
+   "a": "Copy-on-write gives up write concurrency and space: each commit copies a path and writers queue. Its strength is whole-tree snapshots for free. The Bw-Tree allows concurrent writers on different nodes but pays with indirection, delta replay on reads, cooperative SMOs and epoch reclamation. One version per commit versus one version per node.",
+   "page": 208
   }
  ]
 }
