@@ -12,7 +12,7 @@ ch05 | 5. Transaction Processing and Recovery | pp. 141-189 | 11082 words | stat
 ch06 | 6. B-Tree Variants | pp. 190-219 | 5644 words | status: done 2026-11-29 (12 steps, 39 cards, 3 hands-on)
 ch07 | 7. Log-Structured Storage | pp. 220-277 | 12512 words | status: done 2026-11-29 (14 steps, 45 cards, 3 hands-on)
 ch08 | 8. Introduction and Overview | pp. 278-313 | 8809 words | status: done 2026-11-29 (13 steps, 44 cards, 3 hands-on)
-ch09 | 9. Failure Detection | pp. 314-326 | 2770 words | status: todo
+ch09 | 9. Failure Detection | pp. 314-326 | 2770 words | status: done 2026-11-29 (9 steps, 27 cards, 3 hands-on)
 ch10 | 10. Leader Election | pp. 327-339 | 2854 words | status: todo
 ch11 | 11. Replication and Consistency | pp. 340-380 | 10136 words | status: todo
 ch12 | 12. Anti-Entropy and Dissemination | pp. 381-402 | 4796 words | status: todo
