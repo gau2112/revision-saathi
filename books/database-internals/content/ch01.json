@@ -18,7 +18,11 @@
    "example": "A query such as 'courses for learner 42' is parsed, checked for permission, planned (use the learner index, not a full scan), then executed.",
    "diagram": "CLIENT -> Transport -> Query processor (parse, validate, ACL)\n                          |\n                     Query optimizer (plan from statistics)\n                          |\n                     Execution engine --> other nodes\n                          |\n                     Storage engine",
    "pitfall": "Treating the textbook component diagram as exact; real databases couple parts for performance.",
-   "remember": "A query travels transport, processor, optimizer, execution engine, then storage engine."
+   "remember": "A query travels transport, processor, optimizer, execution engine, then storage engine.",
+   "more_examples": [
+    "For example, a bank app's balance check arrives over the network, is parsed, checked against the account owner, planned using an index on account number, then run by the storage engine.",
+    "In a cluster, the execution engine can send part of the plan to another node that holds the data, and merge the results (illustrative)."
+   ]
   },
   {
    "concept": "Storage engine components",
@@ -38,7 +42,11 @@
    "example": "A school's student records or a shop's inventory are bounded and small per record, so the whole set can plausibly sit in RAM.",
    "diagram": "",
    "pitfall": "Believing an in-memory store never touches disk; it still logs and backs up to disk.",
-   "remember": "In-memory stores buy speed with RAM cost and volatility, so they still need disk."
+   "remember": "In-memory stores buy speed with RAM cost and volatility, so they still need disk.",
+   "more_examples": [
+    "Think of a railway reservation system holding the current seat map in RAM for speed while a log on disk records each booking (illustrative).",
+    "An everyday case is a calculator's memory: fast and simple, but gone when the battery dies unless you write the number down."
+   ]
   },
   {
    "concept": "Durability: log, backup, checkpoint",
@@ -48,7 +56,11 @@
    "example": "After a server restart, a cache-like session store loads last night's snapshot and replays the log of the last few minutes.",
    "diagram": "  write --> [log on disk] --> RAM updated --> client told OK\n  every so often: batch of log --> backup snapshot\n                  then old log discarded (checkpoint)\n  crash: backup + short log tail --> state restored",
    "pitfall": "Thinking a checkpoint blocks clients; it is asynchronous and keeps recovery short.",
-   "remember": "Log first, snapshot in batches, replay only the tail after a crash."
+   "remember": "Log first, snapshot in batches, replay only the tail after a crash.",
+   "more_examples": [
+    "A game server keeps player positions in RAM, snapshots every few minutes and logs moves, so a crash costs seconds, not the match (illustrative).",
+    "A shopkeeper who notes every sale in a daybook and totals it into a ledger each evening works the same way: the daybook is the log, the ledger the checkpoint."
+   ]
   },
   {
    "concept": "Row-oriented layout",
@@ -68,7 +80,11 @@
    "example": "Average closing price over five years of stock quotes reads only the price column, not symbol or date.",
    "diagram": "Row store : [1,DOW,08Aug,24314][2,DOW,09Aug,24136]...\nColumn store:\n  Symbol : DOW DOW S&P S&P\n  Date   : 08Aug 09Aug 08Aug 09Aug\n  Price  : 24314 24136 2414 2232\n(position 3 in each column = row 3)",
    "pitfall": "Forgetting that rebuilding full rows from columns has a price.",
-   "remember": "Column stores read only the needed columns, suiting aggregates over many rows."
+   "remember": "Column stores read only the needed columns, suiting aggregates over many rows.",
+   "more_examples": [
+    "A hospital report that averages blood sugar across 50 lakh tests reads one column of many, so a column layout suits it, while a patient chart needs the whole row (illustrative).",
+    "An attendance register read by student is a row; a sheet listing only the date column for the whole year is a column view."
+   ]
   },
   {
    "concept": "Why columns also compress and vectorise",
@@ -108,7 +124,11 @@
    "example": "A learners table clustered on learner_id has a secondary index on email, pointing at records located by learner_id.",
    "diagram": "",
    "pitfall": "Mixing up clustered with primary; clustered is about physical order, primary is about the key.",
-   "remember": "Clustered means disk order follows key order; secondary indexes are nonclustered."
+   "remember": "Clustered means disk order follows key order; secondary indexes are nonclustered.",
+   "more_examples": [
+    "A bookshop with an index card per author: if books are reshelved, either every card is rewritten, or cards store a book ID and a master list gives the shelf.",
+    "In a hospital, a patient number in every department's file lets the records room move the folder without telling anyone (illustrative)."
+   ]
   },
   {
    "concept": "Index indirection trade-off",
@@ -873,6 +893,357 @@
     "Hybrid with offset fallback",
     "Decide from read/write ratio"
    ]
+  }
+ ],
+ "scenarios": [
+  {
+   "title": "Dashboard scans slowing the live portal",
+   "concept": "Row vs column stores",
+   "page": 41,
+   "situation": "A national learning portal has 1 crore registered learners and about 5 crore progress events. The public dashboard sums enrolments and completions by state and month. Each refresh scans millions of rows in the same row-oriented database that serves sign-in and enrolment, and learners see slow pages at peak.",
+   "question": "How would you serve the dashboard without hurting the transactional path?",
+   "approaches": [
+    {
+     "name": "Read replica of same engine",
+     "how": "Add a streaming replica of the transactional database and point the dashboard queries at it. Same row layout, same SQL, no new technology. Heavy scans now compete only with each other, not with sign-in traffic.",
+     "pros": "Quick to set up; same skills and tools; always close to current data.",
+     "cons": "Still reads whole rows to sum two columns; scans stay slow as data grows; replica lag under heavy scans.",
+     "seen_in": "Common in PostgreSQL and MySQL deployments (illustrative)"
+    },
+    {
+     "name": "Pre-aggregated summary tables",
+     "how": "A scheduled job or event consumer keeps small tables such as state, month, enrolments, completions. The dashboard reads a few hundred rows instead of crores. Closed months are frozen.",
+     "pros": "Very fast dashboard; cheap; easy to reconcile and freeze for closed periods.",
+     "cons": "Only answers the questions you pre-built; new cuts need new tables and a backfill.",
+     "seen_in": "Reporting layers in many public dashboards (illustrative)"
+    },
+    {
+     "name": "Separate column store fed by events",
+     "how": "Stream events or nightly extracts into a column-oriented store or Parquet files. Dashboards run ad hoc aggregates reading only the needed columns, compressed and vectorised.",
+     "pros": "Fast on any cut; scales to billions of rows; isolates analytics completely.",
+     "cons": "A second system to run and secure; data lags; counts must be reconciled with the source.",
+     "seen_in": "ClickHouse, warehouse and Parquet-based stacks"
+    },
+    {
+     "name": "One HTAP engine",
+     "how": "Use a hybrid system that keeps a row copy for transactions and a column copy for analytics inside one product, so both workloads share one data source.",
+     "pros": "One system to operate; fresh analytics without hand-built pipelines.",
+     "cons": "Fewer mature options; costly; resource contention still needs tuning.",
+     "seen_in": "Commercial and open HTAP databases (illustrative)"
+    }
+   ],
+   "recommended": "At 5 crore events, start with pre-aggregated summaries on a replica: they answer the fixed public dashboard cheaply and make closed periods easy to freeze. Add a column store when staff need free-form cuts or events pass several hundred crore rows. A replica alone only delays the problem, because it still reads every column. HTAP is worth it only if lag must be near zero and the team cannot run two systems.",
+   "follow_ups": [
+    {
+     "q": "How do you make sure dashboard counts match the transactional system?",
+     "a": "Build both from the same event stream or the same snapshot, and run a daily reconciliation that compares counts per state and per day. Freeze closed months so later fixes appear as visible adjustments, not silent edits. Publish the 'as of' time on the dashboard so lag is honest."
+    },
+    {
+     "q": "Why not just add more indexes to the row store?",
+     "a": "Indexes help finding a few rows, not summing millions. A covering index can help one query shape, but each index slows every write and consumes space. Aggregates over many rows with few columns are exactly what a column layout is built for."
+    }
+   ]
+  },
+  {
+   "title": "Session store that must survive a restart",
+   "concept": "Durability: log, backup, checkpoint",
+   "page": 35,
+   "situation": "A portal keeps 20 lakh active sessions in RAM for microsecond lookups. A node restart during a release logged everyone out and caused a spike of sign-ins at the identity provider. The business can accept losing the last second or two of changes, but not the whole store.",
+   "question": "How would you add durability to an in-memory session store, and how much?",
+   "approaches": [
+    {
+     "name": "No persistence, rebuild from source",
+     "how": "Treat the store as a pure cache. After restart it starts empty and sessions are recreated from the identity system when users return. Nothing is written to disk.",
+     "pros": "Fastest and simplest; no disk I/O on writes.",
+     "cons": "Restart means mass re-login and a thundering herd on the identity system; only ok if sessions are cheap to rebuild.",
+     "seen_in": "Plain cache setups in many stacks (illustrative)"
+    },
+    {
+     "name": "Periodic snapshots only",
+     "how": "Write a full point-in-time snapshot to disk every few minutes. On restart load the last snapshot. No per-write log.",
+     "pros": "Low overhead on writes; simple recovery.",
+     "cons": "Everything since the last snapshot is lost; snapshot work can pause or slow the node on large data.",
+     "seen_in": "Redis snapshot mode"
+    },
+    {
+     "name": "Log flushed each second plus checkpoints",
+     "how": "Append every change to a sequential log, force it to disk about once a second, and checkpoint to a snapshot so the log stays short. Recovery loads the snapshot and replays the tail.",
+     "pros": "Loses at most about a second; recovery stays short.",
+     "cons": "Some write overhead; more settings to tune; needs disk throughput.",
+     "seen_in": "Redis append-only mode; write-ahead logs generally"
+    },
+    {
+     "name": "Log with flush on every write",
+     "how": "Same log, but each write waits until the log is safely on disk before the client is told OK.",
+     "pros": "Nothing acknowledged is lost.",
+     "cons": "Write latency now depends on disk flush time; throughput drops; defeats much of the in-memory speed gain.",
+     "seen_in": "Strict-durability settings in in-memory databases"
+    }
+   ],
+   "recommended": "With a one or two second loss budget, pick the log flushed every second plus periodic checkpoints. It keeps microsecond reads and short recovery. Choose no persistence only if sign-in can absorb a full reload at peak. Choose flush-every-write only for data that cannot be recreated, like payments, which sessions are not. Measure restart time with the real data size before trusting any setting.",
+   "follow_ups": [
+    {
+     "q": "What happens to recovery time if you never checkpoint?",
+     "a": "The log grows without limit, and every restart must replay all of it, so recovery time grows with the age of the system. Checkpointing turns old log into a snapshot so only the recent tail needs replay."
+    },
+    {
+     "q": "Is this just a disk database with a large cache?",
+     "a": "No. A cache still pays for page formats and serialisation, and its structures are shaped for disk. A memory-first store can use plain pointers and richer structures, and uses disk only for log and backup."
+    }
+   ]
+  },
+  {
+   "title": "Learner activity timeline at crore scale",
+   "concept": "Wide column stores are different",
+   "page": 42,
+   "situation": "Each of 1 crore learners generates around 200 activity events a year across partner courses. The learner page must show the latest 20 events in under 50 ms, and staff occasionally count events per partner per month.",
+   "question": "What storage layout would you choose for the timeline, and what would you do about the counts?",
+   "approaches": [
+    {
+     "name": "Relational table, clustered index",
+     "how": "Table keyed by learner and time, stored index-organized or clustered on that pair. The latest 20 events of a learner sit next to each other, found with one index descent and a short range scan.",
+     "pros": "Familiar SQL; strong consistency; short range scans are sequential.",
+     "cons": "One node eventually runs out of room; sharding by hand; large scans for counts are slow.",
+     "seen_in": "InnoDB tables clustered on primary key; SQL Server clustered indexes"
+    },
+    {
+     "name": "Wide column store by learner key",
+     "how": "Row key is the learner, columns are time-stamped events, so the latest ones are contiguous. The cluster spreads rows across nodes by key automatically.",
+     "pros": "Scales out for key and key-range reads; high write rate.",
+     "cons": "Poor at cross-learner scans and ad hoc queries; limited joins; careful key design is vital.",
+     "seen_in": "Bigtable, HBase, Cassandra-style stores"
+    },
+    {
+     "name": "Heap append with partitions",
+     "how": "Events are appended to monthly partitions in write order, with a secondary index on learner. Old partitions are archived. Counts scan only the partitions needed.",
+     "pros": "Trivial inserts; easy retention and archive by partition.",
+     "cons": "Index lookups for a learner touch scattered pages; each extra index adds write cost.",
+     "seen_in": "Time-partitioned PostgreSQL tables (illustrative)"
+    }
+   ],
+   "recommended": "At 200 crore events a year but only a lookup-by-learner read path, the key-ordered layouts win: clustered relational for the first couple of years if one strong node is enough, wide column once volume or write rate outgrows a node. Send the monthly counts to a column store from the event stream, because neither key-ordered layout is built for cross-key scans. Heap plus partitions suits mainly audit-style data read by time.",
+   "follow_ups": [
+    {
+     "q": "Why does a 'wide column' store not help with counts per partner?",
+     "a": "It is a sorted key map with families stored row-wise, not a columnar scan engine. Counting per partner would read every learner's rows. You need either a second table keyed by partner or a real column store fed from the same events."
+    },
+    {
+     "q": "How would you choose the row key?",
+     "a": "Pick the key from the main read: learner first, then reversed time so newest comes first. Avoid a key that starts with a timestamp, since all new writes would land on one hot range."
+    }
+   ]
+  },
+  {
+   "title": "Catalogue with many indexes and frequent updates",
+   "concept": "Index indirection trade-off",
+   "page": 50,
+   "situation": "A course catalogue holds 2 lakh courses with indexes on provider, topic, state, level, language and price. Partner syncs rewrite roughly 50,000 courses a night and a heavy browse load reads it all day, about 300 reads for every write.",
+   "question": "How should secondary indexes point at the course records, and does anything else change the answer?",
+   "approaches": [
+    {
+     "name": "Direct offsets in every index",
+     "how": "Each secondary index entry stores the physical location of the record. A browse hit goes index to data in one step. When a record is rewritten or moved, all six indexes must be fixed.",
+     "pros": "Fastest reads; one fewer lookup per hit.",
+     "cons": "Each moved record costs about six index updates, which hurts during the nightly sync.",
+     "seen_in": "Heap-file systems whose indexes hold physical row locations (illustrative)"
+    },
+    {
+     "name": "Primary key as the pointer",
+     "how": "Secondary entries hold the course ID. A read goes secondary index, then primary index, then data. Moving a record changes nothing in the secondary indexes.",
+     "pros": "Cheap updates and relocation; compaction is simple.",
+     "cons": "Two lookups per secondary read; long primary keys make every index bigger.",
+     "seen_in": "MySQL InnoDB"
+    },
+    {
+     "name": "Hybrid offset with key fallback",
+     "how": "Store both. Reads try the offset; if the record has moved they use the key and repair the stored offset. Writes need not fix indexes immediately.",
+     "pros": "Most reads are single-step; writes stay cheap.",
+     "cons": "More complex code; stale pointers cost extra on first read; harder to reason about.",
+     "seen_in": "Described as a design option; some engines use variants (illustrative)"
+    },
+    {
+     "name": "Fewer indexes plus search engine",
+     "how": "Keep only provider and state indexes in the database and send facets such as topic, level and language to a search engine built for filtering.",
+     "pros": "Cuts write cost and index count; better faceted browsing.",
+     "cons": "Another system to sync; results may be briefly stale.",
+     "seen_in": "Catalogue sites using a database plus search index"
+    }
+   ],
+   "recommended": "With 300 reads per write the read path matters most, but 50,000 rewrites a night with six indexes is only 3 lakh pointer fixes, which is small. A direct or hybrid pointer is therefore affordable, and primary-key indirection is also fine at this size. If rewrites grew to millions per hour or indexes doubled, switch to key indirection. Moving facets into a search index is the bigger win for browsing quality.",
+   "follow_ups": [
+    {
+     "q": "What changes if the primary key is a long random string?",
+     "a": "Under key indirection every secondary index entry carries that key, so indexes grow and fewer fit in memory. A short integer or sortable ID keeps indexes small. This is the hidden cost of the indirection choice."
+    },
+    {
+     "q": "What if no primary key is declared?",
+     "a": "Some engines invent a hidden one, for instance an auto-increment column in InnoDB. You still pay for it, but cannot use it in queries, so declaring a sensible key yourself is better."
+    }
+   ]
+  }
+ ],
+ "field_notes": [
+  {
+   "title": "Index write cost behind a database migration",
+   "concept": "Index indirection trade-off",
+   "page": 50,
+   "source": "Public engineering blog post by a ride-hailing company, 2016, recalled from memory; details approximate",
+   "what_happened": "A ride-data service on PostgreSQL moved to MySQL. The team reported that updating a row caused heavy write traffic and replication volume, because many secondary indexes had to change.",
+   "why": "Their secondary indexes pointed at the physical location of the row version, so a new version needed entries in every index. MySQL's engine points secondary indexes at the primary key, so an update touching no indexed column leaves them alone.",
+   "fix": "They moved the service to MySQL, accepting the extra primary-index lookup on reads in exchange for lighter writes.",
+   "lesson": "Pointer choice shows up as write amplification; count indexes and update rate before choosing an engine."
+  },
+  {
+   "title": "Backups that were never really tested",
+   "concept": "Durability: log, backup, checkpoint",
+   "page": 35,
+   "source": "Public postmortem of a hosted code platform's database incident, January 2017, recalled from memory; details approximate",
+   "what_happened": "An engineer removed data on the wrong database server during a replication problem. Several backup and replica mechanisms existed, but when the team tried to restore, most were found to be failing or empty. Some hours of recent data were lost and service was down for many hours.",
+   "why": "Copies existed on paper, but nobody had proved that a restore worked end to end. A backup is only the snapshot half of recovery; it is useful only if the restore path is exercised.",
+   "fix": "The team published the facts openly and added restore checks, monitoring of backup jobs and tighter operating procedures.",
+   "lesson": "A backup is real only after a restore test; schedule restore drills and alert on empty backups."
+  },
+  {
+   "title": "Tombstones piling up and slowing reads",
+   "concept": "Data files: heap, hash, index-organized",
+   "page": 46,
+   "source": "Common production pattern in log-structured and wide-column stores (illustrative)",
+   "what_happened": "A queue-like table in a key-value store had items written then deleted all day. Latency for reads of the latest items slowly rose and then queries timed out, though live data was small.",
+   "why": "Deletes only write tombstones, and the space and markers stay until garbage collection merges files. Reads had to step over huge numbers of deletion markers before finding live rows.",
+   "fix": "Redesign so data expires by time-bucketed partitions that can be dropped whole, tune garbage collection, and avoid using the store as a queue.",
+   "lesson": "A delete is a new write; heavy deletion patterns need a plan for reclaiming space."
+  },
+  {
+   "title": "Cold restart of an in-memory cache",
+   "concept": "Memory-based versus disk-based stores",
+   "page": 33,
+   "source": "Common production pattern (illustrative)",
+   "what_happened": "After a routine restart, an in-memory cache came back empty. Every request missed, the main database saw several times its normal load, and the site slowed for the better part of an hour.",
+   "why": "The store held its data only in RAM and had no snapshot or log to reload. It had been treated as optional, yet the database behind it was sized assuming the cache hit rate.",
+   "fix": "Enable snapshot or log-based persistence or pre-warm from a replica, and restart nodes one at a time. Size the database for a cold cache, or protect it with request limits.",
+   "lesson": "Decide whether RAM data is disposable; if the system cannot cope without it, give it a log and snapshot."
+  }
+ ],
+ "qa": [
+  {
+   "level": "basic",
+   "q": "Walk me through what happens when a query reaches a database.",
+   "a": "It arrives at the transport layer, which also handles talking to other nodes. The query processor parses and validates it, then access rights are checked, because you can only judge permissions once you know what the query touches. The optimizer picks the cheapest plan using statistics and data placement. The execution engine runs the plan, and the storage engine does the local work.",
+   "page": 29
+  },
+  {
+   "level": "basic",
+   "q": "What is the difference between OLTP and OLAP?",
+   "a": "OLTP is the day-to-day work: many short, predefined requests that touch single records, like enrolling a learner. OLAP is analysis: long, complex queries that aggregate over a lot of rows, like enrolments by state over three years. They stress storage differently, so they often live on different systems.",
+   "page": 27
+  },
+  {
+   "level": "basic",
+   "q": "What does the storage engine actually contain?",
+   "a": "Five things. A transaction manager that keeps logical consistency, a lock manager that protects physical integrity under concurrency, access methods like B-Trees and heap files, a buffer manager that caches pages in memory, and a recovery manager that keeps the log and rebuilds state after a crash. Transactions and locks together are concurrency control.",
+   "page": 31
+  },
+  {
+   "level": "basic",
+   "q": "Why is an in-memory database still dependent on disk?",
+   "a": "RAM loses its contents on a crash or power cut. So the store writes every change to a sequential log before acknowledging it and keeps a disk backup that is updated in batches. After a failure it loads the backup and replays the short log tail. Memory gives speed; disk gives durability.",
+   "page": 35
+  },
+  {
+   "level": "basic",
+   "q": "What is a row store good at, and what is it bad at?",
+   "a": "A row store keeps all fields of a record together, so it is great for creating or reading a whole record, like a profile page. It is poor at reading one field across many rows, such as all phone numbers, because the other fields come along in the same disk blocks and are wasted.",
+   "page": 38
+  },
+  {
+   "level": "basic",
+   "q": "What is a tombstone and why do databases use it?",
+   "a": "A tombstone is a deletion marker holding the key and a timestamp. Instead of erasing data in place, which is costly on disk, the system writes the marker, and garbage collection later copies live records to a new place and drops the shadowed ones. So deletes are cheap now and space is reclaimed later.",
+   "page": 46
+  },
+  {
+   "level": "deeper",
+   "q": "Why do column stores compress and run aggregates so well?",
+   "a": "Values in one column share a type, so the engine can choose a suitable compression method for each column and shrink the data a lot. Reading many values in a run uses CPU caches well, and vectorised instructions can handle several values per instruction. Add that a query reads only the columns it needs, and sums over many rows become cheap.",
+   "page": 41
+  },
+  {
+   "level": "deeper",
+   "q": "How does a column store rebuild a full row, and what does that cost?",
+   "a": "It must tie values of the same row together across separate column files. One way stores an explicit key with each value, which duplicates data. The other uses position, called a virtual ID, where the nth value in each column belongs to row n. Either way, assembling whole rows is slower than in a row store, which is why point reads and joins suffer.",
+   "page": 39
+  },
+  {
+   "level": "deeper",
+   "q": "Explain the difference between primary, secondary, clustered and nonclustered indexes.",
+   "a": "Primary versus secondary is about which key: the primary index is on the main key with one entry per key; secondary indexes are on other fields and may repeat a key. Clustered versus nonclustered is about physical order: clustered means the records on disk follow key order. Index-organized tables are clustered by definition and secondary indexes are nonclustered.",
+   "page": 48
+  },
+  {
+   "level": "deeper",
+   "q": "Why would a secondary index store the primary key instead of a file offset?",
+   "a": "Because records move: updates, relocation and garbage collection change their position. With offsets, every secondary index has to be corrected each time. With the primary key as pointer, the secondary indexes stay valid, and you pay one extra lookup through the primary index on every read. It suits write-heavy tables with many indexes.",
+   "page": 50
+  },
+  {
+   "level": "deeper",
+   "q": "What is the difference between a column store and a wide column store?",
+   "a": "Despite the name, they are unrelated. A column store such as Parquet or ClickHouse splits a table by column for analytical scans. A wide column store such as Bigtable or HBase is a sorted map: row key, column families, qualifiers and timestamped versions, with each family stored row-wise. It is built for lookups by key or key range.",
+   "page": 42
+  },
+  {
+   "level": "deeper",
+   "q": "What are the three dials of storage structures, and give one example of each tradeoff.",
+   "a": "Buffering, mutability and ordering. Buffering collects data in memory to cut I/O but risks delay or loss. Immutability means appending or copy-on-write instead of updating in place, which simplifies writes but needs cleanup. Ordering keeps keys sorted on disk so range scans are fast, whereas insertion order makes writes faster, as in Bitcask.",
+   "page": 52
+  },
+  {
+   "level": "deeper",
+   "q": "Why is checkpointing important for an in-memory store?",
+   "a": "Without it the log grows forever and a restart must replay every operation. Checkpointing applies log batches to the disk backup so it becomes a point-in-time snapshot, and the older log is dropped. Recovery then loads the snapshot and replays only a short tail. It is done asynchronously, so clients do not wait.",
+   "page": 35
+  },
+  {
+   "level": "senior",
+   "q": "A product team wants to put all analytics on the production OLTP database. How do you respond?",
+   "a": "I ask for the real access pattern first. Dashboards scan few columns over many rows, which a row store reads inefficiently, and those scans compete with user transactions for I/O and cache. I would offer summaries or a replica now and a column store fed by events later, with a reconciliation check. HTAP is an option if one system matters more than cost.",
+   "page": 41
+  },
+  {
+   "level": "senior",
+   "q": "How do you decide between direct index pointers and key indirection for a new system?",
+   "a": "I estimate the read to write ratio and the number of secondary indexes, then count pointer updates per record move. Few indexes and mostly reads favour direct pointers; many indexes with frequent rewrites favour key indirection or a hybrid. Also weigh primary key size, since indirection copies it into every index. Then I benchmark with real data, not guesses.",
+   "page": 50
+  },
+  {
+   "level": "senior",
+   "q": "What would make you choose an in-memory database over a disk-based one?",
+   "a": "A bounded dataset that comfortably fits in RAM, a latency need that disk cannot meet, and a durability story that is acceptable: log flush policy, snapshots, replicas and a measured recovery time. If data grows without bound or loss is intolerable at a price I cannot pay, disk-based wins. RAM cost and volatility are the deciding constraints.",
+   "page": 33
+  },
+  {
+   "level": "senior",
+   "q": "How do you reason about a database whose reads slow down although live data is small?",
+   "a": "I suspect hidden garbage: tombstones, shadowed versions or fragmentation that garbage collection has not reclaimed, so reads wade through dead entries. I would check compaction or vacuum status, delete patterns and file counts. The fix is usually dropping data by partition or changing the delete pattern, not adding hardware.",
+   "page": 46
+  },
+  {
+   "level": "senior",
+   "q": "A vendor claims their store is 'column-oriented' because it has column families. How do you test that claim?",
+   "a": "I ask where values of a column are physically stored. If each family holds whole rows row-wise inside a sorted map by key, it is a wide column store, good for key lookups, not for scanning one column across millions of rows. I would run an aggregate over one field and compare bytes read with a real columnar format.",
+   "page": 42
+  },
+  {
+   "level": "senior",
+   "q": "How would you explain the storage engine design space to a non-technical steering committee?",
+   "a": "I use the library picture. Shelving by book suits borrowing whole books; shelving by topic suits counting. Index cards speed finding but need fixing whenever books move, and the logbook protects against power cuts. Every design trades speed, cost and safety, so we choose by how the portal is actually used, then measure before committing.",
+   "page": 52
+  },
+  {
+   "level": "senior",
+   "q": "Where does the textbook architecture of a DBMS mislead you in practice?",
+   "a": "It shows neat boxes, but real engines couple components for speed and for edge cases. For example, the optimizer and storage statistics are linked, and buffer and recovery logic interact tightly. So I use the diagram to name responsibilities and ask questions, but never assume I can swap one box for another without side effects.",
+   "page": 29
   }
  ]
 }
