@@ -52,17 +52,21 @@
    "section": "Page Replacement",
    "page": 151,
    "explain": "When the cache is full, an eviction policy guesses which page will not be needed soon. A perfect policy would need a crystal ball. FIFO evicts the oldest page-in, but it ignores later use, so the root, loaded first, is evicted first. LRU moves a page to the back of the queue on every access, which is better but costly to maintain under concurrency. Variants such as 2Q (two queues) and LRU-K (track the last K accesses) improve on it. CLOCK keeps pages in a circular buffer with an access bit: the hand clears set bits and evicts the first page with a clear bit. It is compact and cheap, and can be updated with compare-and-swap. Belady's anomaly shows that a bigger cache can sometimes cause more evictions under a poor policy.",
-   "example": "Run the hands-on program: on a skewed workload FIFO scores lowest while CLOCK nearly matches LRU.",
-   "diagram": " access bits:  [1] [0] [1] [1] [0] [1]\n                    ^ hand\n bit 1 -> set to 0, move on\n bit 0 -> evict this page\n referenced pages are skipped",
+   "example": "For example, frames A(bit 1), B(bit 1, in use), C(bit 0), D(bit 1) with the hand at A: a miss clears A, skips B and evicts C.",
+   "diagram": "4 frames, hand at A, page E must be loaded\n frame:  A    B    C    D\n bit:    1    1*   0    1      (* = in use now)\n A: bit 1 -> set to 0, move on\n B: in use -> skip, bit unchanged\n C: bit 0  -> evict C, load E with bit 1\n now:    A0   B1*  E1   D1     hand at D\n next miss: D 1->0, then A is 0 -> evict A\n (unless A is touched first and its bit returns to 1)",
    "pitfall": "Believing that a larger cache always gives fewer evictions.",
-   "remember": "LRU tracks recency precisely; CLOCK approximates it cheaply with one access bit."
+   "remember": "LRU tracks recency precisely; CLOCK approximates it cheaply with one access bit.",
+   "more_examples": [
+    "If every frame's bit is 1, the hand clears them all in one lap and evicts the frame it started on, so for that sweep CLOCK behaves like FIFO.",
+    "Belady in miniature (extra context): with FIFO, the trace 1,2,3,4,1,2,5,1,2,3,4,5 gives 9 misses with 3 frames but 10 misses with 4."
+   ]
   },
   {
    "concept": "Frequency-based eviction: LFU and TinyLFU",
    "section": "LFU",
    "page": 155,
    "explain": "Under heavy load, the order of recent access can mislead: a page touched once a second ago may matter less than one touched a thousand times. LFU counts references instead. TinyLFU keeps a compact frequency histogram rather than full history, and uses three queues: admission (new entries, LRU), probation (candidates for eviction) and protected (kept longer). Instead of asking who to evict, it asks who deserves to be promoted. A newcomer is admitted only if its frequency beats that of the entry it would displace. Repeated access moves entries from probation to protected. The result favours frequently used pages and resists pollution by one-off reads. It is used in the Caffeine Java library.",
-   "example": "A once-off export scan touches a million rows; TinyLFU rejects them because their frequency is lower than the established hot pages.",
+   "example": "A one-off export scan touches a million pages once each; TinyLFU refuses to admit them because their counts are lower than the established hot pages.",
    "pitfall": "Assuming recency and frequency measure the same thing.",
    "remember": "Frequency-based policies admit a page only if it is used more than the victim."
   },
@@ -92,17 +96,25 @@
    "explain": "Two policies decide when memory changes reach disk relative to commit. Steal allows a dirty page of an uncommitted transaction to be flushed early; no-steal forbids it. Force requires all pages a transaction changed to be flushed before it commits; no-force lets it commit with pages still dirty in memory. No-steal means disk never holds uncommitted data, so recovery needs only redo. Force means committed work is already on disk, so no redo is needed, but commits are slow because of the extra I/O. Steal plus no-force gives the best performance, but then the log must carry both undo and redo information. In every case, a transaction may not commit until enough log is on disk to undo or redo it.",
    "example": "A transaction touches 50 pages. Under force it waits for 50 page writes; under no-force it waits for one sequential log write.",
    "pitfall": "Confusing steal with force: steal concerns uncommitted pages, force concerns commit time.",
-   "remember": "Steal needs undo, no-force needs redo, and fast databases use both."
+   "remember": "Steal needs undo, no-force needs redo, and fast databases use both.",
+   "more_examples": [
+    "The four combinations: no-steal/force needs neither undo nor redo of pages at restart; steal/force needs undo only; no-steal/no-force needs redo only; steal/no-force needs both, which is the ARIES choice.",
+    "For example, a 2 GB bulk update under no-steal must keep every changed page in memory until commit; with steal the cache may write some out early, provided undo records are logged first."
+   ]
   },
   {
    "concept": "ARIES recovery in three phases",
    "section": "ARIES",
    "page": 164,
    "explain": "ARIES is a steal/no-force recovery algorithm built on the WAL, LSNs, a dirty page table and fuzzy checkpoints. It uses physical redo and logical undo. After a crash it runs three phases. Analysis finds which pages were dirty and which transactions were in progress. Redo repeats history from the right starting point, reapplying everything including work of transactions that never finished, so the database returns to its exact crash-time state. Undo then rolls back unfinished transactions in reverse order. Each undo step writes a compensation log record, so a crash during recovery does not repeat undo work. The 1992 design remains the reference model for modern engines.",
-   "example": "Two transactions were active at the crash; one had committed but was not flushed. Redo restores both, undo then removes the uncommitted one.",
-   "diagram": " crash\n   |\n [1 Analysis] dirty pages + active transactions\n   |\n [2 Redo]     repeat history to crash state\n   |\n [3 Undo]     roll back losers, write CLRs",
+   "example": "Analysis from LSN 10 finds P5 and P7 dirty, T1 a winner and T2 a loser. Redo starts at LSN 12, the oldest dirty-page entry, and reapplies 13 and 15 (12 is already on disk). Undo reverses 15 then 13, logging CLRs 16 and 17.",
+   "diagram": " LSN record                    after the crash\n  10 begin_ckpt                analysis starts here\n  11 end_ckpt (no dirty pages)\n  12 T1 update P5              redo: already on disk, skip\n  13 T2 update P7              redo: apply\n  14 T1 commit                 T1 = winner\n  15 T2 update P5              redo: apply\n --- crash: T2 never committed ---\n  16 CLR: undo 15 (T2)         undo, newest first\n  17 CLR: undo 13 (T2), T2 end",
    "pitfall": "Thinking redo skips uncommitted work; ARIES deliberately repeats history first, then undoes.",
-   "remember": "ARIES: analyse, redo everything, then undo the losers."
+   "remember": "ARIES: analyse, redo everything, then undo the losers.",
+   "more_examples": [
+    "How redo knows LSN 12 is already applied (extra context from the ARIES paper): each page stores the LSN of the last record applied to it, and redo skips records not newer than that.",
+    "If the system crashes again after writing CLR 16, the next undo sees that LSN 15 is already compensated and continues with 13, so no change is undone twice."
+   ]
   },
   {
    "concept": "Serializability and isolation anomalies",
@@ -112,13 +124,17 @@
    "example": "Two doctors on call each check that the other is on duty and both go off duty: write skew, even though each did the right thing alone.",
    "diagram": " level            dirty  nonrep  phantom\n read uncommitted  yes    yes     yes\n read committed    no     yes     yes\n repeatable read   no     no      yes\n serializable      no     no      no",
    "pitfall": "Assuming snapshot isolation is the same as serializable; write skew gets through.",
-   "remember": "Weaker isolation buys speed by permitting specific anomalies; only serializable permits none."
+   "remember": "Weaker isolation buys speed by permitting specific anomalies; only serializable permits none.",
+   "more_examples": [
+    "Lost update in numbers: seats_left = 10. T1 reads 10, T2 reads 10, T1 writes 9 and commits, T2 writes 9 and commits. Two seats sold, counter says 9; snapshot isolation would abort T2.",
+    "Write skew in numbers: A1 = 100, A2 = 150, rule A1 + A2 >= 0. T1 takes 200 from A1, T2 takes 200 from A2, each seeing 250. Both commit: -100 and -50."
+   ]
   },
   {
    "concept": "Optimistic, MVCC and timestamp control",
    "section": "Concurrency Control approaches",
    "page": 174,
-   "explain": "Optimistic concurrency control assumes conflicts are rare. A transaction has a read phase working on a private copy, a validation phase that checks whether its read and write sets clash with concurrent transactions, and a write phase that publishes. If validation fails, it restarts. It is efficient when retries are rare. Multiversion concurrency control (MVCC) keeps several timestamped versions of a record, so readers see an older committed version while a writer prepares a new one; it is the usual basis for snapshot isolation. Timestamp ordering is a pessimistic, lock-free scheme: each value tracks its max read and write timestamps, and an operation that would arrive out of order aborts the transaction. A late write older than the latest write may be ignored (Thomas write rule). Aborted transactions restart with a new timestamp.",
+   "explain": "Optimistic concurrency control bets that conflicts are rare. A transaction first runs a read phase in a private workspace, recording what it read (its read set) and what it intends to write (its write set). The validation phase compares these sets with overlapping transactions: backward-oriented validation checks those that already committed, forward-oriented checks those currently validating. If anything it read is now stale, the workspace is discarded and the transaction restarts; otherwise the write phase publishes. Validation plus write is a short critical section entered one transaction at a time. MVCC keeps several timestamped versions per record, so readers use the last committed version while a writer prepares at most one uncommitted version; it is the usual basis of snapshot isolation. Timestamp ordering is pessimistic yet lock-free: each value tracks its highest read and write timestamps, out-of-order operations abort, stale writes are skipped (Thomas write rule), and aborted transactions restart with a fresh timestamp.",
    "example": "For example, a ticket form is edited on a private copy; at submit, validation notices the seat changed meanwhile and the edit retries.",
    "pitfall": "Using optimistic control on a hot, high-conflict record: retries pile up and throughput collapses.",
    "remember": "Optimistic control validates at the end; MVCC lets readers use older versions without blocking."
@@ -128,20 +144,28 @@
    "section": "Lock-Based Concurrency Control",
    "page": 178,
    "explain": "Lock-based control puts explicit locks on records. Two-phase locking has a growing phase, where locks are only acquired, then a shrinking phase, where they are only released; after the first release no new lock may be taken. It is a common way to get serializability. It is unrelated to two-phase commit, which coordinates distributed commits. Locks can cause deadlock: T1 holds L1 and wants L2, T2 holds L2 and wants L1. Simple answers are timeouts or taking all locks upfront. Databases usually detect cycles in a waits-for graph and abort one victim, or prevent deadlock by priority from timestamps. Wait-die lets an older transaction wait for a younger one but aborts a younger requester; wound-wait lets an older requester abort the younger holder.",
-   "example": "Two clerks update accounts A and B in opposite order and each waits for the other; the detector finds the cycle and aborts the newer one.",
+   "example": "Step by step: T1 locks row A, T2 locks row B, T1 asks for B and waits, T2 asks for A and waits. The graph now has T1 -> T2 -> T1, so the detector aborts one, usually T2 because its request came last, and T1 continues.",
    "diagram": "  T1 holds L1 --wants--> L2 (held by T2)\n  T2 holds L2 --wants--> L1 (held by T1)\n  waits-for graph:  T1 --> T2 --> T1   (cycle)",
    "pitfall": "Mixing up two-phase locking (local concurrency) with two-phase commit (distributed agreement).",
-   "remember": "Cycles in the waits-for graph mean deadlock; abort one transaction to break it."
+   "remember": "Cycles in the waits-for graph mean deadlock; abort one transaction to break it.",
+   "more_examples": [
+    "Same steps with timestamps T1 = 10 (older) and T2 = 20: under wait-die T1 waits for B, then T2 is aborted when it asks for A; under wound-wait T1's request for B aborts T2 at once, so no cycle forms.",
+    "Conservative 2PL would make each transfer take both locks before starting and abort if it cannot, which avoids the cycle but lowers concurrency."
+   ]
   },
   {
    "concept": "Locks, latches and latch crabbing",
    "section": "Locks and Latches",
    "page": 180,
    "explain": "Locks protect logical data, are taken on keys or key ranges, are managed by the lock manager outside the tree and live for the whole transaction. Latches protect the physical structure, are taken on pages, and are held only while a page is read or changed; even lockless schemes need them. A readers-writer latch lets many readers share a page but gives writers exclusive access. To avoid holding the root latch for long, latch crabbing takes the child latch, then releases the parent once the child is safe: on insert, when the child is not full; on delete, when it will not merge. It is optimistic, since splits are rare. Latch upgrading starts shared and upgrades only if needed. Blink-Trees add high keys and sibling links so a half-finished split can be followed sideways, with no parent latch held.",
-   "example": "An insert goes root to leaf. At each level where the child has free space, the parent latch is let go immediately.",
-   "diagram": " root  [latch W]\n   |   child not full -> release parent\n node  [latch W]\n   |   child not full -> release parent\n leaf  [latch W]  insert here",
+   "example": "A lookup holds at most two latches at once: it takes the child's shared latch, then drops the parent's, all the way down.",
+   "diagram": " insert 57, at most 4 keys per node\n R [20|50|80]     W-latch R\n I [50|55|60]     W-latch I: has room -> release R\n L [55 56 58 59]  W-latch L: FULL -> keep I latched\n split L: [55 56] + [57 58 59], add 57 to I\n release I and L  (R was free during the split)\n if I were full as well, R would stay latched too",
    "pitfall": "Calling latches and locks the same: one guards page structure briefly, the other guards logical data for the transaction.",
-   "remember": "Locks guard logical data for the transaction; latches guard pages for moments."
+   "remember": "Locks guard logical data for the transaction; latches guard pages for moments.",
+   "more_examples": [
+    "Blink half-split: node N covering 10-40 splits into N (10-25, high key 25) and N' (26-40). Before the parent learns of N', a search for 30 reaches N, sees 30 > 25 and follows N's sibling link.",
+    "Latch upgrading: the same insert takes shared latches on R and I and an exclusive latch only on L; only because L must split does it try to upgrade I to exclusive."
+   ]
   }
  ],
  "tradeoffs": [
@@ -340,6 +364,16 @@
    "term": "Half-split",
    "meaning": "Blink-Tree state where a new sibling is linked but the parent does not yet point to it.",
    "page": 186
+  },
+  {
+   "term": "Dirty page table",
+   "meaning": "ARIES list of pages changed in memory but not yet flushed; it sets where redo must start.",
+   "page": 164
+  },
+  {
+   "term": "Thomas write rule",
+   "meaning": "In timestamp ordering, a write older than the latest write is skipped instead of aborting its transaction.",
+   "page": 177
   }
  ],
  "cards": [
@@ -357,9 +391,8 @@
    "tag": "cache"
   },
   {
-   "type": "basic",
-   "front": "What does pinning a page do?",
-   "back": "It tells the page cache not to evict the page, keeping it in memory, useful for hot pages such as the upper levels of a B-Tree.",
+   "type": "cloze",
+   "text": "Pinning a page tells the page cache {{c1::not to evict it}}, which suits hot pages such as the upper levels of a B-Tree.",
    "page": 147,
    "tag": "cache"
   },
@@ -391,9 +424,8 @@
    "tag": "replacement"
   },
   {
-   "type": "basic",
-   "front": "How does LRU improve on FIFO?",
-   "back": "On each access it moves the page back to the tail of the queue, so recently used pages survive longer.",
+   "type": "cloze",
+   "text": "LRU improves on FIFO by moving a page {{c1::back to the tail of the queue}} each time it is accessed, so recently used pages survive.",
    "page": 152,
    "tag": "replacement"
   },
@@ -407,7 +439,7 @@
   {
    "type": "basic",
    "front": "How does the CLOCK algorithm choose a victim?",
-   "back": "The hand sweeps a circular buffer: a page with access bit 1 gets it cleared and is skipped; the first page found with bit 0 is evicted.",
+   "back": "The hand sweeps a circular buffer: bit 1 on an unused page is cleared and skipped; a page in use is skipped untouched; the first unused page with bit 0 is evicted.",
    "page": 152,
    "tag": "replacement"
   },
@@ -425,9 +457,8 @@
    "tag": "replacement"
   },
   {
-   "type": "basic",
-   "front": "What does Belady's anomaly show?",
-   "back": "Giving a cache more pages can increase evictions under a non-optimal replacement policy, so bigger is not automatically better.",
+   "type": "cloze",
+   "text": "{{c1::Belady's anomaly}} shows that giving a non-optimal policy a bigger cache can produce more evictions, not fewer.",
    "page": 151,
    "tag": "replacement"
   },
@@ -453,15 +484,14 @@
   },
   {
    "type": "basic",
-   "front": "Why must the log be written before the page change?",
-   "back": "If a crash hit between, the page change might be lost with no record. Logging first ensures every change can be replayed or undone.",
-   "page": 157,
-   "tag": "wal"
+   "front": "How does the chapter define a dirty write?",
+   "back": "A transaction reads a value that is not yet committed, changes it and saves it, so its result rests on data that may never be committed.",
+   "page": 170,
+   "tag": "isolation"
   },
   {
-   "type": "basic",
-   "front": "When is a transaction considered committed in a WAL system?",
-   "back": "Only when the log has been forced to disk up to the LSN of its commit record.",
+   "type": "cloze",
+   "text": "A transaction counts as committed only once the log is {{c1::forced to disk up to the LSN of its commit record}}.",
    "page": 159,
    "tag": "wal"
   },
@@ -513,9 +543,8 @@
    "tag": "steal-force"
   },
   {
-   "type": "basic",
-   "front": "Which policies does ARIES use?",
-   "back": "Steal/no-force, with physical redo for speed and logical undo for concurrency, fuzzy checkpoints and compensation log records.",
+   "type": "cloze",
+   "text": "ARIES is a {{c1::steal/no-force}} algorithm that uses {{c2::physical}} redo for fast recovery and {{c3::logical}} undo for concurrency.",
    "page": 164,
    "tag": "aries"
   },
@@ -582,9 +611,8 @@
    "tag": "isolation"
   },
   {
-   "type": "basic",
-   "front": "What are the three phases of optimistic concurrency control?",
-   "back": "Read (private work, building read and write sets), validation (check for conflicts), write (publish if validation passed).",
+   "type": "cloze",
+   "text": "Optimistic concurrency control runs in three phases: {{c1::read}} (private workspace), {{c2::validation}} (conflict check), then {{c3::write}} (publish).",
    "page": 174,
    "tag": "occ"
   },
@@ -596,9 +624,8 @@
    "tag": "occ"
   },
   {
-   "type": "basic",
-   "front": "What is the Thomas write rule?",
-   "back": "A write with a timestamp older than the value's max write timestamp can safely be ignored, because it is already outdated.",
+   "type": "cloze",
+   "text": "Under timestamp ordering, a write older than the value's latest write is {{c1::skipped rather than aborted}}; this is the {{c2::Thomas write rule}}.",
    "page": 177,
    "tag": "timestamp"
   },
@@ -618,7 +645,7 @@
   {
    "type": "basic",
    "front": "How is a deadlock detected?",
-   "back": "Build a waits-for graph of transactions; a cycle means deadlock, and one transaction (often the newer) is aborted.",
+   "back": "Track who waits for whom in a waits-for graph, checked periodically or on every update. A cycle means deadlock; one transaction, usually the most recent lock requester, is aborted.",
    "page": 179,
    "tag": "deadlock"
   },
@@ -644,9 +671,8 @@
    "tag": "latch"
   },
   {
-   "type": "basic",
-   "front": "What do Blink-Trees add to a B-Tree?",
-   "back": "High keys and sibling links, letting a search follow a sibling when it finds a half-split node, so no parent latch is held.",
+   "type": "cloze",
+   "text": "Blink-Trees add {{c1::high keys}} and {{c2::sibling links}}, so a search can cross a half-split node without holding the parent latch.",
    "page": 186,
    "tag": "latch"
   }
@@ -675,9 +701,9 @@
   },
   {
    "level": "apply",
-   "q": "A cache of 4 pages receives accesses 1,2,3,4,1,5,1,2,1. With CLOCK, which page would you expect to survive the burst of 5 and 2, and why?",
-   "hint": "Page 1 is accessed repeatedly, setting its access bit.",
-   "answer": "Page 1 survives. Each time it is accessed its bit becomes 1. When the hand sweeps for a victim, it clears 1's bit and moves on, and by the time it returns the page has usually been touched again. Pages 3 and 4, never accessed after loading, have bits cleared quickly and become victims. FIFO would instead have evicted page 1 first because it was loaded first.",
+   "q": "CLOCK with 4 frames: A(bit 1), B(bit 1, currently in use), C(bit 0), D(bit 1), hand at A. Page E is requested, then A is accessed, then B is released, then page F is requested. Which pages are evicted, and why does A survive?",
+   "hint": "Bit 1 is cleared and skipped, in-use pages are skipped untouched, bit 0 is evicted. New pages arrive with bit 1.",
+   "answer": "Request E: the hand clears A to 0, skips B because it is in use, finds C at 0 and evicts it; E takes that frame with bit 1 and the hand moves to D. Accessing A sets its bit back to 1. Request F: D is cleared to 0, A is cleared to 0, B (now released, bit 1) is cleared to 0, E is cleared to 0, and the hand returns to D, which is 0, so D is evicted. A survived because it was touched between the two sweeps, which is the second chance CLOCK gives recently used pages. FIFO would have evicted A first.",
    "page": 152
   },
   {
@@ -691,7 +717,7 @@
    "level": "apply",
    "q": "T1 (timestamp 10) wants a lock held by T2 (timestamp 20). What happens under wait-die and under wound-wait?",
    "hint": "Lower timestamp means older and higher priority.",
-   "answer": "T1 is older. Under wait-die, an older requester is allowed to wait for the younger holder, so T1 waits. Under wound-wait, the older requester wounds the holder, so T2 is aborted and restarted. If the roles were reversed (younger T2 requests a lock held by older T1), wait-die would abort T2, while wound-wait would let T2 wait. In both schemes the aborted transaction restarts keeping its original timestamp so it eventually becomes oldest.",
+   "answer": "T1 is older. Under wait-die, an older requester may wait for a younger holder, so T1 waits. Under wound-wait, the older requester wounds the holder, so T2 is aborted and restarted. If the roles were reversed (younger T2 asks for a lock held by older T1), wait-die aborts T2 and wound-wait lets T2 wait. Either way a transaction only ever waits in one direction of age, so no cycle can form. Extra context (standard textbook rule): a transaction aborted here usually restarts with its original timestamp so it ages into priority, unlike plain timestamp ordering, where the chapter says restarts take a new timestamp.",
    "page": 180
   },
   {
@@ -841,7 +867,7 @@
     "A checkpoint; flush pages"
    ],
    "answer": 1,
-   "why": "A cycle means each transaction waits on the other; one is aborted (often the newer) to break it.",
+   "why": "A cycle means each transaction waits on the other; the manager aborts one, usually the one whose lock request came most recently.",
    "page": 179
   },
   {
@@ -855,6 +881,18 @@
    "answer": 0,
    "why": "One orders lock acquisition and release on a node, the other is a distributed commit protocol.",
    "page": 178
+  },
+  {
+   "q": "During ARIES undo of a transaction that never committed, what does the engine write to the log?",
+   "options": [
+    "Nothing; undo works only on pages in memory",
+    "A new begin_checkpoint record before each step",
+    "A commit record so the loser counts as finished",
+    "A compensation log record for each update it reverses"
+   ],
+   "answer": 3,
+   "why": "CLRs record each undo step, so a second crash during recovery does not reverse the same change twice.",
+   "page": 164
   }
  ],
  "quick_revision": [
@@ -942,7 +980,7 @@
   {
    "dimension": "India public platform",
    "system": "Railway ticket booking at opening time",
-   "concept": "Locks, latches and latch crabbing",
+   "concept": "Two-phase locking and deadlocks",
    "page": 180,
    "how": "When booking opens, many users compete for the same seats. Systems of this type serialise updates on seat inventory rows while browsing is served from read paths (illustrative).",
    "lesson": "Contention concentrates on a few hot rows, so keep their transactions very short."
@@ -982,53 +1020,413 @@
  ],
  "interview": [
   {
-   "q": "Explain how a database survives a crash without losing committed transactions.",
+   "q": "What breaks if the engine trims the write-ahead log before the checkpoint's pages are really on disk, or trusts a flush call blindly?",
    "points": [
-    "Changes are logged in the write-ahead log before pages change",
-    "Commit means log forced to disk up to the commit record",
-    "Pages flush later (no-force) and uncommitted ones may flush early (steal)",
-    "Restart: analysis, redo to repeat history, undo of losers",
-    "Checkpoints bound the log to replay"
+    "Commit is promised on the log alone; pages arrive later (no-force)",
+    "Trim early and a crash leaves changes with neither page nor log record: silent loss",
+    "Checkpoint must finish flushing every listed dirty page before last_checkpoint moves",
+    "Flush errors can be swallowed (the fsync case), so treat any error as fatal and recover from the log",
+    "Trade-off: aggressive trimming saves disk and restart time but leaves no safety margin"
    ]
   },
   {
-   "q": "What isolation level would you choose for a booking system and why?",
+   "q": "Why not run a booking or ledger system on snapshot isolation everywhere, since it already stops lost updates?",
    "points": [
-    "Name the anomalies that matter: lost update, write skew, phantoms",
-    "Read committed is the cheap default but allows nonrepeatable reads",
-    "Snapshot isolation prevents lost updates but allows write skew",
-    "Serializable or explicit locks for invariants spanning rows",
-    "Add constraints and idempotent retries"
+    "SI blocks two writers of the same row, not writers of different rows under a shared rule",
+    "Write skew: two bookings each see a free slot and insert separate rows",
+    "Fixes: serializable level, lock a common parent row, or a unique or check constraint",
+    "Serializable costs aborts and retries; explicit locks cost discipline in every code path",
+    "Choose by how many invariants span rows and how many teams touch the code"
    ]
   },
   {
-   "q": "How do you handle deadlocks in a transactional system?",
+   "q": "A team proposes optimistic version checks for a seat counter that takes 2,000 writes a second at opening. What breaks, and what would you do?",
    "points": [
-    "Consistent lock ordering to avoid them",
-    "Short transactions",
-    "Waits-for graph detection and victim abort",
-    "Wait-die or wound-wait prevention with timestamps",
-    "Application retries with idempotent operations"
+    "OCC pays off only when validation usually succeeds",
+    "On one hot row most validations fail; retries multiply load just when capacity is scarce",
+    "Validation and write form a one-at-a-time critical section anyway",
+    "Better: a single conditional decrement under a short row lock, or many seat rows to spread contention",
+    "Keep OCC for low-conflict edits such as profile updates"
    ]
   },
   {
-   "q": "Compare optimistic and pessimistic concurrency control, and where MVCC fits.",
+   "q": "What breaks if checkpoints are made rare to cut write I/O?",
    "points": [
-    "Optimistic: read, validate, write; aborts on conflict",
-    "Pessimistic: locks or timestamps block or abort early",
-    "MVCC keeps versions so readers do not block writers",
-    "Choose by conflict rate and read/write mix"
+    "More log must be kept and replayed, so restart time grows with the gap",
+    "Redo starts from the oldest dirty page, not just the checkpoint",
+    "Long uncommitted transactions also stretch undo",
+    "Frequent checkpoints cost extra page writes in steady state",
+    "Size the interval from the recovery-time budget and the log rate, or fail over to a standby"
    ]
   },
   {
-   "q": "Design the buffer management for a read-heavy catalogue database.",
+   "q": "Why does a B-Tree engine need latches if it already has transaction locks, and what breaks if every insert holds the root latch until it finishes?",
    "points": [
-    "Pin upper index levels",
-    "Use a scan-resistant policy such as CLOCK or TinyLFU-style admission",
-    "Prefetch for range scans",
-    "Background flush writer and checkpoint tuning",
-    "Isolate maintenance and large scans from the hot cache"
+    "Locks protect logical keys for a whole transaction; latches protect page bytes for moments",
+    "Without latches a reader can see a half-written page or a half-done split",
+    "Holding the root latch serialises every writer through one page",
+    "Latch crabbing releases a parent once the child is safe; splits rarely reach the top",
+    "Blink-Trees go further: sibling links let readers cross a half-split with no parent latch"
    ]
+  },
+  {
+   "q": "What breaks if the page cache uses plain LRU and a nightly report scans the whole table?",
+   "points": [
+    "The scan touches each page once yet looks most recent, pushing out hot index pages",
+    "Next morning every lookup misses and the disk is flooded",
+    "Fixes: a small FIFO ring buffer for big scans, immediate eviction for maintenance reads",
+    "Frequency-aware admission (TinyLFU) refuses pages seen only once",
+    "Or move the report to a replica so the primary's cache stays warm"
+   ]
+  }
+ ],
+ "scenarios": [
+  {
+   "title": "Exam-slot booking without double allocation",
+   "concept": "Two-phase locking and deadlocks",
+   "page": 178,
+   "situation": "A large government learning portal opens 40,000 proctored exam slots across 800 centres at 10 am. About 3 lakh learners try in the first 15 minutes, peaking near 2,500 booking attempts a second. Popular city centres have 50 seats and draw twenty times that demand. No centre may be overbooked, and each learner may hold one slot.",
+   "question": "How would you allocate slots so no centre is overbooked and the database stays responsive at the peak?",
+   "approaches": [
+    {
+     "name": "Lock the centre row first",
+     "how": "Each booking reads the centre's seats_left with SELECT ... FOR UPDATE, checks it is above zero, decrements it and inserts the booking, then commits. The row lock makes bookers for one centre queue behind each other, as two-phase locking intends. A unique index on the learner column stops a second slot.",
+     "pros": "Easy to reason about, correct at any isolation level, no application retries.",
+     "cons": "A popular centre becomes a single queue; with hundreds waiting, lock waits climb to seconds, and any slow step inside the transaction makes it worse.",
+     "seen_in": "SELECT ... FOR UPDATE in PostgreSQL and MySQL; common in ticketing (illustrative)"
+    },
+    {
+     "name": "Conditional atomic decrement",
+     "how": "One statement does the check and the change: UPDATE centre SET seats_left = seats_left - 1 WHERE id = ? AND seats_left > 0. Zero rows updated means the centre is full. The booking insert sits in the same short transaction, so the row lock lives for milliseconds and there is no gap between read and write.",
+     "pros": "Shortest lock hold; no lost update window; no retries; tiny code change.",
+     "cons": "Still one hot row per centre; booking and decrement must stay in one transaction or counts drift.",
+     "seen_in": "Widespread inventory-counter pattern (illustrative)"
+    },
+    {
+     "name": "Seat rows with SKIP LOCKED",
+     "how": "Create one row per seat, 40,000 in all. A booker claims any free seat of the chosen centre with SELECT ... FOR UPDATE SKIP LOCKED LIMIT 1 and writes its learner ID. Concurrent bookers grab different rows instead of queueing on one counter.",
+     "pros": "Contention spreads over 50 rows per centre; the seat map doubles as an audit of who got what.",
+     "cons": "More rows and index churn; SKIP LOCKED is not in every engine; still needs the unique learner constraint.",
+     "seen_in": "SKIP LOCKED in PostgreSQL 9.5+ and MySQL 8; job-queue tables"
+    },
+    {
+     "name": "Queue with one allocator per centre",
+     "how": "Requests go into a message queue partitioned by centre. One worker per partition allocates strictly in arrival order and records the result; the learner sees 'request received' and is notified. The database sees only one writer per centre.",
+     "pros": "No lock contention at all, fair first-come order, easy to throttle.",
+     "cons": "Asynchronous experience, more moving parts, needs idempotent workers and failover.",
+     "seen_in": "Virtual waiting rooms in ticketing and slot-booking systems (illustrative)"
+    }
+   ],
+   "recommended": "Spread over 800 centres, 2,500 attempts a second means only a few per centre per second, so the conditional decrement plus a unique learner index is enough for most centres and is the simplest. The twenty-times-oversubscribed city centres are the risk: if one sees hundreds of attempts a second, move those to seat rows with SKIP LOCKED or put a queue in front. Avoid optimistic version checks here: at 20x demand most validations fail and retries multiply the load.",
+   "follow_ups": [
+    {
+     "q": "Why not read seats_left under snapshot isolation and write it back?",
+     "a": "Two bookers both read 1 and both write 0: a lost update. Snapshot isolation aborts the second committer, so the count stays right, but at 20x demand the losers retry in a storm. If the check were instead a count of booking rows, it becomes write skew, which snapshot isolation lets through."
+    },
+    {
+     "q": "The browser retries after a timeout. How do you avoid two bookings?",
+     "a": "Send an idempotency key with the request and keep a unique constraint on learner and exam. The second insert fails, and the service returns the booking that already exists instead of an error."
+    }
+   ]
+  },
+  {
+   "title": "Wallet debits that break a combined limit",
+   "concept": "Serializability and isolation anomalies",
+   "page": 171,
+   "situation": "A fee wallet holds a main balance and a promo credit; the rule is main + promo >= 0, and main may dip below zero only while the promo covers it. There are 20 lakh wallets and 300 debits a second at peak, but two debits on the same wallet at once happen in fewer than 1 in 10,000 cases. A security test fired two debits together, one charged to main and one to promo, and both passed the check.",
+   "question": "How do you make sure concurrent debits can never break the combined rule?",
+   "approaches": [
+    {
+     "name": "Serializable isolation with retry",
+     "how": "Run wallet transactions at the serializable level. The engine notices that each transaction read what the other wrote and aborts one with a serialization error; the service retries it, now seeing the updated balance and refusing the debit.",
+     "pros": "Protects this rule and future ones without remembering special locks.",
+     "cons": "Extra aborts under load; every caller must retry; some engines implement it with range locks and more blocking.",
+     "seen_in": "PostgreSQL serializable snapshot isolation; CockroachDB, which defaults to serializable"
+    },
+    {
+     "name": "Lock the wallet header row",
+     "how": "Every debit begins with SELECT ... FOR UPDATE on the wallet's header row, then reads both balances and writes one. The two debits now collide on a common row, turning write skew into an ordinary lock wait.",
+     "pros": "Works at read committed; waits are rare and short at this conflict rate.",
+     "cons": "Each code path must remember the lock; one forgotten path silently reopens the bug.",
+     "seen_in": "Common in banking and ledger services (illustrative)"
+    },
+    {
+     "name": "One row for the invariant",
+     "how": "Store an available figure (main + promo) in a single row and debit it with a conditional update, WHERE available - amount >= 0, alongside the sub-balance change. Any two debits must write the same row, so ordinary row conflict handling covers them.",
+     "pros": "The rule lives where the engine already guards it; works under snapshot isolation.",
+     "cons": "Redundant figure to keep in step; a busy wallet's row becomes hot.",
+     "seen_in": "Balance-plus-ledger designs (illustrative)"
+    }
+   ],
+   "recommended": "With conflicts under 1 in 10,000 and 300 debits a second, locking the header row costs almost nothing and works at the default level, so it is the quick fix. If several teams write wallet code, prefer serializable for the wallet service so safety does not depend on everyone remembering a lock, and budget for retries. If the conflict rate climbs (shared family wallets, say), the single-row invariant keeps waits predictable.",
+   "follow_ups": [
+    {
+     "q": "Why does snapshot isolation alone not catch this?",
+     "a": "It only refuses a commit when two transactions changed the same value. Here one wrote main and the other wrote promo, each checking the rule on its own snapshot. That is the chapter's write-skew case with A1 and A2."
+    },
+    {
+     "q": "How would you prove the fix works?",
+     "a": "Write a test that opens two connections, starts both transactions, runs both checks before either writes, then commits both. Before the fix both commit; after it one waits or aborts. Run it in CI at the production isolation level."
+    }
+   ]
+  },
+  {
+   "title": "Meeting a five-minute crash recovery budget",
+   "concept": "Write-ahead log and checkpoints",
+   "page": 159,
+   "situation": "A results database must be serving again within 5 minutes of a crash. At peak it writes about 40 MB of WAL a second, checkpoints run every 30 minutes, and redo on its disks runs near 100 MB a second. A crash 28 minutes after a checkpoint left about 67 GB of log to replay, and restart took 18 minutes.",
+   "question": "How do you bring worst-case restart under 5 minutes, and what does each option cost?",
+   "approaches": [
+    {
+     "name": "Checkpoint far more often",
+     "how": "Shorten the interval so less log separates the last checkpoint from a crash. Every 10 minutes at 40 MB a second leaves at most about 24 GB, roughly 4 minutes of redo at 100 MB a second. Fuzzy checkpoints spread the page flushing so work does not pause.",
+     "pros": "One setting; directly bounds the log to replay.",
+     "cons": "Hot pages are written more often; engines that log a full page image after each checkpoint (extra context) also grow the WAL.",
+     "seen_in": "checkpoint_timeout and max_wal_size in PostgreSQL; InnoDB redo log sizing"
+    },
+    {
+     "name": "Keep dirty pages few",
+     "how": "Tune the background writer to flush dirty pages steadily, so the oldest dirty page, where redo actually starts, stays recent even between checkpoints. Pair it with a cap on how long any page may stay dirty.",
+     "pros": "Smooths disk writes instead of bursts; shortens redo without more checkpoints.",
+     "cons": "Gives up some write buffering; bound is softer than a fixed interval.",
+     "seen_in": "PostgreSQL background writer; InnoDB adaptive flushing"
+    },
+    {
+     "name": "Fail over to a standby",
+     "how": "A replica replays the WAL continuously. On a crash it is promoted in under a minute and the failed node recovers in the background. Local recovery time stops being the user-facing number.",
+     "pros": "Also covers hardware loss; restart time no longer limits availability.",
+     "cons": "About double the database cost, fencing to avoid two primaries, and possible loss of the last unreplicated commits with asynchronous replication.",
+     "seen_in": "Managed multi-zone database offerings; streaming replication"
+    }
+   ],
+   "recommended": "Work back from the budget: 300 seconds minus about 60 for start-up, analysis and undo leaves 240 seconds of redo, which is about 24 GB, or 10 minutes of peak log. So checkpoint every 8-10 minutes and keep the background writer active, then confirm the extra steady-state writes fit the disk. If the budget were one minute, or a dead disk must also be survived, a standby is the honest answer despite the cost.",
+   "follow_ups": [
+    {
+     "q": "Why can redo start before the last checkpoint?",
+     "a": "A fuzzy checkpoint records which pages were dirty; redo must begin at the oldest change still missing from any of them. A page dirtied long ago and never flushed drags the start point back."
+    },
+    {
+     "q": "Can undo blow the budget even with frequent checkpoints?",
+     "a": "Yes. A 40-minute bulk update that never committed must be rolled back to its first change. Keep batch transactions short so the loser list is small."
+    }
+   ]
+  },
+  {
+   "title": "Nightly batch deadlocking with live updates",
+   "concept": "Two-phase locking and deadlocks",
+   "page": 179,
+   "situation": "On a large government learning portal, a nightly certificate job updates 2 lakh learner rows and their progress rows in transactions of 5,000 rows. Partner progress updates hit the same progress rows at about 200 a second, touching progress first and then learner. Logs show 150 deadlocks an hour; when the job is the victim it redoes all 5,000 rows.",
+   "question": "How do you cut the deadlocks and the wasted work?",
+   "approaches": [
+    {
+     "name": "One lock order everywhere",
+     "how": "Make both paths lock learner before progress, and sort keys inside a batch. With a single global order no waits-for cycle can form, which removes the cause rather than the symptom.",
+     "pros": "Deadlocks between these paths drop to near zero; nothing else changes.",
+     "cons": "Needs a code change in two services; ORMs can reorder statements quietly, so it needs a test.",
+     "seen_in": "Standard advice in database vendor deadlock guides"
+    },
+    {
+     "name": "Smaller batches",
+     "how": "Commit every 200 rows instead of 5,000. Locks are held far shorter, overlaps with live traffic are rarer, and a victim redoes 200 rows.",
+     "pros": "Easy; less wasted work per abort; shorter lock waits for live updates.",
+     "cons": "More commits, each a log force; the job runs longer; the cause remains.",
+     "seen_in": "Common batch practice (illustrative)"
+    },
+    {
+     "name": "Skip rows that are busy",
+     "how": "The job takes row locks with SKIP LOCKED or NOWAIT, leaves rows that live traffic holds, and returns to them in a second pass.",
+     "pros": "The job never waits on, or blocks, live requests.",
+     "cons": "Needs a sweep for skipped rows; not in every engine; adds logic.",
+     "seen_in": "PostgreSQL and MySQL 8 lock options"
+    }
+   ],
+   "recommended": "At 150 deadlocks an hour, each costing up to 5,000 rows, the job may redo 7.5 lakh rows an hour, more than its whole workload. Fix the order first, since that removes the cycle, and shrink batches to a few hundred rows so any remaining conflict is cheap. Keep retries with backoff and idempotent writes as the safety net, and alert if deadlocks rise again after a release.",
+   "follow_ups": [
+    {
+     "q": "Which transaction does the database abort?",
+     "a": "With a waits-for graph, usually the one whose lock request closed the cycle, the most recent requester. Under wait-die or wound-wait the timestamps decide, and the younger one gives way."
+    }
+   ]
+  }
+ ],
+ "field_notes": [
+  {
+   "title": "Concurrent withdrawals drained a small exchange",
+   "concept": "Serializability and isolation anomalies",
+   "page": 170,
+   "source": "Well-known 2014 incident at a small Bitcoin exchange (public reports; facts from memory)",
+   "what_happened": "In early 2014 a small online Bitcoin bank lost nearly all its coins and closed. Reports said the attacker fired many transfer requests at the same moment between accounts they controlled, and balances ended up allowing far more to leave than existed.",
+   "why": "Each request read the balance, checked it, then wrote a new one as separate steps with no isolation. Many requests saw the same old balance before any wrote: a lost update repeated at scale.",
+   "fix": "Do the check and change in one guarded step: a conditional update, a row lock, or serializable isolation with retry.",
+   "lesson": "Read-check-write without isolation is a race; money paths need an atomic guard."
+  },
+  {
+   "title": "Weak isolation bugs across e-commerce apps",
+   "concept": "Serializability and isolation anomalies",
+   "page": 172,
+   "source": "Published research, 2017 (the ACIDRain paper, SIGMOD; facts from memory)",
+   "what_happened": "Researchers studied a dozen popular open-source e-commerce applications and found more than twenty ways that concurrent requests broke business rules, for example spending one voucher or gift card several times in parallel.",
+   "why": "The apps checked rules in application code across several statements while running at the database's default level, often read committed, or with transactions scoped wrongly. Lost updates and write skew followed.",
+   "fix": "Use explicit row locks or serializable isolation for rule checks, and push rules into constraints where possible.",
+   "lesson": "Default isolation is a speed choice; audit every check-then-act path."
+  },
+  {
+   "title": "A serializable level that briefly was not",
+   "concept": "Optimistic, MVCC and timestamp control",
+   "page": 173,
+   "source": "Public independent test report, 2020, on a popular open-source database (facts from memory)",
+   "what_happened": "An independent correctness tester ran randomised concurrent workloads and found that the database's serializable mode could, in rare cases, commit transactions in a pattern no serial order explains, a write-skew-like anomaly.",
+   "why": "Serializable there is built on snapshot isolation plus tracking of read-write dependencies; a bug missed some dependencies, so validation passed when it should have aborted.",
+   "fix": "The maintainers patched it in a minor release; teams relying on serializable upgraded.",
+   "lesson": "Isolation guarantees are code too; test them under concurrency, not just by reading docs."
+  },
+  {
+   "title": "Torn pages and physical redo",
+   "concept": "Physical vs logical logging, shadow paging",
+   "page": 161,
+   "source": "Common production pattern; documented engine safeguards (illustrative)",
+   "what_happened": "After a power cut, a database page larger than the disk's atomic write unit was left half old and half new. Replaying byte-level redo onto it produced a corrupt page and recovery stopped.",
+   "why": "A physical record assumes the page is in the exact state it expects. A torn write breaks that assumption, so redo cannot rebuild it.",
+   "fix": "Engines guard against it: PostgreSQL logs a full page image the first time a page changes after a checkpoint (full_page_writes), InnoDB uses a doublewrite buffer. Do not disable them without atomic-write storage.",
+   "lesson": "Physical redo needs a known-good starting page; keep torn-page protection on."
+  },
+  {
+   "title": "Commits lost to a volatile write cache",
+   "concept": "Write-ahead log and checkpoints",
+   "page": 159,
+   "source": "Common production pattern (illustrative)",
+   "what_happened": "A team moved to cheaper disks and saw commit latency fall sharply. After a power loss, transactions that users had seen confirmed were missing and some indexes were inconsistent.",
+   "why": "The drive acknowledged flushes from its volatile cache before data was on stable media. The engine believed the log was forced up to each commit record, so the WAL promise was broken below it.",
+   "fix": "Use drives or controllers with power-loss protection, or disable the volatile cache; test with real power-pull trials.",
+   "lesson": "Suspiciously fast commits usually mean the log is not really on disk."
+  }
+ ],
+ "qa": [
+  {
+   "level": "basic",
+   "q": "What are the four parts of ACID, in one line each?",
+   "a": "Atomicity: all steps happen or none do. Consistency: each transaction moves the data between states that satisfy the rules, and the application defines those rules. Isolation: concurrent transactions behave as if alone. Durability: once committed, the change survives a crash or power loss.",
+   "page": 141
+  },
+  {
+   "level": "basic",
+   "q": "What is a dirty page, and why can't it just be dropped?",
+   "a": "A dirty page is a cached page that has been changed in memory and not yet written to disk. Dropping it would throw away the change, so it must be flushed before eviction. A clean page can simply be discarded because disk already holds the same contents.",
+   "page": 147
+  },
+  {
+   "level": "basic",
+   "q": "What is the write-ahead log for?",
+   "a": "It is an append-only file on disk where every change is recorded before the cached page is modified. It lets the cache hold changes in memory for a long time, because after a crash the engine can replay the log to rebuild them and use it to roll back unfinished work.",
+   "page": 157
+  },
+  {
+   "level": "basic",
+   "q": "What does a checkpoint achieve?",
+   "a": "It establishes that changes up to a point in the log are safely in the data files. Log before that point can be trimmed, and recovery can start there instead of at the beginning of time, so restart is faster and the log stays bounded.",
+   "page": 159
+  },
+  {
+   "level": "basic",
+   "q": "Dirty read, nonrepeatable read, phantom: what's the difference?",
+   "a": "A dirty read sees another transaction's uncommitted change. A nonrepeatable read reads one row twice and gets different committed values. A phantom is the range version: the same query returns a different set of rows because someone inserted or deleted matching rows.",
+   "page": 170
+  },
+  {
+   "level": "basic",
+   "q": "What is two-phase locking?",
+   "a": "A transaction first only acquires locks, the growing phase, and then only releases them, the shrinking phase. Once it lets go of any lock it may not take a new one. Following that rule is a common way to get serializable schedules. It has nothing to do with two-phase commit.",
+   "page": 178
+  },
+  {
+   "level": "basic",
+   "q": "What's the difference between a lock and a latch?",
+   "a": "A lock protects logical data, a key or range, for the whole transaction and is managed by the lock manager, with deadlock handling. A latch protects a physical page while it is read or changed, held for microseconds, and the code must be written so latches never deadlock.",
+   "page": 180
+  },
+  {
+   "level": "deeper",
+   "q": "Why does LRU struggle inside a database, and what do engines use instead?",
+   "a": "LRU must move a page to the tail of a shared list on every access, which means contention when many threads read. It is also fooled by big scans that touch each page once. Engines use CLOCK, which only sets a bit and can be updated with compare-and-swap, or frequency-aware schemes such as LRU-K, 2Q or TinyLFU, plus ring buffers for scans.",
+   "page": 152
+  },
+  {
+   "level": "deeper",
+   "q": "Explain steal and no-force, and what each forces the log to contain.",
+   "a": "Steal lets the cache write an uncommitted transaction's page to disk early, so the log must hold undo information to remove it if the transaction aborts. No-force lets a transaction commit before its pages are written, so the log must hold redo information to rebuild them after a crash. Together they give fast commits and flexible eviction.",
+   "page": 162
+  },
+  {
+   "level": "deeper",
+   "q": "Walk me through ARIES recovery.",
+   "a": "Analysis reads forward from the last checkpoint to rebuild the dirty page table and the list of transactions still running at the crash. Redo starts from the oldest change any dirty page might be missing and repeats history, including losers' changes. Undo then walks the losers backward, reversing each change and writing a compensation record, so a second crash never repeats work.",
+   "page": 164
+  },
+  {
+   "level": "deeper",
+   "q": "Why does ARIES redo the work of transactions that it is about to undo?",
+   "a": "Repeating history restores the exact state at the crash, which makes undo simple: it can reverse changes logically against a known state, even if pages have since been reorganised by other transactions. Trying to skip losers during redo would leave pages in mixed states that logical undo could not reason about.",
+   "page": 164
+  },
+  {
+   "level": "deeper",
+   "q": "Why mix physical redo with logical undo?",
+   "a": "Physical redo replays byte changes on a specific page, which is fast and needs no interpretation. Undo may run after other transactions have split or moved that record, so a logical description, such as delete key 42, still works wherever the key now lives. That keeps undo correct without locking whole pages.",
+   "page": 161
+  },
+  {
+   "level": "deeper",
+   "q": "How does optimistic concurrency control validate a transaction?",
+   "a": "It keeps the transaction's read set and write set. At validation it checks whether any transaction that committed during its run wrote something it read, or whether its writes overlap another's. Any overlap means stale input, so the workspace is discarded and it restarts. Validation and the write phase happen one transaction at a time.",
+   "page": 174
+  },
+  {
+   "level": "deeper",
+   "q": "How does latch crabbing work on an insert?",
+   "a": "Latch the root, then latch the child. If the child has room, a split there cannot reach the parent, so release the parent's latch. Repeat down to the leaf. Only when a child is full do you keep the ancestors latched, because the split may propagate. Since splits are rare, most inserts hold just one or two latches.",
+   "page": 183
+  },
+  {
+   "level": "senior",
+   "q": "Snapshot isolation or serializable for a payments service?",
+   "a": "Snapshot isolation is cheaper and stops lost updates, but it lets write skew through whenever a rule spans rows, like a combined limit across accounts. If the service has such rules, use serializable with retries, or lock a common parent row in every path. I would choose serializable when many teams touch the code, because it does not rely on everyone remembering the lock.",
+   "page": 173
+  },
+  {
+   "level": "senior",
+   "q": "When would you pick optimistic over pessimistic concurrency?",
+   "a": "Optimistic when conflicts are rare and transactions short, such as profile edits or catalogue updates: no blocking and no deadlocks. Pessimistic when a few rows are hot, like a seat counter at opening time, because optimistic would waste work on repeated aborts just when load is highest. The deciding number is the expected conflict rate per row.",
+   "page": 175
+  },
+  {
+   "level": "senior",
+   "q": "How do you size checkpoint frequency?",
+   "a": "Start from the recovery-time target. Multiply peak log rate by the interval to get the worst-case log to replay, divide by redo speed, and add start-up and undo time. Then check the cost: more frequent checkpoints mean more page writes and sometimes extra log. If the target is too tight, a standby replica is cheaper than starving the disk.",
+   "page": 159
+  },
+  {
+   "level": "senior",
+   "q": "Deadlocks jumped after a release. How do you approach it?",
+   "a": "Read the deadlock reports to find the two statements and their order. Usually a new path locks rows in the opposite order to an old one. Fix the order, keep transactions short, and make sure victims retry idempotently. Detection is the safety net, not the design. Add a deadlock-count alert so the next ordering slip shows up in hours, not weeks.",
+   "page": 179
+  },
+  {
+   "level": "senior",
+   "q": "Why do engines bypass the OS page cache with direct I/O, and what's the catch?",
+   "a": "The engine knows its access patterns: which pages to pin, prefetch or drop after a scan, and when a flush must happen relative to the log. The OS cache would double-buffer and hide flush errors. The catch is losing kernel readahead and doing all the caching work yourself; memory mapping avoids syscalls but surrenders control.",
+   "page": 146
+  },
+  {
+   "level": "senior",
+   "q": "What does the fsync problem teach about durability?",
+   "a": "A successful flush call is not proof. On Linux an I/O error could clear the dirty flags and be reported only to descriptors open at the time, so a checkpointer could believe data was on disk when it was not. The safe response to any flush error is to stop and recover from the WAL, and to test failure paths deliberately.",
+   "page": 158
+  },
+  {
+   "level": "senior",
+   "q": "Why do Blink-Trees matter for high-concurrency indexes?",
+   "a": "In a plain B-Tree a split must hold the parent latch so searches never see a half-done split, and every operation starts at the root. Blink-Trees add a high key and sibling link per node, so a search that lands on the wrong half follows the link sideways. Splits need fewer latches, readers proceed during splits, and upward latch deadlocks disappear.",
+   "page": 186
   }
  ]
 }
