@@ -119,6 +119,14 @@ def site_index():
         if m.get('private') or not (DOCS / bd.name / 'index.html').exists(): continue
         done = sum(1 for l in progress_lines(bd.name) if 'status: done' in l)
         cards.append(f'<a class="b" href="{bd.name}/"><b>{m["title"]}</b><div class="m">{m.get("mode", "technical")} · {done}/{len(m["chapters"])} chapters ready</div></a><div class="m" style="margin:-6px 0 12px 16px"><a href="{bd.name}/quick-revision.html">quick revision sheet</a></div>')
+    # card decks (not books): docs/<slug>/deck.json {"title", "cards", "note", "apkg"}
+    decks = []
+    for dj in sorted(DOCS.glob('*/deck.json')):
+        d = json.loads(dj.read_text(encoding='utf-8'))
+        decks.append(f'<a class="b" href="{dj.parent.name}/"><b>{d["title"]}</b><div class="m">card deck · {d["cards"]} cards · {d.get("note", "")}</div></a>'
+                     f'<div class="m" style="margin:-6px 0 12px 16px"><a href="{dj.parent.name}/{d["apkg"]}" download>download Anki deck (.apkg)</a></div>')
+    if decks:
+        cards += ['<h2 style="font-size:18px;margin-top:28px">Card decks</h2>'] + decks
     page = (DOCS / 'index.html').read_text(encoding='utf-8')
     page = re.sub(r'<!-- books -->.*?</main>', '<!-- books -->\n' + '\n'.join(cards) + '\n</main>', page, flags=re.S)
     (DOCS / 'index.html').write_text(page, encoding='utf-8')
