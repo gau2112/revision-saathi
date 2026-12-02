@@ -125,6 +125,13 @@ def site_index():
         d = json.loads(dj.read_text(encoding='utf-8'))
         decks.append(f'<a class="b" href="{dj.parent.name}/"><b>{d["title"]}</b><div class="m">card deck · {d["cards"]} cards · {d.get("note", "")}</div></a>'
                      f'<div class="m" style="margin:-6px 0 12px 16px"><a href="{dj.parent.name}/{d["apkg"]}" download>download Anki deck (.apkg)</a></div>')
+    # stand-alone pages (not books or decks): docs/<slug>/page.json {"title", "note"}
+    pages = []
+    for pj in sorted(DOCS.glob('*/page.json')):
+        d = json.loads(pj.read_text(encoding='utf-8'))
+        pages.append(f'<a class="b" href="{pj.parent.name}/"><b>{d["title"]}</b><div class="m">{d.get("note", "")}</div></a>')
+    if pages:
+        cards += ['<h2 style="font-size:18px;margin-top:28px">Guides</h2>'] + pages
     if decks:
         cards += ['<h2 style="font-size:18px;margin-top:28px">Card decks</h2>'] + decks
     page = (DOCS / 'index.html').read_text(encoding='utf-8')
