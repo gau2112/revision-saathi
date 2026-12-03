@@ -17,18 +17,35 @@ nav.tabs{display:flex;gap:4px;margin:14px 0 10px;flex-wrap:wrap}nav.tabs button{
 button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:8px;padding:8px 12px;cursor:pointer}
 button.on,button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .filters{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 12px}.chip{font-size:.8rem;padding:4px 10px;border-radius:999px}
-.chip[aria-pressed=false]{opacity:.45}
+.chip{min-height:34px}.chip[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
 .stats{display:flex;gap:10px;flex-wrap:wrap;font-size:.85rem;color:var(--muted);margin:4px 0 10px}.stats b{color:var(--fg)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin:10px 0}
-.flash{min-height:220px;display:flex;flex-direction:column}.meta{font-size:.75rem;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.flash{display:flex;flex-direction:column}.meta{font-size:.75rem;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 .lv{font-weight:700;text-transform:uppercase;letter-spacing:.04em}.lv-basic{color:var(--b)}.lv-deeper{color:var(--d)}.lv-senior{color:var(--s)}
 .front{font-size:1.15rem;font-weight:600}.back{margin-top:14px;padding-top:14px;border-top:1px dashed var(--line)}
 .why{color:var(--muted);font-size:.9rem;margin-top:8px}.src{color:var(--muted);font-size:.75rem;margin-top:10px}
 .cloze{background:var(--accent-soft);color:var(--accent);padding:0 6px;border-radius:4px;font-weight:700}
-.rate{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:auto;padding-top:16px}
-.rate button{font-size:.85rem}.r1{color:var(--again)}.r2{color:var(--hard)}.r3{color:var(--good)}.r4{color:var(--easy)}
-.opts{list-style:none;padding:0;margin:12px 0 0}.opts li{margin:6px 0}.opts button{width:100%;text-align:left}
-.opts button.right{border-color:var(--good);background:color-mix(in srgb,var(--good) 15%,var(--card))}.opts button.wrong{border-color:var(--again);background:color-mix(in srgb,var(--again) 15%,var(--card))}
+.rate{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.rate button{font-size:.85rem;padding:6px 4px;line-height:1.2}.rate button small{display:block;font-size:.7rem;color:var(--muted);font-weight:400}
+.rate button.sel{outline:2px solid currentColor;outline-offset:1px;font-weight:700}
+.r1{color:var(--again)}.r2{color:var(--hard)}.r3{color:var(--good)}.r4{color:var(--easy)}
+.opts{list-style:none;padding:0;margin:14px 0 0}.opts li{margin:8px 0}
+.opts button{width:100%;text-align:left;display:flex;gap:10px;align-items:flex-start;min-height:48px;padding:10px 12px;font-size:1rem;line-height:1.4}
+.opts button .k{flex:0 0 26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:.8rem;font-weight:700;background:var(--accent-soft);color:var(--accent)}
+.opts button:disabled{cursor:default;color:var(--fg)}
+.opts button.right{border-color:var(--good);background:color-mix(in srgb,var(--good) 15%,var(--card))}.opts button.right .k{background:var(--good);color:#fff}
+.opts button.wrong{border-color:var(--again);background:color-mix(in srgb,var(--again) 15%,var(--card))}.opts button.wrong .k{background:var(--again);color:#fff}
+.verdict{font-weight:700;margin-top:12px}.verdict.ok{color:var(--good)}.verdict.no{color:var(--again)}
+.explain{margin-top:12px;padding:12px 14px;border-radius:10px;background:var(--accent-soft);font-size:.95rem}.explain .lbl{font-size:.72rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--accent);margin-bottom:4px}
+.actionbar{position:sticky;bottom:0;z-index:5;background:var(--bg);padding:10px 0 calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--line);margin-top:6px}
+.actionbar .row{display:flex;gap:8px}.actionbar .row button{flex:1;min-height:52px;font-size:1.05rem;font-weight:600;border-radius:12px}
+.actionbar .row button.ghost{flex:0 0 32%;background:transparent}
+.actionbar .hint{font-size:.78rem;color:var(--muted);margin:0 0 6px;text-align:center}
+.progress{height:6px;border-radius:99px;background:var(--line);overflow:hidden;margin:2px 0 10px}.progress i{display:block;height:100%;background:var(--good)}
+details.pick{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:6px 0 8px}details.pick summary{cursor:pointer;font-weight:600;font-size:.9rem;list-style:none}details.pick summary::after{content:" ▾";color:var(--muted)}details.pick[open] summary::after{content:" ▴"}
+details.pick .hint{font-size:.78rem;color:var(--muted);margin:6px 0 0}
+.front .tapnote{display:block;font-size:.75rem;color:var(--muted);font-weight:400;margin-top:8px}
+@media (max-width:600px){.wrap{padding:0 10px 20px}.card{padding:14px}.front{font-size:1.05rem}nav.tabs button{min-width:0;padding:8px 6px}header{padding:10px 12px}}
 input[type=search]{width:100%;font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)}
 details.item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:6px 0}details.item summary{cursor:pointer;font-weight:600}
 .muted{color:var(--muted)}.done{text-align:center;padding:30px 10px}
@@ -46,9 +63,9 @@ details.item{background:var(--card);border:1px solid var(--line);border-radius:1
 </div></header>
 <div class="wrap" id="app">
   <nav class="tabs"><button data-tab="study" class="on">Study</button><button data-tab="quiz">Quiz</button><button data-tab="browse">Browse</button><button data-tab="print">Print</button></nav>
-  <div class="filters" id="decks"></div>
-  <div class="filters" id="levels"></div>
+  <details class="pick" id="pick"><summary id="pickSum">Topics</summary><p class="hint">Tap a topic to study only that topic. Tap more topics to add them. "All topics" brings everything back.</p><div class="filters" id="decks"></div><div class="filters" id="levels"></div></details>
   <div class="stats" id="stats"></div>
+  <div class="progress" id="prog"><i></i></div>
   <section id="study"></section>
   <section id="quiz" hidden></section>
   <section id="browse" hidden><input type="search" id="q" placeholder="Search cards"><div id="list"></div></section>
@@ -59,43 +76,78 @@ const CARDS=[{"deck": "UPPCS PYQ World Geography::Universe, Earth and landforms"
 const KEY="uppcs-pyq-world-geography-";
 const S={get(k,d){try{const v=localStorage.getItem(KEY+k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(KEY+k,JSON.stringify(v))}catch(e){}}};
 const $=s=>document.querySelector(s);const DAY=864e5;const today=()=>Math.floor(Date.now()/DAY);
-let srs=S.get("srs",{}),deckOn=new Set(S.get("decks",null)||[...new Set(CARDS.map(c=>c.deck))]),lvOn=new Set(S.get("levels",["basic","deeper","senior"])),tab="study",cur=null,shown=false;
+let srs=S.get("srs",{}),deckOn=new Set(S.get("decks",null)||[...new Set(CARDS.map(c=>c.deck))]),lvOn=new Set(S.get("levels",["basic","deeper","senior"])),tab="study",cur=null,shown=false,skipped=new Set(),pick=null,suggest=3,later={},doneN=0;
 CARDS.forEach((c,i)=>c.i=c.id||("c"+i));
 const decks=[...new Set(CARDS.map(c=>c.deck))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+const LEVELS=["basic","deeper","senior"].filter(l=>CARDS.some(c=>(c.level||"basic")===l));
+const short=d=>{const p=d.split("::");return p.length>1&&decks.every(x=>x.split("::")[0]===p[0])?p.slice(1).join(" › "):p.join(" › ")};
 const pool=()=>CARDS.filter(c=>deckOn.has(c.deck)&&lvOn.has(c.level||"basic"));
 const cloze=(t,reveal)=>t.replace(/\{\{c\d+::(.+?)\}\}/g,(m,x)=>reveal?`<span class="cloze">${x}</span>`:`<span class="cloze">[...]</span>`);
-const meta=c=>`<div class="meta"><span class="lv lv-${c.level||"basic"}">${c.level||"basic"}</span><span>${c.deck}</span>${c.topic?`<span>· ${c.topic}</span>`:""}</div>`;
-const answer=c=>c.kind==="mcq"?`<b>${"ABCD"[c.answer]}. ${c.options[c.answer]}</b>${c.back?`<div>${c.back}</div>`:""}`:(c.kind==="cloze"?cloze(c.front,true)+(c.back?`<div>${c.back}</div>`:""):c.back);
+const meta=c=>`<div class="meta">${LEVELS.length>1?`<span class="lv lv-${c.level||"basic"}">${c.level||"basic"}</span>`:""}<span>${short(c.deck)}</span>${c.topic?`<span>· ${c.topic}</span>`:""}</div>`;
+const answer=c=>c.kind==="mcq"?`<b>${"ABCDEFGH"[c.answer]}. ${c.options[c.answer]}</b>${c.back?`<div>${c.back}</div>`:""}`:(c.kind==="cloze"?cloze(c.front,true)+(c.back?`<div>${c.back}</div>`:""):c.back);
 function chips(){
-  $("#decks").innerHTML=decks.map(d=>`<button class="chip" data-d="${d}" aria-pressed="${deckOn.has(d)}">${d} (${CARDS.filter(c=>c.deck===d).length})</button>`).join("")+`<button class="chip" data-d="*">all / none</button>`;
-  $("#levels").innerHTML=["basic","deeper","senior"].map(l=>`<button class="chip" data-l="${l}" aria-pressed="${lvOn.has(l)}">${l}</button>`).join("");
+  const all=deckOn.size===decks.length,allL=LEVELS.every(l=>lvOn.has(l));
+  $("#decks").innerHTML=`<button class="chip" data-d="*" aria-pressed="${all}">All topics (${CARDS.length})</button>`+decks.map(d=>`<button class="chip" data-d="${d}" aria-pressed="${!all&&deckOn.has(d)}">${short(d)} (${CARDS.filter(c=>c.deck===d).length})</button>`).join("");
+  $("#levels").innerHTML=LEVELS.length>1?`<button class="chip" data-l="*" aria-pressed="${allL}">All levels</button>`+LEVELS.map(l=>`<button class="chip" data-l="${l}" aria-pressed="${!allL&&lvOn.has(l)}">${l}</button>`).join(""):"";
+  $("#pickSum").textContent=all?`Topics: all ${decks.length} · tap to pick one`:`Topics: ${deckOn.size===1?short([...deckOn][0]):deckOn.size+" chosen"} · tap to change`;
 }
-$("#decks").onclick=e=>{const b=e.target.closest("button");if(!b)return;const d=b.dataset.d;
-  if(d==="*"){deckOn.size===decks.length?deckOn.clear():decks.forEach(x=>deckOn.add(x))}else deckOn.has(d)?deckOn.delete(d):deckOn.add(d);
-  S.set("decks",[...deckOn]);chips();render()};
-$("#levels").onclick=e=>{const b=e.target.closest("button");if(!b)return;const l=b.dataset.l;lvOn.has(l)?lvOn.delete(l):lvOn.add(l);S.set("levels",[...lvOn]);chips();render()};
+/* tap = filter to: from "all", a tap keeps only that one; then taps add or remove; none left = all again */
+const toggleIn=(set,x,every)=>{if(x==="*"){every.forEach(v=>set.add(v));return}
+  if(set.size===every.length){set.clear();set.add(x)}else if(set.has(x)){set.delete(x);if(!set.size)every.forEach(v=>set.add(v))}else set.add(x)};
+$("#decks").onclick=e=>{const b=e.target.closest("button");if(!b)return;toggleIn(deckOn,b.dataset.d,decks);S.set("decks",[...deckOn]);skipped.clear();chips();render()};
+$("#levels").onclick=e=>{const b=e.target.closest("button");if(!b)return;toggleIn(lvOn,b.dataset.l,LEVELS);S.set("levels",[...lvOn]);skipped.clear();chips();render()};
 /* spaced repetition (SM-2 style): again=1, hard=2, good=3, easy=4 */
 function due(){const t=today();return pool().filter(c=>srs[c.i]&&srs[c.i].due<=t)}
 function fresh(){return pool().filter(c=>!srs[c.i])}
-function rate(c,r){const s=srs[c.i]||{iv:0,ef:2.5,n:0};
+function next(c,r){const s=Object.assign({iv:0,ef:2.5,n:0},srs[c.i]||{});
   if(r===1){s.n=0;s.iv=0}else{s.n++;s.iv=s.n===1?(r===4?3:1):s.n===2?(r===2?3:6):Math.round(s.iv*(r===2?1.2:r===4?s.ef*1.3:s.ef))}
-  s.ef=Math.max(1.3,s.ef+(r===4?.15:r===2?-.15:r===1?-.2:0));s.due=today()+s.iv;s.last=today();srs[c.i]=s;S.set("srs",srs)}
+  s.ef=Math.max(1.3,s.ef+(r===4?.15:r===2?-.15:r===1?-.2:0));s.due=today()+s.iv;s.last=today();return s}
+function rate(c,r){srs[c.i]=next(c,r);S.set("srs",srs)}
+const ivl=(c,r)=>{const d=next(c,r).iv;return d<1?"again today":d===1?"1 day":d<31?d+" days":Math.round(d/30)+" mo"};
 function stats(){const p=pool(),seen=p.filter(c=>srs[c.i]).length,d=due().length,mastered=p.filter(c=>srs[c.i]&&srs[c.i].iv>=21).length;
+  $("#prog i").style.width=(p.length?Math.round(100*seen/p.length):0)+"%";
   $("#stats").innerHTML=`<span><b>${p.length}</b> cards selected</span><span><b>${d}</b> due</span><span><b>${p.length-seen}</b> new</span><span><b>${mastered}</b> mastered (21+ days)</span>`}
 function study(){
-  const d=due(),n=fresh();cur=d[0]||n[0]||null;shown=false;
-  if(!cur){$("#study").innerHTML=`<div class="card done"><b>All done for now.</b><p class="muted">No cards due in this selection. Pick more decks above, use Quiz, or come back tomorrow.</p><button id="cram">Revise all again anyway</button></div>`;
+  const d=due(),n=fresh(),notSkipped=x=>!skipped.has(x.i)&&!((later[x.i]||0)>doneN);
+  cur=d.find(notSkipped)||n.find(notSkipped)||null;
+  if(!cur&&(skipped.size||Object.keys(later).length)){skipped.clear();later={};cur=d[0]||n[0]||null}
+  shown=false;pick=null;suggest=3;
+  if(!cur){$("#study").innerHTML=`<div class="card done"><b>All done for now.</b><p class="muted">No cards due in this selection. Pick more topics above, use Quiz, or come back tomorrow.</p><button class="primary" id="cram">Revise all again anyway</button></div>`;
     $("#cram").onclick=()=>{pool().forEach(c=>{if(srs[c.i])srs[c.i].due=today()});S.set("srs",srs);render()};return}
-  $("#study").innerHTML=`<div class="card flash">${meta(cur)}<div class="front">${cur.kind==="cloze"?cloze(cur.front,false):cur.front}</div>
-   ${cur.kind==="mcq"?`<ol class="opts" type="A">${cur.options.map((o,k)=>`<li>${"ABCD"[k]}. ${o}</li>`).join("")}</ol>`:""}
-   <div id="ans" hidden><div class="back">${answer(cur)}</div>${cur.why?`<div class="why">${cur.why}</div>`:""}<div class="src">Source: ${cur.source||""}</div></div>
-   <div class="rate" id="rateRow"><button class="primary" id="showBtn" style="grid-column:1/-1">Show answer (Space)</button></div></div>
-   <p class="muted" style="font-size:.8rem">${d.length?`${d.length} due`:`new card · ${n.length} new left`} · keys: Space shows, 1-4 rates</p>`;
-  $("#showBtn").onclick=show}
+  const mcq=cur.kind==="mcq";
+  $("#study").innerHTML=`<div class="card flash">${meta(cur)}<div class="front" id="front">${cur.kind==="cloze"?cloze(cur.front,false):cur.front}${mcq?`<span class="tapnote">Tap the option you think is right, or tap Show answer.</span>`:""}</div>
+   ${mcq?`<ol class="opts" id="opts">${cur.options.map((o,k)=>`<li><button data-k="${k}"><span class="k">${"ABCDEFGH"[k]}</span><span>${o}</span></button></li>`).join("")}</ol>`:""}
+   <div id="ans" hidden><div id="verdict"></div>${mcq?"":`<div class="back">${answer(cur)}</div>`}${cur.why||(mcq&&cur.back)?`<div class="explain"><div class="lbl">Explanation</div>${mcq&&cur.back?`<div>${cur.back}</div>`:""}${cur.why||""}</div>`:""}<div class="src">Source: ${cur.source||""}</div></div></div>
+   <div class="actionbar" id="bar"></div>
+   <p class="muted" style="font-size:.78rem;text-align:center">${d.length?`${d.length} due`:`new card · ${n.length} new left`} · keyboard: Space or Enter = show / next, A-E = pick option, 1-4 = rate, S = skip</p>`;
+  bar();
+  if(mcq)$("#opts").onclick=e=>{const b=e.target.closest("button");if(b)choose(+b.dataset.k)};
+  else $("#front").onclick=show}
+function bar(){
+  if(!shown){$("#bar").innerHTML=`<div class="row"><button class="ghost" id="skipBtn">Skip ›</button><button class="primary" id="showBtn">Show answer</button></div>`;
+    $("#showBtn").onclick=show;$("#skipBtn").onclick=skip;return}
+  $("#bar").innerHTML=`<p class="hint">How well did you know it? Optional: Next card uses the highlighted choice.</p>
+   <div class="rate" id="rateRow">${["Again","Hard","Good","Easy"].map((l,k)=>`<button class="r${k+1}${suggest===k+1?" sel":""}" data-r="${k+1}">${l}<small>${ivl(cur,k+1)}</small></button>`).join("")}</div>
+   <div class="row" style="margin-top:8px"><button class="primary" id="nextBtn">Next card ›</button></div>`;
+  $("#rateRow").onclick=e=>{const b=e.target.closest("button");if(b)done(+b.dataset.r)};
+  $("#nextBtn").onclick=()=>done(suggest)}
+function choose(k){if(!cur||cur.kind!=="mcq"||shown)return;pick=k;show()}
 function show(){if(!cur||shown)return;shown=true;$("#ans").hidden=false;
-  $("#rateRow").innerHTML=`<button class="r1" data-r="1">1 Again</button><button class="r2" data-r="2">2 Hard</button><button class="r3" data-r="3">3 Good</button><button class="r4" data-r="4">4 Easy</button>`;
-  $("#rateRow").onclick=e=>{const b=e.target.closest("button");if(b){rate(cur,+b.dataset.r);stats();study()}}}
-document.addEventListener("keydown",e=>{if(tab!=="study"||e.target.tagName==="INPUT")return;if(e.code==="Space"){e.preventDefault();show()}else if(shown&&"1234".includes(e.key)){rate(cur,+e.key);stats();study()}});
+  if(cur.kind==="mcq"){const bs=[...$("#opts").querySelectorAll("button")];bs.forEach(b=>b.disabled=true);bs[cur.answer].classList.add("right");
+    if(pick!==null&&pick!==cur.answer)bs[pick].classList.add("wrong");
+    suggest=pick===null||pick===cur.answer?3:1;
+    $("#verdict").innerHTML=pick===null?`<div class="verdict">Answer: ${"ABCDEFGH"[cur.answer]}</div>`:pick===cur.answer?`<div class="verdict ok">✓ Correct</div>`:`<div class="verdict no">✗ Not quite. The answer is ${"ABCDEFGH"[cur.answer]}.</div>`}
+  bar()}
+function done(r){if(!cur||!shown)return;rate(cur,r);skipped.delete(cur.i);doneN++;if(r===1)later[cur.i]=doneN+5;else delete later[cur.i];stats();study();window.scrollTo({top:$("#app").offsetTop,behavior:"smooth"})}
+function skip(){if(!cur)return;skipped.add(cur.i);study()}
+document.addEventListener("keydown",e=>{if(e.target.tagName==="INPUT"||e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key.toLowerCase(),L="abcdefgh";
+  if(tab==="quiz"){const nx=$("#next");if((e.code==="Space"||e.key==="Enter")&&nx&&!$("#qbar").hidden){e.preventDefault();nx.click()}else if(k.length===1&&L.includes(k)){const b=document.querySelectorAll("#quiz .opts button")[L.indexOf(k)];if(b&&!b.disabled)b.click()}return}
+  if(tab!=="study"||!cur)return;
+  if(e.code==="Space"||e.key==="Enter"){e.preventDefault();shown?done(suggest):show()}
+  else if(shown&&"1234".includes(e.key))done(+e.key)
+  else if(shown&&e.key==="ArrowRight")done(suggest)
+  else if(!shown&&cur.kind==="mcq"&&k.length===1&&L.indexOf(k)>-1&&L.indexOf(k)<cur.options.length)choose(L.indexOf(k))
+  else if(!shown&&k==="s")skip()});
 /* quiz: mcq cards, plus qa cards turned into "which is right" from same-deck answers */
 let qz=[],qi=0,qs=0;
 function makeQuiz(){const p=pool();const mcq=p.filter(c=>c.kind==="mcq").map(c=>({c,opts:c.options,ans:c.answer}));
@@ -107,11 +159,12 @@ function quiz(){if(!qz.length||qi>=qz.length){
     $("#again").onclick=()=>{makeQuiz();quiz()};return}
   const {c,opts,ans}=qz[qi];
   $("#quiz").innerHTML=`<div class="card">${meta(c)}<div class="muted" style="font-size:.8rem">Question ${qi+1} of ${qz.length} · score ${qs}</div><div class="front">${c.front}</div>
-   <ol class="opts">${opts.map((o,k)=>`<li><button data-k="${k}">${"ABCD"[k]}. ${o}</button></li>`).join("")}</ol><div id="qa" hidden><div class="why">${c.why||""}</div><div class="src">Source: ${c.source||""}</div><p><button class="primary" id="next">Next</button></p></div></div>`;
+   <ol class="opts">${opts.map((o,k)=>`<li><button data-k="${k}"><span class="k">${"ABCDEFGH"[k]}</span><span>${o}</span></button></li>`).join("")}</ol><div id="qa" hidden>${c.why?`<div class="explain"><div class="lbl">Explanation</div>${c.why}</div>`:""}<div class="src">Source: ${c.source||""}</div></div></div>
+   <div class="actionbar" id="qbar" hidden><div class="row"><button class="primary" id="next">${qi+1<qz.length?"Next question ›":"See score"}</button></div></div>`;
   $("#quiz .opts").onclick=e=>{const b=e.target.closest("button");if(!b||$("#qa").hidden===false)return;const k=+b.dataset.k;
-    $("#quiz .opts").querySelectorAll("button")[ans].classList.add("right");if(k!==ans)b.classList.add("wrong");else qs++;$("#qa").hidden=false;$("#next").onclick=()=>{qi++;quiz()}}}
+    $("#quiz .opts").querySelectorAll("button")[ans].classList.add("right");if(k!==ans)b.classList.add("wrong");else qs++;$("#qa").hidden=false;$("#qbar").hidden=false;$("#quiz .opts").querySelectorAll("button").forEach(x=>x.disabled=true);$("#next").onclick=()=>{qi++;quiz();window.scrollTo({top:$("#app").offsetTop})}}}
 function browse(){const t=$("#q").value.toLowerCase();const p=pool().filter(c=>!t||(c.front+" "+c.back+" "+(c.why||"")+" "+(c.source||"")).toLowerCase().includes(t));
-  $("#list").innerHTML=`<p class="muted" style="font-size:.85rem">${p.length} cards</p>`+p.map(c=>`<details class="item"><summary>${c.kind==="cloze"?cloze(c.front,false):c.front}</summary>${meta(c)}<div>${answer(c)}</div>${c.why?`<div class="why">${c.why}</div>`:""}<div class="src">Source: ${c.source||""}</div></details>`).join("")}
+  $("#list").innerHTML=`<p class="muted" style="font-size:.85rem">${p.length} cards</p>`+p.map(c=>`<details class="item"><summary>${c.kind==="cloze"?cloze(c.front,false):c.front}</summary>${meta(c)}<div class="back">${answer(c)}</div>${c.why?`<div class="explain"><div class="lbl">Explanation</div>${c.why}</div>`:""}<div class="src">Source: ${c.source||""}</div></details>`).join("")}
 $("#q").oninput=browse;
 function printView(){const p=pool();$("#print").innerHTML=`<p class="muted">${p.length} cards. Use the browser's Print (Ctrl+P) to print or save as PDF.</p>`+decks.filter(d=>deckOn.has(d)).map(d=>`<h3>${d}</h3>`+p.filter(c=>c.deck===d).map(c=>`<div class="pcard"><div class="front">${c.kind==="cloze"?cloze(c.front,false):c.front}</div><div class="back">${answer(c)}</div></div>`).join("")).join("")}
 function render(){stats();["study","quiz","browse","print"].forEach(t=>$("#"+t).hidden=t!==tab);if(tab==="print")$("#print").style.display="block";else $("#print").style.display="";
