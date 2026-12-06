@@ -81,14 +81,19 @@ details.side-part>summary.side-h{margin-left:4px}
 @media (max-width:520px){body{font-size:16.5px}h1{font-size:25px}.lead{font-size:17px}.box{padding:14px}.flash{font-size:18px;min-height:200px}.kbd{display:none}}
 @media print{header,.groups,.tabs,.navrow,button{display:none}body{background:#fff}.box{border:0;padding:0}}
 </style></head><body>
-<header><button class="sidebtn" onclick="toggleSide()" title="Show or hide contents" aria-label="Show or hide contents">☰</button><a class="t" href="#/">__TITLE__</a><span class="sp"></span><a class="pill" href="#/review" id="due"></a><a class="icon" href="#/settings" title="Settings and backup" aria-label="Settings and backup">⚙</a></header>
+<header><button class="sidebtn" onclick="toggleSide()" title="Show or hide contents" aria-label="Show or hide contents">☰</button><a class="t" href="#/">__TITLE__</a><span class="sp"></span><a class="pill" href="#/review" id="due"></a><a class="pill" id="sync" href="javascript:void 0">Sign in</a><a class="icon" href="#/settings" title="Settings and backup" aria-label="Settings and backup">⚙</a></header>
 <div class="shell"><aside id="side" aria-label="Chapters"></aside><main id="m"></main></div><div class="toast" id="toast"></div>
+<script>
+__SYNC__
+</script>
 <script>
 const BOOK=__DATA__;const KEY='rs:'+BOOK.slug;
 let S;try{S=JSON.parse(localStorage.getItem(KEY))||{}}catch(e){S={}}
 for(const k of ['c','q','w','x','r','i','days','last','set','nt'])S[k]=S[k]||{};
 if(!S.set.newPerDay)S.set.newPerDay=20;
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){};window.SaathiSync&&SaathiSync.push()};
+// merge this device's progress with GitHub's: keep every record; where both have one, the side with more records wins
+function merge(a,b){const n=x=>['c','q','w','x','r','i','days'].reduce((t,k)=>t+Object.keys(x[k]||{}).length,0);const [hi,lo]=n(b)>n(a)?[b,a]:[a,b];const m={...lo,...hi};for(const k of ['c','q','w','x','r','i','days'])m[k]={...(lo[k]||{}),...(hi[k]||{})};m.set=a.set||b.set;m.nt=a.nt||b.nt;return m}
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const today=()=>Math.floor((Date.now()-new Date().getTimezoneOffset()*6e4)/864e5);
 const P=id=>BOOK.packs[id];const PG=BOOK.page_kind==='virtual'?'loc.':'p.';
@@ -121,7 +126,7 @@ function home(){const c=counts(),st=streak(),idl=ids();const overall=idl.length?
  const cont=last?`#/ch/${last.id}/${last.tab||'walk'}${last.arg!=null?'/'+last.arg:''}`:(nextCh?`#/ch/${nextCh}/walk`:'#/review');
  const chNo=id=>idl.indexOf(id)+1,tabName=t=>(TAB[t]||['Walkthrough'])[0].toLowerCase();
  const contLabel=last?`Continue chapter ${chNo(last.id)} · ${(last.tab||'walk')==='walk'&&last.arg!=null?'step '+(+last.arg+1):tabName(last.tab)}`:(nextCh?`Start chapter ${chNo(nextCh)}`:'Review cards');
- let h=`<h1>${esc(BOOK.title)}</h1><p class="mut">${idl.length} of ${BOOK.chapters.length} chapters ready · progress is saved in this browser (back it up in ⚙)</p>
+ let h=`<h1>${esc(BOOK.title)}</h1><p class="mut">${idl.length} of ${BOOK.chapters.length} chapters ready · sign in (top right) to keep progress on every device</p>
  <div class="box today"><div class="row"><b class="grow">Today</b><span class="mut">${st?`🔥 ${st}-day streak`:'Start a streak today'}</span></div>
  <div class="stats"><div class="stat"><b>${c.due+c.newToday}</b><span>cards to review</span></div><div class="stat"><b>${c.learned}</b><span>of ${c.total} learned</span></div><div class="stat"><b>${overall}%</b><span>book done</span></div></div>
  <div class="bar" style="margin-bottom:12px"><i style="width:${overall}%"></i></div>
@@ -241,6 +246,7 @@ function route(){const a=location.hash.replace(/^#\/?/,'').split('/');const m=do
  else if(a[0]==='search')m.innerHTML=search();else if(a[0]==='settings')m.innerHTML=settings();else m.innerHTML=home();
  side(a[0]==='ch'?a[1]:null,a[0]==='ch'?(TAB[a[2]]?a[2]:'walk'):null,a[3]);setDue();window.scrollTo(0,0)}
 addEventListener('hashchange',route);
+if(window.SaathiSync)SaathiSync.start({key:KEY,get:()=>S,set:m=>{S=m;try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){};route()},merge,button:document.getElementById('sync')});
 addEventListener('keydown',e=>{if(/^(TEXTAREA|INPUT|SELECT)$/.test(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;
  if(e.key==='['||e.key==='\\'){toggleSide();return}
  if(document.getElementById('fc')&&Q.length){if(!OPEN&&(e.key===' '||e.key==='Enter')){e.preventDefault();OPEN=true;showCard()}else if(OPEN&&'1234'.includes(e.key)){gr(+e.key-1)}return}

@@ -96,6 +96,7 @@ table{{border-collapse:collapse;width:100%;font-size:8.6pt}} td{{border-top:.5pt
 section{{break-inside:auto}}</style></head><body><h1>{e(name)}: quick revision</h1>{body}</body></html>'''
 
 APP = (pathlib.Path(__file__).resolve().parent / 'app_template.html').read_text(encoding='utf-8')
+APP = APP.replace('__SYNC__', (pathlib.Path(__file__).resolve().parent / 'saathi-sync.js').read_text(encoding='utf-8'))  # progress sync (gau2112/saathi-progress)
 FONT = base64.b64encode((pathlib.Path(__file__).resolve().parent / 'fonts' / 'Inter-latin.woff2').read_bytes()).decode()
 APP = APP.replace('__FONT__', FONT)
 
