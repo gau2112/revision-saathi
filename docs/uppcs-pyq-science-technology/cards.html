@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta name="robots" content="noindex,nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>UPPCS Science Technology</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0d12,#e9ecf5);--mut:light-dark(#4a5163,#a3abc2);--line:light-dark(#d9deea,#283050);
+--co:light-dark(#1240e0,#7d9bff);--strip:light-dark(#1240e0,#17277a);--zone:light-dark(#eef2ff,#141b33);--r:light-dark(#c0362c,#ff7a6e);--a:light-dark(#a86a00,#f0b44c);--g:light-dark(#0f8a5f,#4fd19a);--card:light-dark(#ffffff,#0f1426)}
+[data-theme=light]{color-scheme:light}[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:17px/1.55 Inter,system-ui,sans-serif}
+h1,h2,.num,.q{font-family:"Space Grotesk",Inter,sans-serif;letter-spacing:-.02em}
+button{font:inherit;color:inherit;cursor:pointer}
+.app{height:100dvh;display:grid;grid-template-rows:auto 1fr;grid-template-columns:minmax(0,1fr)}
+.wrap{width:100%;max-width:1180px;margin:0 auto;padding:0 max(4vw,16px,env(safe-area-inset-left))}
+.strip{background:var(--strip);color:#fff}
+.strip .row{display:flex;align-items:center;gap:12px;padding:12px 0 4px}
+.ib{border:1px solid var(--line);background:none;border-radius:8px;padding:6px 12px;font-size:13.5px}
+.strip .ib{border-color:rgba(255,255,255,.55);color:#fff}
+.deck{flex:1;min-width:0;font-size:15px;opacity:.9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row2{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;padding:6px 0 14px}
+.hd{min-width:0}.hd small{display:block;font-size:15px;opacity:.85}
+.hd h1{font-size:clamp(22px,3vw,38px);line-height:1.1;margin:2px 0 0;font-weight:700}
+.tally{display:flex;gap:8px;flex:none}
+.tally div{border:1px solid rgba(255,255,255,.5);border-radius:8px;padding:6px 14px;min-width:84px}
+.tally .num{display:block;font-size:28px;font-weight:700;line-height:1.1}.tally small{font-size:14px;opacity:.85}
+.bar{height:4px;background:rgba(255,255,255,.25)}.bar i{display:block;height:100%;background:#fff;width:0;transition:width .3s}
+main{min-height:0;overflow:auto}
+.stage{display:flex;flex-direction:column;min-height:100%;padding-top:20px;padding-bottom:max(16px,env(safe-area-inset-bottom))}
+.card{position:relative;margin-top:auto;border:1px solid var(--line);border-top:4px solid var(--co);border-radius:12px;background:var(--card);padding:28px 32px}
+.cardno{position:absolute;right:28px;top:14px;font-size:72px;font-weight:700;line-height:1;color:var(--zone);pointer-events:none;user-select:none}
+.grid{position:relative;display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:36px;align-items:start}
+.kick{font-size:15px;color:var(--mut);display:flex;gap:10px;flex-wrap:wrap}
+.kick .st{color:var(--g)}.kick .st.no{color:var(--r)}
+.card h2{font-size:clamp(28px,3.4vw,44px);line-height:1.1;margin:6px 0 16px;max-width:22ch}
+.card p.b{margin:0 0 10px;font-size:21px;line-height:1.6}
+.side{display:flex;flex-direction:column;gap:12px;padding-top:78px}
+.note{border-left:3px solid var(--co);background:var(--zone);padding:14px 16px;border-radius:0 8px 8px 0;font-size:18px;line-height:1.5}
+.note b{display:block;font-size:14.5px;color:var(--co);font-weight:600;margin-bottom:2px}
+.note.ask{border-left-color:var(--a)}.note.ask b{color:var(--a)}
+.q{font-weight:700;font-size:clamp(23px,2.8vw,32px);line-height:1.2;margin:8px 0 18px;max-width:34ch}
+.opts{display:grid;gap:10px}
+.opt{display:flex;gap:12px;align-items:baseline;width:100%;text-align:left;border:1px solid var(--line);background:none;border-radius:10px;padding:16px 18px;font-size:19px}
+.opt .k{font-family:"Space Grotesk";font-weight:700;color:var(--co);min-width:18px}
+.opt:hover:not(:disabled){border-color:var(--co)}
+.opt.ok{border-color:var(--g);background:color-mix(in srgb,var(--g) 12%,transparent)}
+.opt.no{border-color:var(--r);background:color-mix(in srgb,var(--r) 10%,transparent)}
+.why{font-size:18px;margin:12px 0 0;padding:12px 14px;border-radius:8px;background:var(--zone)}
+.why b{color:var(--g)}.why b.no{color:var(--r)}
+.gain{font-family:"Space Grotesk";font-weight:700;color:var(--g)}
+.nav{position:sticky;bottom:0;display:flex;gap:12px;justify-content:flex-end;padding:14px 0 4px;margin-bottom:auto;background:var(--bg)}
+.nav button{min-width:170px;border-radius:10px;padding:14px 20px;border:1px solid var(--line);background:var(--bg);font-weight:600;font-size:17px}
+.nav .go{background:var(--co);border-color:var(--co);color:#fff}
+.nav button:disabled{opacity:.45;cursor:default}
+.big{display:flex;gap:0;border-top:2px solid var(--ink);margin:10px 0 14px}
+.big div{flex:1;padding:10px 16px 4px 0}.big div+div{border-left:1px solid var(--line);padding-left:16px}
+.big .num{font-size:34px;font-weight:700;display:block;color:var(--co)}.big small{color:var(--mut);font-size:13.5px}
+.badge{display:inline-block;border:1px solid var(--co);color:var(--co);border-radius:999px;padding:2px 10px;font-size:13px;margin:4px 6px 0 0}
+.menu{position:fixed;inset:0;background:color-mix(in srgb,var(--bg) 94%,transparent);display:none;overflow:auto;z-index:5}
+.menu.on{display:block}#sql{background:var(--bg)}.menu .in{max-width:760px;margin:0 auto;padding:24px 16px}
+.lv{display:flex;align-items:center;gap:14px;width:100%;text-align:left;border:1px solid var(--line);background:var(--card);border-radius:10px;padding:12px 14px;margin:0 0 8px}
+.lv .num{font-size:22px;color:var(--co);min-width:30px}.lv span{flex:1}.lv small{color:var(--mut);font-size:13px}
+.dots{display:flex;gap:3px;flex-wrap:wrap;margin-top:4px}.dots i{width:9px;height:9px;border-radius:50%;background:var(--line)}.dots i.ok{background:var(--g)}.dots i.no{background:var(--r)}
+.toast{position:fixed;left:50%;top:90px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 16px;border-radius:999px;font-weight:600;font-size:14px;opacity:0;transition:opacity .3s;pointer-events:none}
+.toast.on{opacity:1}
+@media (max-width:860px){.grid{grid-template-columns:1fr;gap:12px}.side{padding-top:0}.card{padding:20px 18px}.cardno{font-size:48px;right:16px;top:12px}
+ .card p.b{font-size:18px;line-height:1.5}.note{font-size:16px;padding:10px 12px;line-height:1.45}.note b{margin-bottom:0}.card h2{margin:4px 0 10px}.strip .row{padding-top:8px}.row2{padding:2px 0 10px}.hd small{display:none}.stage{padding-top:12px}.nav{padding-top:10px}.opt{font-size:17.5px}.why{font-size:16.5px}.card h2{font-size:26px}.nav button{flex:1;min-width:0}.tally{gap:6px}.tally div{min-width:0;padding:4px 10px}.tally .num{font-size:20px}.hd h1{font-size:21px}.q{font-size:22px}}
+@media (max-width:420px){.tally div:nth-child(3){display:none}}
+@media (max-height:740px){.strip .row{padding-top:8px}.row2{padding:2px 0 10px}.hd small{display:none}.stage{padding-top:12px}
+ .card{padding:16px 16px}.card h2{font-size:23px;margin:4px 0 8px}.card p.b{font-size:17.5px;line-height:1.5}.note{font-size:15.5px;padding:10px 12px}.side{gap:8px}
+ .opt{padding:12px 14px;font-size:17px}.q{font-size:21px;margin-bottom:12px}.why{font-size:16px}.nav{padding-top:10px}.nav button{padding:12px}}
+.note summary{list-style:none;cursor:pointer}.note summary::-webkit-details-marker{display:none}
+.note summary b{display:inline}.note:not([open]) summary::after{content:" · tap to open";font-size:14px;color:var(--mut)}
+.note[open] summary{margin-bottom:2px}
+.sqlbtn{margin-left:auto;border:1px solid var(--co);color:var(--co);background:none;border-radius:999px;padding:2px 12px;font-size:13.5px;font-weight:600;cursor:pointer}
+.kick{align-items:center}.card .kick{padding-right:64px}
+@media (max-width:860px){.card .kick{padding-right:46px}}
+@media (max-width:520px){.sqlbtn{font-size:12.5px;padding:1px 9px}.kick{gap:6px}}
+@media (max-width:380px) and (max-height:680px){.card .kick{padding-right:0}}
+.shd{display:flex;gap:12px;align-items:flex-start;justify-content:space-between}.shd h2{margin:0 0 12px;font-size:24px}
+.qbox{border-left:3px solid var(--co);background:var(--zone);border-radius:0 8px 8px 0;padding:12px 14px;margin:0 0 14px;font-size:16px;line-height:1.5}
+.qbox>b{color:var(--co)}.qbox small{display:block;color:var(--mut);font-size:13px;word-break:break-all}.qbox p{margin:6px 0 8px}
+.qbox b.sub{display:block;margin-top:10px;color:var(--g)}
+.qbox pre{margin:0;overflow:auto;white-space:pre-wrap;word-break:break-word;font:13px/1.5 ui-monospace,Consolas,monospace;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+.qbox pre.fix{border-color:var(--g)}
+@media (max-width:520px) and (max-height:780px){.card p.b{font-size:16.5px;line-height:1.45}.card h2{font-size:21px}.opt{padding:10px 12px;font-size:16px}.opts{gap:8px}.q{font-size:19px;margin:4px 0 10px}}
+@media (max-width:380px) and (max-height:680px){.card{padding:12px 14px}.card p.b{font-size:15.5px;line-height:1.4}.card h2{font-size:19.5px;margin:2px 0 6px}.cardno{display:none}.stage{padding-top:8px}.nav{padding-top:6px}.nav button{padding:10px}}
+</style>
+</head>
+<body>
+<div class="app">
+ <header class="strip"><div class="wrap">
+  <div class="row"><button class="ib" id="mBtn" aria-label="Levels">Levels</button><span class="deck" id="ttl"></span><button class="ib" id="sync" aria-label="Sync progress">Sign in</button><button class="ib" id="th" aria-label="Light or dark">◐</button></div>
+  <div class="row2"><div class="hd"><small id="lvlN"></small><h1 id="lvlT"></h1></div>
+   <div class="tally"><div><span class="num" id="xp">0</span><small>XP</small></div><div><span class="num" id="stk">0</span><small>streak</small></div><div><span class="num" id="dn">0</span><small>answered</small></div></div></div>
+ </div><div class="bar" role="progressbar" aria-label="Progress"><i id="pb"></i></div></header>
+ <main><div class="wrap stage"><section class="card" id="card" aria-live="polite"></section>
+  <div class="nav"><button id="back">Back</button><button class="go" id="next">Next</button></div></div></main>
+</div>
+<div class="menu" id="menu" role="dialog" aria-label="Levels"><div class="in" id="menuIn"></div></div>
+<div class="menu" id="sql" role="dialog" aria-label="The real query"><div class="in" id="sqlIn"></div></div>
+<div class="toast" id="toast"></div>
+<script>
+/* saathi-sync: keep study progress in one GitHub repo so every device sees the same progress.
+   Simple by design (owner's choice, 7 Dec 2026): login gautam / gautam; progress is not secret.
+   - config.json in the repo holds the write key, scrambled with the password (so GitHub does not cancel it).
+   - Each deck's progress is progress/<key>.json in the repo. Loaded when the page opens, saved 3 s after a change.
+   Use:  SaathiSync.start({key, get:()=>state, set:s=>{state=s;redraw()}, merge:(local,remote)=>merged, button:el})
+         SaathiSync.push()   // call after every local save
+*/
+window.SaathiSync = (() => {
+  const OWNER = 'gau2112', REPO = 'saathi-progress', USER = 'gautam';
+  const API = `https://api.github.com/repos/${OWNER}/${REPO}/contents/`;
+  const CFG = `https://raw.githubusercontent.com/${OWNER}/${REPO}/main/config.json`;
+  const LS = 'saathi-sync:key';
+  let o = null, sha = null, timer = null, busy = false, again = false;
+  const tok = () => localStorage.getItem(LS);
+  const b64e = s => btoa(unescape(encodeURIComponent(s)));
+  const b64d = s => decodeURIComponent(escape(atob(s.replace(/\n/g, ''))));
+  const unscramble = (enc, pw) => { const b = atob(enc); let t = ''; for (let i = 0; i < b.length; i++) t += String.fromCharCode(b.charCodeAt(i) ^ pw.charCodeAt(i % pw.length)); return t; };
+  const path = () => 'progress/' + o.key.replace(/[^\w.-]+/g, '_') + '.json';
+  const hdr = () => ({ Authorization: 'Bearer ' + tok(), Accept: 'application/vnd.github+json' });
+  function mark(t, title) { if (o && o.button) { o.button.textContent = t; o.button.title = title || ''; } }
+
+  async function pull() {
+    const r = await fetch(API + path() + '?t=' + Date.now(), { headers: hdr(), cache: 'no-store' });
+    if (r.status === 404) { sha = null; return null; }
+    if (!r.ok) throw new Error('read ' + r.status);
+    const j = await r.json(); sha = j.sha; return JSON.parse(b64d(j.content));
+  }
+  async function write() {
+    if (!tok()) return;
+    if (busy) { again = true; return; }
+    busy = true; mark('Saving…');
+    try {
+      for (let n = 0; n < 3; n++) {
+        const body = { message: 'progress ' + o.key, content: b64e(JSON.stringify(o.get())), ...(sha ? { sha } : {}) };
+        const r = await fetch(API + path(), { method: 'PUT', headers: hdr(), body: JSON.stringify(body) });
+        if (r.ok) { sha = (await r.json()).content.sha; mark('Synced ✓', 'Progress saved on GitHub ' + new Date().toLocaleTimeString()); break; }
+        if (r.status === 409 || r.status === 422) {           // another device saved first: merge and retry
+          const remote = await pull(); if (remote) o.set(o.merge(o.get(), remote)); continue;
+        }
+        throw new Error('save ' + r.status);
+      }
+    } catch (e) { mark('Sync ⚠', String(e)); }
+    busy = false; if (again) { again = false; write(); }
+  }
+  function push() { if (!o || !tok()) return; clearTimeout(timer); timer = setTimeout(write, 3000); }
+
+  async function load() {
+    mark('Loading…');
+    try { const remote = await pull(); if (remote) o.set(o.merge(o.get(), remote)); mark('Synced ✓'); push(); }
+    catch (e) { mark('Sync ⚠', String(e)); }
+  }
+  function dialog() {
+    const d = document.createElement('div');
+    d.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:99';
+    d.innerHTML = `<form style="background:var(--card,#fff);color:var(--ink,#111);padding:20px 22px;border-radius:10px;width:min(320px,90vw);font:16px system-ui">
+      <b style="font-size:18px">Sign in to sync progress</b>
+      <p style="margin:6px 0 12px;font-size:14px;opacity:.75">Your progress is kept on GitHub and comes back on any device.</p>
+      <input name="u" placeholder="User" autocomplete="username" style="width:100%;padding:9px;margin:4px 0;font-size:16px;box-sizing:border-box">
+      <input name="p" type="password" placeholder="Password" autocomplete="current-password" style="width:100%;padding:9px;margin:4px 0;font-size:16px;box-sizing:border-box">
+      <p class="m" style="color:#c0392b;font-size:14px;min-height:1.2em;margin:6px 0"></p>
+      <div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="x">Not now</button><button>Sign in</button></div></form>`;
+    document.body.appendChild(d);
+    const f = d.querySelector('form'), msg = d.querySelector('.m');
+    d.querySelector('.x').onclick = () => d.remove();
+    f.u.focus();
+    f.onsubmit = async ev => {
+      ev.preventDefault(); msg.textContent = '';
+      if (f.u.value.trim().toLowerCase() !== USER) { msg.textContent = 'Wrong user or password.'; return; }
+      try {
+        const c = await (await fetch(CFG + '?t=' + Date.now(), { cache: 'no-store' })).json();
+        const t = unscramble(c.key, f.p.value);
+        const r = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}`, { headers: { Authorization: 'Bearer ' + t } });
+        if (!r.ok) { msg.textContent = 'Wrong user or password.'; return; }
+        localStorage.setItem(LS, t); d.remove(); load();
+      } catch (e) { msg.textContent = 'Could not reach GitHub. Check the internet.'; }
+    };
+  }
+  function start(opts) {
+    o = opts;
+    if (o.button) o.button.onclick = () => tok() ? (confirm('Sign out of sync on this device?') && (localStorage.removeItem(LS), mark('Sign in'))) : dialog();
+    if (tok()) load(); else mark('Sign in', 'Sign in to keep progress on every device');
+  }
+  return { start, push };
+})();
+
+</script>
+<script>
+{
+const DECK={"id": "rs-uppcs-pyq-science-technology", "title": "UPPCS Prelims PYQ: Science Technology: cards", "short_title": "UPPCS Science Technology", "subtitle": "29 official questions in 5 topics. Read our explanation, then answer the real question. Sign in (top right) to keep your progress on every device.", "example_label": "Note", "chapters": [{"id": "T1", "title": "Space missions and satellites"}, {"id": "T2", "title": "Defence and missiles"}, {"id": "T3", "title": "Computers, IT and telecom"}, {"id": "T4", "title": "Nuclear energy and new materials"}, {"id": "T5", "title": "Health, biotechnology, programmes and awards"}], "cards": [{"ch": "T1", "t": "Q1. Match List - I with List - II …", "b": "Chandrayaan-3 lifted off on 14 July 2023, Aditya-L1 (India's first solar observatory, bound for the Sun-Earth L1 point) on 2 September 2023, and the meteorological satellite INSAT-3DS on 17 February 2024 aboard a GSLV. RLV-LEX-01 was the first autonomous landing test of ISRO's reusable launch vehicle prototype on 2 April 2023 at the Chitradurga Aeronautical Test Range, where it was dropped from a helicopter rather than launched by rocket. Recall the order: RLV test in …", "q": {"q": "Match List - I with List - II and select the correct answer using the code given below the lists :<br>List - I (Mission)<br>A. Chandrayaan - 3<br>B. Aditya L1<br>C. INSAT - 3DS<br>D. RLV-LEX-01<br>List - II (Date of Launch)<br>1. 02 September 2023<br>2. 17 February 2024<br>3. 14 July 2023<br>4. 02 April 2023", "o": ["A-1, B-3, C-4, D-2", "A-3, B-1, C-2, D-4", "A-3, B-1, C-4, D-2", "A-1, B-3, C-2, D-4"], "c": 1, "x": "Chandrayaan-3 lifted off on 14 July 2023, Aditya-L1 (India's first solar observatory, bound for the Sun-Earth L1 point) on 2 September 2023, and the meteorological satellite INSAT-3DS on 17 February 2024 aboard a GSLV. RLV-LEX-01 was the first autonomous landing …"}}, {"ch": "T1", "t": "Q2. With reference to “PraVaHa” software developed by ISRO,which …", "b": "PraVaHa is a computational fluid dynamics (CFD) software built in-house by ISRO's Vikram Sarabhai Space Centre, Thiruvananthapuram, which ISRO itself described as a major achievement. It simulates airflow and heating around launch vehicles and re-entry bodies, which matters because early aerodynamic design means testing a very large number of shapes and configurations, too many to try in wind tunnels alone. So both statements are correct. Recall: PraVaHa = 'flow' in Hindi, a home-grown CFD tool …", "q": {"q": "With reference to “PraVaHa” software developed by ISRO,<br>which of the following statements is/are correct ?<br>1. It is a path-breaking feat by Vikram Sarabhai Space Centre.<br>2. Initial aerodynamic design of space vehicles requires evaluation of large number of configurations.<br>Select the correct answer from the codes given below :", "o": ["Neither 1 nor 2", "Only 2", "Both 1 and 2", "Only 1"], "c": 2, "x": "PraVaHa is a computational fluid dynamics (CFD) software built in-house by ISRO's Vikram Sarabhai Space Centre, Thiruvananthapuram, which ISRO itself described as a major achievement. It simulates airflow and heating around launch vehicles and re-entry bodies, which matters because early …"}}, {"ch": "T1", "t": "Q3. With reference to \"Lunar Polar Exploration Mission\" (LUPEX),which …", "b": "LUPEX is a planned joint lunar mission of ISRO and Japan's JAXA to study water ice near the Moon's south pole, so statement 1 is correct. Statement 2 reverses the roles: JAXA is to supply the launch vehicle (its H3 rocket) and the rover, while ISRO is responsible for the lander. Recall: Japan launches and drives, India lands.", "q": {"q": "With reference to \"Lunar Polar Exploration Mission\" (LUPEX),<br>which of the following statements is/are correct ?<br>1. This is an India - Japan partnership for their joint moon mission which shall be launched in the future.<br>2. JAXA is responsible for developing the lander for the mission, while ISRO is handling the rover and launch vehicle.<br>Select the correct answer from the codes given below :", "o": ["Neither 1 nor 2", "Only 2", "Both 1 and 2", "Only 1"], "c": 3, "x": "LUPEX is a planned joint lunar mission of ISRO and Japan's JAXA to study water ice near the Moon's south pole, so statement 1 is correct. Statement 2 reverses the roles: JAXA is to supply the launch vehicle (its H3 …"}}, {"ch": "T1", "t": "Q4. The \"NISAR satellite\" is jointly developed by which …", "b": "NISAR (NASA-ISRO Synthetic Aperture Radar) is an Earth-observation satellite built jointly by NASA and ISRO. NASA supplied the L-band radar and ISRO the S-band radar and the spacecraft bus, making it the first satellite to carry dual-frequency radar for tracking changes in land, ice and vegetation. ESA, Roscosmos and CNSA have no part in it. Since then, NISAR was launched in 2025 from Sriharikota on an Indian GSLV.", "q": {"q": "The \"NISAR satellite\" is jointly developed by which of the following organizations?", "o": ["ISRO and NASA", "ESA and ISRO", "ESA and NASA", "ROSCOSMOS and CNSA"], "c": 0, "x": "NISAR (NASA-ISRO Synthetic Aperture Radar) is an Earth-observation satellite built jointly by NASA and ISRO. NASA supplied the L-band radar and ISRO the S-band radar and the spacecraft bus, making it the first satellite to carry dual-frequency radar for tracking …"}}, {"ch": "T1", "t": "Q5. The atmosphere of Saturn contains which one of …", "b": "Saturn's atmosphere is mostly hydrogen and helium; among the gases listed, methane is the one present in notable amounts, along with ammonia. Sulphur dioxide, carbon monoxide and nitrogen are not significant components of Saturn's atmosphere. Recall: the giant planets get their colour hints from methane, which absorbs red light.", "q": {"q": "The atmosphere of Saturn contains which one of the following gas in large quantity ?", "o": ["Sulphur dioxide", "Carbon monoxide", "Methane", "Nitrogen"], "c": 2, "x": "Saturn's atmosphere is mostly hydrogen and helium; among the gases listed, methane is the one present in notable amounts, along with ammonia. Sulphur dioxide, carbon monoxide and nitrogen are not significant components of Saturn's atmosphere. Recall: the giant planets get …"}}, {"ch": "T1", "t": "Q6. Which Geosynchronous Satellite Launch Vehicle was used by …", "b": "Chandrayaan-2 was launched in July 2019 from Sriharikota on the GSLV Mk III-M1, the first operational flight of ISRO's heaviest rocket at the time. The other names in the options are not real vehicle designations: there is no GSLV Mk IV or Mk V. Recall: the GSLV Mk III was later renamed LVM3, which also launched Chandrayaan-3.", "q": {"q": "Which Geosynchronous Satellite Launch Vehicle was used by ISRO to launch Chandrayaan-2 space craft ?", "o": ["GSLV – MK III – M1", "GSLV – MK II – M2", "GSLV – MK IV – M8", "GSLV – MK V – M4"], "c": 0, "x": "Chandrayaan-2 was launched in July 2019 from Sriharikota on the GSLV Mk III-M1, the first operational flight of ISRO's heaviest rocket at the time. The other names in the options are not real vehicle designations: there is no GSLV Mk …"}}, {"ch": "T1", "t": "Q7. Which of the following planets may be suitable …", "b": "Mars is the planet most often studied as possibly suitable for life, past or present: it lies at the edge of the Sun's habitable zone, has water ice at its poles and below the surface, and shows signs of ancient rivers and lakes. Mercury is airless and scorched, Venus has a crushing, extremely hot carbon dioxide atmosphere, and Jupiter is a gas giant with no solid surface. Recall: that is why so many rovers, including …", "q": {"q": "Which of the following planets may be suitable for existence of life ?", "o": ["Mars", "Mercury", "Venus", "Jupitor"], "c": 0, "x": "Mars is the planet most often studied as possibly suitable for life, past or present: it lies at the edge of the Sun's habitable zone, has water ice at its poles and below the surface, and shows signs of ancient …"}}, {"ch": "T1", "t": "Q8. India launched its Mars orbiter mission successfully from …", "b": "India's Mars Orbiter Mission (Mangalyaan) was launched on 5 November 2013 by PSLV-C25 from Sriharikota. It entered Mars orbit in September 2014, making India the first country to reach Mars orbit on its first attempt and the first Asian nation to do so. Recall: launched in November 2013, arrived in September 2014.", "q": {"q": "India launched its Mars orbiter mission successfully from Sri Harikota on", "o": ["23rd September, 2013", "24th October, 2013", "25th October, 2013", "5th November, 2013"], "c": 3, "x": "India's Mars Orbiter Mission (Mangalyaan) was launched on 5 November 2013 by PSLV-C25 from Sriharikota. It entered Mars orbit in September 2014, making India the first country to reach Mars orbit on its first attempt and the first Asian nation …"}}, {"ch": "T1", "t": "Q28. Match List - I with List - II …", "b": "Curiosity is NASA's rover exploring Mars (the US Mars probe), Messenger was NASA's probe that orbited Mercury, Rustom-1 is an unmanned aerial vehicle developed by DRDO, and Aakash-2 was the low-cost tablet backed by the Government of India for students. That gives 3, 4, 2, 1. Recall: Messenger was the first spacecraft to orbit Mercury.", "q": {"q": "Match List - I with List - II and select the correct answer using the codes given below the lists :<br>List - I<br>A. Curiosity Rover<br>B. Messenger<br>C. Rustam-1<br>D. Akash-2<br>List - II<br>1. Tablet<br>2. Unmanned Aerial vehicle of DRDO<br>3. Mars probe space vehicle of U.S.A.<br>4. Mercury probe space vehicle of NASA", "o": ["3 4 2 1", "4 3 2 1", "3 4 1 2", "1 2 3 4"], "c": 0, "x": "Curiosity is NASA's rover exploring Mars (the US Mars probe), Messenger was NASA's probe that orbited Mercury, Rustom-1 is an unmanned aerial vehicle developed by DRDO, and Aakash-2 was the low-cost tablet backed by the Government of India for students. …"}}, {"ch": "T2", "t": "Q9. Iron dome missile defence system belongs to which …", "b": "Iron Dome is an Israeli short-range air-defence system, developed by Rafael Advanced Defense Systems with Israel Aerospace Industries, that intercepts rockets and artillery shells aimed at populated areas. The United States is a tempting option because it has helped fund the system and US firms co-produce some parts, but the system is Israel's, not America's. France has no role. Recall: Iron Dome intercepts only rockets heading for areas worth defending and lets others fall in …", "q": {"q": "Iron dome missile defence system belongs to which of the following countries ?<br>1. France<br>2. United States of America<br>3. Israel<br>Select the correct answer from the code given below :", "o": ["(a) 1 and 2", "(b) Only 3", "(c) 2 and 3", "(d) Only 1"], "c": 1, "x": "Iron Dome is an Israeli short-range air-defence system, developed by Rafael Advanced Defense Systems with Israel Aerospace Industries, that intercepts rockets and artillery shells aimed at populated areas. The United States is a tempting option because it has helped fund …"}}, {"ch": "T2", "t": "Q10. With reference to RudraM-II Missile, which of the …", "b": "Rudram-II, developed by DRDO, is an air-to-surface missile, not an air-to-air one, so statement 1 is wrong. It was flight-tested in May 2024 from a Su-30MKI fighter off the coast of Odisha, not in Rajasthan, so statement 2 is wrong too. Recall: the Rudram family is meant for striking ground targets such as enemy radars and installations.", "q": {"q": "With reference to RudraM-II Missile, which of the following<br>statements is/are correct ?<br>1. It is an air-to-air missile.<br>2. It was tested in Rajasthan in May 2024.<br>Select the correct answer using the codes given below :", "o": ["Neither 1 nor 2", "Only 2", "Both 1 and 2", "Only 1"], "c": 0, "x": "Rudram-II, developed by DRDO, is an air-to-surface missile, not an air-to-air one, so statement 1 is wrong. It was flight-tested in May 2024 from a Su-30MKI fighter off the coast of Odisha, not in Rajasthan, so statement 2 is wrong …"}}, {"ch": "T2", "t": "Q11. With reference to “FWD 200B”, which of the …", "b": "The FWD-200B, made by the Bengaluru firm Flying Wedge Defence and Aerospace and unveiled in 2024, was presented as India's first indigenous bomber unmanned aerial vehicle. Reports at the time gave its payload capacity as 100 kg, so both statements match the news coverage. Recall: it is a private-sector armed drone meant for precision strikes, which is why it drew attention.", "q": {"q": "With reference to “FWD 200B”, which of the following<br>statements is/are correct ?<br>1. This is India’s first indigenous bomber “UAV” aircraft.<br>2. Its payload capacity is 100 kgs.<br>Select the correct answer from the codes given below :", "o": ["Neither 1 nor 2", "Only 2", "Both 1 and 2", "Only 1"], "c": 2, "x": "The FWD-200B, made by the Bengaluru firm Flying Wedge Defence and Aerospace and unveiled in 2024, was presented as India's first indigenous bomber unmanned aerial vehicle. Reports at the time gave its payload capacity as 100 kg, so both statements …"}}, {"ch": "T2", "t": "Q12. Supersonic Cruise Missile BrahMos is joint venture of …", "b": "BrahMos is a supersonic cruise missile built by BrahMos Aerospace, a joint venture of India's DRDO and Russia's NPO Mashinostroyeniya. Its name joins two rivers, the Brahmaputra and the Moskva. China and Israel have no role in it. Recall: it can be launched from land, ships, submarines and aircraft.", "q": {"q": "Supersonic Cruise Missile BrahMos is joint venture of which of the following ?", "o": ["Indian and Russia", "India and China", "India and Israel", "None of the above"], "c": 0, "x": "BrahMos is a supersonic cruise missile built by BrahMos Aerospace, a joint venture of India's DRDO and Russia's NPO Mashinostroyeniya. Its name joins two rivers, the Brahmaputra and the Moskva. China and Israel have no role in it. Recall: it …"}}, {"ch": "T2", "t": "Q13. Barak-8 Missile (next generation) has been developed by …", "b": "Barak-8 is a surface-to-air missile system developed jointly by India's DRDO and Israel Aerospace Industries. In India its versions are known as the medium-range and long-range surface-to-air missiles (MRSAM for the Army and Air Force, LRSAM for the Navy). Russia is the partner for BrahMos, not Barak-8. Recall: Barak is Hebrew for 'lightning'.", "q": {"q": "Barak-8 Missile (next generation) has been developed by India in collaboration with which of the following countries ?", "o": ["Russia", "U.S.A.", "Israel", "France"], "c": 2, "x": "Barak-8 is a surface-to-air missile system developed jointly by India's DRDO and Israel Aerospace Industries. In India its versions are known as the medium-range and long-range surface-to-air missiles (MRSAM for the Army and Air Force, LRSAM for the Navy). Russia …"}}, {"ch": "T2", "t": "Q14. Which one of the following facts about Agni-5 …", "b": "Agni-5 is an intercontinental-range ballistic missile designed and built in India by DRDO, so the claim that it is not exclusively indigenous is the incorrect statement the question wants. Its range is officially over 5,000 km, and being canister-launched from a road-mobile launcher lets it be fired from many places. The claim that enemy radar cannot detect it was a media description of the time and is not strictly true of any ballistic missile, but …", "q": {"q": "Which one of the following facts about Agni-5 missile is not correct ?", "o": ["It can be fired from any place.", "It has firing range of upto 5000 km.", "It cannot be captured by Radar of enemies.", "It is not exclusively indigenous."], "c": 3, "x": "Agni-5 is an intercontinental-range ballistic missile designed and built in India by DRDO, so the claim that it is not exclusively indigenous is the incorrect statement the question wants. Its range is officially over 5,000 km, and being canister-launched from …"}}, {"ch": "T2", "t": "Q15. Which one of the following is correctly matched …", "b": "Only the Nag pairing holds: Nag is India's anti-tank guided missile, a 'fire-and-forget' weapon that locks on before launch, and one of the five IGMDP missiles (Agni, Prithvi, Akash, Trishul, Nag). The other three pairs swap the roles: Trishul was built to shoot down low-flying aircraft (surface-to-air), Prithvi strikes ground targets (surface-to-surface), and Pinaka fires a salvo of rockets from a truck rather than being an aircraft; India's light combat aircraft is Tejas.", "q": {"q": "Which one of the following is correctly matched ?", "o": ["Trishul - Surface to surface missile", "Prithvi - Surface to air missile", "NAG - Anti-tank missile", "Pinaka - Light combat aircraft"], "c": 2, "x": "Only the Nag pairing holds: Nag is India's anti-tank guided missile, a 'fire-and-forget' weapon that locks on before launch, and one of the five IGMDP missiles (Agni, Prithvi, Akash, Trishul, Nag). The other three pairs swap the roles: Trishul was …"}}, {"ch": "T3", "t": "Q16. The content of computer memory which is non-volatile, …", "b": "ROM (read-only memory) is non-volatile: it keeps its contents, such as the firmware that starts the computer, even when power is switched off. RAM is volatile and loses its data when power goes off. 'REM' is not a type of computer memory. Recall: RAM is the work desk cleared at night, ROM is the printed rule book.", "q": {"q": "The content of computer memory which is non-volatile, even when the power goes off is :", "o": ["ROM", "REM", "RAM", "None of the above"], "c": 0, "x": "ROM (read-only memory) is non-volatile: it keeps its contents, such as the firmware that starts the computer, even when power is switched off. RAM is volatile and loses its data when power goes off. 'REM' is not a type of …"}}, {"ch": "T3", "t": "Q17. Which one of the following groups have only …", "b": "A mouse, a keyboard and a scanner all send data into the computer, so that is the only group made up entirely of input devices. Projectors, printers and monitors are output devices, which is why each of the other groups fails. Recall: if the device brings information in, it is input; if it shows or prints it, it is output.", "q": {"q": "Which one of the following groups have only input devices ?", "o": ["Mouse, Keyboard, Projector", "Mouse, Keyboard, Printer", "Mouse, Keyboard, Scanner", "Mouse, Keyboard, Monitor"], "c": 2, "x": "A mouse, a keyboard and a scanner all send data into the computer, so that is the only group made up entirely of input devices. Projectors, printers and monitors are output devices, which is why each of the other groups …"}}, {"ch": "T3", "t": "Q18. 'e-Biz' refer to", "b": "e-Biz is the Government of India's online single-window portal, set up as a Mission Mode Project under the National e-Governance Plan, through which investors and businesses can reach government services such as licences, registrations and clearances. It is not a general e-commerce platform or a portal for financial transactions. The option about business inquiries is tempting, but the portal's purpose is access to government (G2B) services. Recall: e-Biz = government-to-business single window.", "q": {"q": "'e-Biz' refer to", "o": ["electronic commerce", "single window financial transactions", "single window for business inquiries", "single window for approach to government services"], "c": 3, "x": "e-Biz is the Government of India's online single-window portal, set up as a Mission Mode Project under the National e-Governance Plan, through which investors and businesses can reach government services such as licences, registrations and clearances. It is not a …"}}, {"ch": "T3", "t": "Q19. The full form of www is", "b": "WWW stands for World Wide Web, the system of linked web pages accessed over the internet with a browser. It was invented by Tim Berners-Lee at CERN. The other expansions are made up. Recall: the internet is the network; the Web is a service that runs on it.", "q": {"q": "The full form of www is", "o": ["Web Working Window", "Window World Wide", "World Wide Web", "World Working Web"], "c": 2, "x": "WWW stands for World Wide Web, the system of linked web pages accessed over the internet with a browser. It was invented by Tim Berners-Lee at CERN. The other expansions are made up. Recall: the internet is the network; the …"}}, {"ch": "T3", "t": "Q20. The most important part of a computer is", "b": "The CPU (central processing unit) is called the brain of the computer because it carries out instructions and controls all other parts. A keyboard is only an input device, a printer only an output device, and a disc only stores data. Recall: the CPU's main parts are the arithmetic logic unit and the control unit.", "q": {"q": "The most important part of a computer is", "o": ["C.P.U.", "Key Board", "Disc", "Printer"], "c": 0, "x": "The CPU (central processing unit) is called the brain of the computer because it carries out instructions and controls all other parts. A keyboard is only an input device, a printer only an output device, and a disc only stores …"}}, {"ch": "T3", "t": "Q21. The full form of SIM is", "b": "SIM stands for Subscriber Identity Module: the small card in a mobile phone that stores the subscriber's identity and the keys the network uses to recognise and authenticate the user. It is a module (a card), not a machine, and it identifies the subscriber, not a 'self'. Recall: eSIMs now do the same job with a chip built into the phone.", "q": {"q": "The full form of SIM is", "o": ["Subscriber's Identity Module", "Subscriber's Identity Machine", "Self Identity Machine", "Self Identity Module"], "c": 0, "x": "SIM stands for Subscriber Identity Module: the small card in a mobile phone that stores the subscriber's identity and the keys the network uses to recognise and authenticate the user. It is a module (a card), not a machine, and …"}}, {"ch": "T4", "t": "Q22. Graphene is", "b": "Graphene is a single layer of carbon atoms arranged in a honeycomb lattice, a nanostructured form (allotrope) of carbon. It is not an alloy, since it contains only carbon, and not an isotope, which would mean a different number of neutrons. Recall: Andre Geim and Konstantin Novoselov won the 2010 Nobel Prize in Physics for work on graphene.", "q": {"q": "Graphene is", "o": ["An alloy of carbon", "Nano structure of carbon", "Isotope of carbon", "None of the above"], "c": 1, "x": "Graphene is a single layer of carbon atoms arranged in a honeycomb lattice, a nanostructured form (allotrope) of carbon. It is not an alloy, since it contains only carbon, and not an isotope, which would mean a different number of …"}}, {"ch": "T4", "t": "Q23. Recently in news, Wendelstein 7X is related to", "b": "Wendelstein 7-X is an experimental nuclear fusion device of the stellarator type, run by the Max Planck Institute for Plasma Physics at Greifswald, Germany. It was in the news when it produced its first plasma in 2015, followed by its first hydrogen plasma in 2016. It has nothing to do with steam, solar or ordinary thermal power. Recall: stellarators use twisted magnetic coils, while tokamaks such as ITER drive a current through the plasma.", "q": {"q": "Recently in news, Wendelstein 7X is related to", "o": ["Steam Energy", "Solar Energy", "Thermal Energy", "Nuclear Energy"], "c": 3, "x": "Wendelstein 7-X is an experimental nuclear fusion device of the stellarator type, run by the Max Planck Institute for Plasma Physics at Greifswald, Germany. It was in the news when it produced its first plasma in 2015, followed by its …"}}, {"ch": "T4", "t": "Q24. The costliest metal of the world discovered recently, …", "b": "The key matches the news of the time: an endohedral fullerene (a carbon cage with an atom trapped inside), produced by a spin-out company of Oxford University, was reported as the costliest material in the world, worth far more per gram than gold. It is not strictly a metal; the question uses 'metal' loosely. Californium-252 and rhodium are also very expensive, and tritium is a radioactive hydrogen isotope, but none of these was the recent …", "q": {"q": "The costliest metal of the world discovered recently, is", "o": ["Endohedral Fullerene", "Californium 252", "Tritium", "Rhodium"], "c": 0, "x": "The key matches the news of the time: an endohedral fullerene (a carbon cage with an atom trapped inside), produced by a spin-out company of Oxford University, was reported as the costliest material in the world, worth far more per …"}}, {"ch": "T5", "t": "Q25. What is R21/Matrix-M™ ?", "b": "R21/Matrix-M is a malaria vaccine developed by the University of Oxford and made at scale by the Serum Institute of India, using the Matrix-M adjuvant from Novavax. The WHO recommended it in 2023, making it the second malaria vaccine after RTS,S. Bharat Biotech is not its maker, and it is not an AIDS vaccine, since no licensed HIV vaccine exists. Recall: R21 = malaria, Oxford plus Serum Institute.", "q": {"q": "What is R21/Matrix-M™ ?", "o": ["Vaccine against Malaria developed by Bharat Biotech International", "Vaccine against Malaria developed by Serum Institute of India", "Vaccine against AIDS developed by Bharat Biotech International", "Vaccine against AIDS developed by Serum Institute of India"], "c": 1, "x": "R21/Matrix-M is a malaria vaccine developed by the University of Oxford and made at scale by the Serum Institute of India, using the Matrix-M adjuvant from Novavax. The WHO recommended it in 2023, making it the second malaria vaccine after …"}}, {"ch": "T5", "t": "Q26. Which among the following are India's permanent and …", "b": "India's two operational permanent research stations in Antarctica are Maitri and Bharati. Dakshin Gangotri, the first Indian station, was later abandoned as a research base and is now used only as a supply base, so options that include it are wrong. 'Arya' is not an Antarctic station; Himadri is India's Arctic station. Recall: Maitri is in the Schirmacher Oasis and Bharati in the Larsemann Hills.", "q": {"q": "Which among the following are India's permanent and operational research stations in Antarctica ?", "o": ["Bharati and Arya", "Bharati and Dakshin Gangotri", "Bharati and Maitri", "Dakshin Gangotri and Maitri"], "c": 2, "x": "India's two operational permanent research stations in Antarctica are Maitri and Bharati. Dakshin Gangotri, the first Indian station, was later abandoned as a research base and is now used only as a supply base, so options that include it are …"}}, {"ch": "T5", "t": "Q27. With reference to the programme \"NIDHI\" which of …", "b": "NIDHI (National Initiative for Developing and Harnessing Innovations) is a Department of Science and Technology umbrella programme, started in 2016, to support innovators and startups from idea to market, through parts such as PRAYAS grants, entrepreneur-in-residence support, seed funding and incubators. Students are among those it supports, so statement 1 is broadly in line with its aim, though it is not limited to students. The key accepts both statements; the specific figure of 20 students …", "q": {"q": "With reference to the programme \"NIDHI\" which of the following statement(s) is/are correct ?<br>1. The programme of \"NIDHI\" was started for students to begin start ups.<br>2. Its aim is to financially support 20 students for start up in each year.<br>Select the correct answer from the codes given below.", "o": ["1 only", "2 only", "Both 1 and 2", "Neither 1 nor 2"], "c": 2, "x": "NIDHI (National Initiative for Developing and Harnessing Innovations) is a Department of Science and Technology umbrella programme, started in 2016, to support innovators and startups from idea to market, through parts such as PRAYAS grants, entrepreneur-in-residence support, seed funding and …"}}, {"ch": "T5", "t": "Q29. Homi Bhabha award is given for special contribution …", "b": "Awards named after Homi Jehangir Bhabha, the founder of India's atomic energy programme, are linked mainly to nuclear science and energy; the Department of Atomic Energy gives Homi Bhabha awards to its scientists for contributions in that field. Theoretical physics, laser physics and space research are not the field these awards are known for (space research is linked with Vikram Sarabhai). Recall: Bhabha set up TIFR and the Atomic Energy Establishment at Trombay, later renamed …", "q": {"q": "Homi Bhabha award is given for special contribution in the field of", "o": ["Theoretical Physics", "Nuclear Energy", "Laser Physics", "Space Research"], "c": 1, "x": "Awards named after Homi Jehangir Bhabha, the founder of India's atomic energy programme, are linked mainly to nuclear science and energy; the Department of Atomic Energy gives Homi Bhabha awards to its scientists for contributions in that field. Theoretical physics, …"}}]};
+const $=id=>document.getElementById(id);
+const e=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const md=s=>e(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
+const C=DECK.cards, CH=DECK.chapters, KEY='cards:'+DECK.id;
+const chIdx=Object.fromEntries(CH.map((c,i)=>[c.id,i]));
+let S={i:-1,face:'learn',ans:{},xp:0,streak:0,best:0,review:null};
+try{Object.assign(S,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(_){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(_){};window.SaathiSync&&SaathiSync.push()};
+// merge two progress records (this device and GitHub): keep every answer, the higher XP and best streak, the further position
+function merge(a,b){const n=x=>Object.keys(x.ans||{}).length,[hi,lo]=n(b)>n(a)?[b,a]:[a,b];const m={...lo,...hi,ans:{...(lo.ans||{}),...(hi.ans||{})}};for(const k in m.ans)if(a.ans?.[k]?.ok||b.ans?.[k]?.ok)m.ans[k]={ok:true};m.xp=Math.max(a.xp||0,b.xp||0);m.best=Math.max(a.best||0,b.best||0);for(const k in lo)if(k.startsWith('lv_'))m[k]=1;return m}
+// stable shuffle per card so the right answer is not always first
+function order(n,seed){const a=[...Array(n).keys()];let h=0;for(const ch of seed)h=(h*31+ch.charCodeAt(0))>>>0;for(let k=n-1;k>0;k--){h=(Math.imul(h^(h>>>15),2246822507)+k*40503)>>>0;h=(h^(h>>>13))>>>0;const j=Math.floor(h/4294967296*(k+1));[a[k],a[j]]=[a[j],a[k]]}return a}
+const list=()=>S.review||C.map((_,k)=>k);
+function toast(t){const x=$('toast');x.textContent=t;x.classList.add('on');setTimeout(()=>x.classList.remove('on'),1400)}
+function head(){$('xp').textContent=S.xp;$('stk').textContent=S.streak;
+ const done=Object.keys(S.ans).length;$('pb').style.width=(100*done/C.length)+'%';$('dn').textContent=`${done}/${C.length}`;
+ $('ttl').textContent=DECK.short_title||DECK.title;
+ if(S.i<0||S.i>=C.length){$('lvlN').textContent=`${CH.length} levels · ${C.length} cards`;$('lvlT').textContent=S.i<0?'Start here':'Finished'}
+ else{const n=chIdx[C[S.i].ch];$('lvlN').textContent=(S.review?'Review · ':'')+`Level ${n+1} of ${CH.length}`;$('lvlT').textContent=CH[n].title}}
+const pad=n=>String(n).padStart(2,'0');
+function intro(){
+ $('card').innerHTML=`<div class="grid"><div><div class="kick">${e(CH.length)} levels · ${e(C.length)} cards · about a minute each</div>
+ <h2>${e(DECK.title)}</h2><p class="b">${md(DECK.subtitle||'')}</p></div>
+ <aside class="side"><div class="note"><b>How it works</b>Read the card, then answer one question. Right first time: 10 XP. Right after a miss: 3 XP. Right answers in a row build your streak. Sign in (top right) to keep your progress on every device.</div>
+ <div class="note ask"><b>Keys</b>Right arrow or Enter: next. Left arrow: back. 1, 2, 3: pick an answer. On a phone, swipe.</div></aside></div>`;
+ $('next').textContent=Object.keys(S.ans).length?'Continue':'Start';$('next').disabled=false;$('back').disabled=true}
+const OPEN=()=>matchMedia('(max-width:520px) and (max-height:780px)').matches?'':' open';
+function learn(c){
+ const pos=list().indexOf(S.i)+1,st=S.ans[c._k];
+ $('card').innerHTML=`<div class="cardno num" aria-hidden="true">${pad(S.i+1)}</div><div class="grid"><div>
+ <div class="kick"><span>Card ${pos} of ${list().length}</span>${st?`<span class="st ${st.ok?'':'no'}">${st.ok?'answered right':'missed once'}</span>`:''}</div>
+ <h2>${e(c.t)}</h2><p class="b">${md(c.b)}</p></div>
+ <aside class="side">${c.n?`<details class="note"${OPEN()}><summary><b>${e(c.nl||DECK.example_label||'In our project')}</b></summary>${md(c.n)}</details>`:''}
+ ${c.a?`<details class="note ask"${OPEN()}><summary><b>${e(c.al||DECK.ask_label||'Ask your developer')}</b></summary>${md(c.a)}</details>`:''}</aside></div>`;
+ const Q=[].concat(c.sql||[]);
+ if(Q.length){const k=$('card').querySelector('.kick');const b=document.createElement('button');b.className='sqlbtn';b.id='sqlBtn';
+  b.textContent=(Q.length>1?`${Q[0].l||'The real query'} (${Q.length})`:(Q[0].l||'The real query'))+' ›';b.onclick=()=>sheet(c);k.appendChild(b)}
+ $('next').textContent=c.q?'Check yourself':'Next';$('next').disabled=false;$('back').disabled=false}
+function sheet(c){
+ $('sqlIn').innerHTML=`<div class="shd"><h2>${e(c.t)}</h2><button class="ib" id="sClose">Close</button></div>`+[].concat(c.sql).map(s=>
+  `<section class="qbox"><b>${e(s.l||'The real query')}</b><small>${e(s.w)}</small><p>${md(s.d)}</p><pre>${e(s.s)}</pre>${s.f?`<b class="sub">${e(s.fl||'Better')}</b><pre class="fix">${e(s.f)}</pre>`:''}</section>`).join('');
+ $('sql').classList.add('on');$('sql').scrollTop=0;$('sClose').onclick=()=>$('sql').classList.remove('on')}
+function quiz(c){
+ const ord=order(c.q.o.length,c.t),prev=S.ans[c._k];
+ $('card').innerHTML=`<div class="cardno num" aria-hidden="true">${pad(S.i+1)}</div><div class="kick"><span>Quick check · ${e(c.t)}</span></div>
+ <p class="q">${md(c.q.q)}</p><div class="opts">${ord.map((k,n)=>`<button class="opt" data-k="${k}"><span class="k">${n+1}</span><span>${md(c.q.o[k])}</span></button>`).join('')}</div><div id="why"></div>`;
+ let miss=false;
+ const pick=k=>{const b=[...document.querySelectorAll('.opt')];const ok=k===c.q.c;
+  b.find(x=>+x.dataset.k===k).classList.add(ok?'ok':'no');
+  if(!ok){miss=true;b.find(x=>+x.dataset.k===k).disabled=true;S.streak=0;head();$('why').innerHTML='<p class="why"><b class="no">Not quite.</b> Try again.</p>';return}
+  b.forEach(x=>x.disabled=true);
+  let g=0;if(!prev){g=miss?3:10;S.xp+=g;if(!miss){S.streak++;S.best=Math.max(S.best,S.streak)}S.ans[c._k]={ok:!miss}}
+  else if(S.review&&!miss){S.ans[c._k]={ok:true};g=5;S.xp+=g}
+  $('why').innerHTML=`<p class="why"><b>Right.</b> ${md(c.q.x||'')}${g?` <span class="gain">+${g} XP</span>`:''}</p>`;
+  save();head();levelDone(c);$('next').disabled=false;$('next').focus()};
+ document.querySelectorAll('.opt').forEach(x=>x.onclick=()=>pick(+x.dataset.k));
+ quiz.pick=(n)=>{const b=document.querySelectorAll('.opt')[n];if(b&&!b.disabled)b.click()};
+ $('next').textContent='Next card';$('next').disabled=!prev&&!S.review;$('back').disabled=false;
+ if(prev&&!S.review){$('why').innerHTML=`<p class="why">You answered this already (${prev.ok?'right first time':'after a miss'}). ${md(c.q.x||'')}</p>`;$('next').disabled=false}}
+function levelDone(c){const ids=C.filter(x=>x.ch===c.ch).map(x=>x._k);if(ids.every(k=>S.ans[k])&&!S['lv_'+c.ch]){S['lv_'+c.ch]=1;save();toast(`Level ${chIdx[c.ch]+1} complete: ${CH[chIdx[c.ch]].title}`)}}
+function end(){
+ const n=Object.keys(S.ans).length,right=Object.values(S.ans).filter(a=>a.ok).length,missed=C.filter(c=>S.ans[c._k]&&!S.ans[c._k].ok);
+ const lv=CH.filter(ch=>C.filter(x=>x.ch===ch.id).every(x=>S.ans[x._k]?.ok));
+ $('card').innerHTML=`<div class="kick"><span>${S.review?'Review finished':'Deck finished'}</span></div><h2>Well done</h2>
+ <div class="big"><div><span class="num">${S.xp}</span><small>XP</small></div><div><span class="num">${right}/${C.length}</span><small>right first time</small></div><div><span class="num">${S.best}</span><small>best streak</small></div></div>
+ <p class="b">${lv.length?'Levels mastered (every card right first time):':'No level fully mastered yet.'}<br>${lv.map(x=>`<span class="badge">${e(x.title)}</span>`).join('')}</p>
+ ${missed.length?`<p class="b">${missed.length} card${missed.length>1?'s':''} to review: ${missed.map(c=>e(c.t)).join(' · ')}</p>`:'<p class="b">Nothing to review.</p>'}
+ <div class="nav" style="justify-content:flex-start"><button id="rv" ${missed.length?'':'disabled'}>Review the missed cards</button><button id="rs">Start again</button></div>`;
+ $('rv').onclick=()=>{S.review=missed.map(c=>c._k);S.i=S.review[0];S.face='learn';save();draw()};
+ $('rs').onclick=()=>{if(confirm('Clear your XP and answers and start again?')){S={i:-1,face:'learn',ans:{},xp:0,streak:0,best:0,review:null};save();draw()}};
+ $('next').textContent='Done';$('next').disabled=true;$('back').disabled=false;void n}
+function draw(){head();if(S.i<0)return intro();if(S.i>=C.length)return end();const c=C[S.i];(S.face==='quiz'&&c.q?quiz:learn)(c);document.querySelector('main').scrollTop=0}
+function next(){if($('next').disabled)return;const L=list();
+ if(S.i<0){const k=C.findIndex(c=>!S.ans[c._k]);S.i=S.review?S.review[0]:(k<0?C.length:k);S.face='learn'}
+ else if(S.i>=C.length)return;
+ else if(S.face==='learn'&&C[S.i].q)S.face='quiz';
+ else{const p=L.indexOf(S.i);S.face='learn';if(p+1<L.length)S.i=L[p+1];else{S.i=C.length}}
+ save();draw()}
+function back(){const L=list();if(S.i>=C.length){S.i=L[L.length-1];S.face=C[S.i].q?'quiz':'learn'}
+ else if(S.face==='quiz')S.face='learn';
+ else{const p=L.indexOf(S.i);if(p>0){S.i=L[p-1];S.face=C[S.i].q?'quiz':'learn'}else{S.i=-1;if(S.review)S.review=null}}
+ save();draw()}
+C.forEach((c,k)=>c._k=String(k));
+$('next').onclick=next;$('back').onclick=back;
+document.addEventListener('keydown',ev=>{for(const m of ['menu','sql'])if($(m).classList.contains('on')){if(ev.key==='Escape')$(m).classList.remove('on');return}
+ if(ev.key==='ArrowRight'||(ev.key==='Enter'&&ev.target.tagName!=='BUTTON')){ev.preventDefault();next()}else if(ev.key==='ArrowLeft')back();
+ else if(/^[1-9]$/.test(ev.key)&&S.face==='quiz'&&quiz.pick)quiz.pick(+ev.key-1)});
+let tx=null;document.addEventListener('touchstart',ev=>{tx=ev.touches[0].clientX},{passive:true});
+document.addEventListener('touchend',ev=>{if(tx===null||document.querySelector('.menu.on'))return;const d=ev.changedTouches[0].clientX-tx;tx=null;if(Math.abs(d)>70){d<0?next():back()}});
+$('th').onclick=()=>{const r=document.documentElement,cur=r.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');r.dataset.theme=cur==='dark'?'light':'dark'};
+$('mBtn').onclick=()=>{
+ $('menuIn').innerHTML=`<h2>Levels</h2>`+CH.map((ch,n)=>{const cs=C.filter(x=>x.ch===ch.id);const r=cs.filter(x=>S.ans[x._k]?.ok).length;
+  return `<button class="lv" data-c="${e(ch.id)}"><span class="num">${n+1}</span><span>${e(ch.title)}<div class="dots">${cs.map(x=>`<i class="${S.ans[x._k]?(S.ans[x._k].ok?'ok':'no'):''}"></i>`).join('')}</div></span><small>${r}/${cs.length}</small></button>`}).join('')
+  +`<button class="ib" id="mClose">Close</button>`;
+ $('menu').classList.add('on');
+ $('menuIn').querySelectorAll('.lv').forEach(b=>b.onclick=()=>{S.review=null;S.i=C.findIndex(x=>x.ch===b.dataset.c);S.face='learn';save();$('menu').classList.remove('on');draw()});
+ $('mClose').onclick=()=>$('menu').classList.remove('on')};
+if(S.review&&!S.review.includes(S.i)&&S.i<C.length)S.review=null;
+draw();
+if(window.SaathiSync)SaathiSync.start({key:KEY,get:()=>S,set:m=>{S=m;try{localStorage.setItem(KEY,JSON.stringify(S))}catch(_){};draw()},merge,button:$('sync')});
+}
+</script>
+</body>
+</html>
