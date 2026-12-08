@@ -54,6 +54,25 @@ details.item{background:var(--card);border:1px solid var(--line);border-radius:1
 @media print{header,nav,.filters,.stats,#app>section:not(#print),.top-actions{display:none!important}#print{display:block!important}
  body{background:#fff;color:#000;font-size:10.5pt}.pcard{break-inside:avoid;border-bottom:1px solid #ccc;padding:5px 0}}
 .pcard .front{font-size:1rem}.pcard .back{margin-top:2px;padding-top:0;border:0}
+.actionbar button:disabled{opacity:.45;cursor:default}
+/* laptop and desktop: no scrolling to reach the buttons. Short header, Next/Show answer bar fixed at the top,
+   answer and explanation beside the options. Phones keep the bar at the bottom (thumb reach). */
+@media (min-width:900px){
+ header{padding:8px 16px}header .wrap{display:flex;align-items:center;gap:14px}header h1{flex:1;font-size:1.1rem}header p{display:none}
+ .top-actions{margin-top:0}
+ .wrap{max-width:1180px;padding-bottom:24px}
+ nav.tabs{margin:8px 0 6px}nav.tabs button{padding:6px 12px}
+ details.pick{margin:4px 0 4px;padding:6px 12px}.stats{margin:2px 0 6px}.progress{margin:0 0 6px}
+ #study:not([hidden]),#quiz:not([hidden]){display:flex;flex-direction:column}
+ .actionbar{order:-1;position:sticky;top:0;bottom:auto;display:flex;gap:8px;align-items:stretch;margin:0;padding:8px 0;border-top:0;border-bottom:1px solid var(--line)}
+ .actionbar .hint{display:none}.actionbar .rate{flex:2}.actionbar .row{flex:1;margin-top:0!important}
+ .actionbar .row button{min-height:46px}.rate button{min-height:46px}
+ .card{margin:8px 0}
+ .card.ans-on{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:24px;align-items:start}
+ .card.ans-on #ans,.card.ans-on #qa{border-left:1px dashed var(--line);padding-left:20px}
+ .card.ans-on .verdict{margin-top:0}.card.ans-on .explain:first-child{margin-top:0}
+ .opts li{margin:6px 0}.opts button{min-height:42px;padding:8px 12px}
+}
 </style>
 </head>
 <body>
@@ -115,8 +134,8 @@ function study(){
   if(!cur){$("#study").innerHTML=`<div class="card done"><b>All done for now.</b><p class="muted">No cards due in this selection. Pick more topics above, use Quiz, or come back tomorrow.</p><button class="primary" id="cram">Revise all again anyway</button></div>`;
     $("#cram").onclick=()=>{pool().forEach(c=>{if(srs[c.i])srs[c.i].due=today()});S.set("srs",srs);render()};return}
   const mcq=cur.kind==="mcq";
-  $("#study").innerHTML=`<div class="card flash">${meta(cur)}<div class="front" id="front">${cur.kind==="cloze"?cloze(cur.front,false):cur.front}${mcq?`<span class="tapnote">Tap the option you think is right, or tap Show answer.</span>`:""}</div>
-   ${mcq?`<ol class="opts" id="opts">${cur.options.map((o,k)=>`<li><button data-k="${k}"><span class="k">${"ABCDEFGH"[k]}</span><span>${o}</span></button></li>`).join("")}</ol>`:""}
+  $("#study").innerHTML=`<div class="card flash" id="fcard"><div class="qcol">${meta(cur)}<div class="front" id="front">${cur.kind==="cloze"?cloze(cur.front,false):cur.front}${mcq?`<span class="tapnote">Tap the option you think is right, or tap Show answer.</span>`:""}</div>
+   ${mcq?`<ol class="opts" id="opts">${cur.options.map((o,k)=>`<li><button data-k="${k}"><span class="k">${"ABCDEFGH"[k]}</span><span>${o}</span></button></li>`).join("")}</ol>`:""}</div>
    <div id="ans" hidden><div id="verdict"></div>${mcq?"":`<div class="back">${answer(cur)}</div>`}${cur.why||(mcq&&cur.back)?`<div class="explain"><div class="lbl">Explanation</div>${mcq&&cur.back?`<div>${cur.back}</div>`:""}${cur.why||""}</div>`:""}<div class="src">Source: ${cur.source||""}</div></div></div>
    <div class="actionbar" id="bar"></div>
    <p class="muted" style="font-size:.78rem;text-align:center">${d.length?`${d.length} due`:`new card · ${n.length} new left`} · keyboard: Space or Enter = show / next, A-E = pick option, 1-4 = rate, S = skip</p>`;
@@ -132,16 +151,16 @@ function bar(){
   $("#rateRow").onclick=e=>{const b=e.target.closest("button");if(b)done(+b.dataset.r)};
   $("#nextBtn").onclick=()=>done(suggest)}
 function choose(k){if(!cur||cur.kind!=="mcq"||shown)return;pick=k;show()}
-function show(){if(!cur||shown)return;shown=true;$("#ans").hidden=false;
+function show(){if(!cur||shown)return;shown=true;$("#ans").hidden=false;$("#fcard").classList.add("ans-on");
   if(cur.kind==="mcq"){const bs=[...$("#opts").querySelectorAll("button")];bs.forEach(b=>b.disabled=true);bs[cur.answer].classList.add("right");
     if(pick!==null&&pick!==cur.answer)bs[pick].classList.add("wrong");
     suggest=pick===null||pick===cur.answer?3:1;
     $("#verdict").innerHTML=pick===null?`<div class="verdict">Answer: ${"ABCDEFGH"[cur.answer]}</div>`:pick===cur.answer?`<div class="verdict ok">✓ Correct</div>`:`<div class="verdict no">✗ Not quite. The answer is ${"ABCDEFGH"[cur.answer]}.</div>`}
   bar()}
-function done(r){if(!cur||!shown)return;rate(cur,r);skipped.delete(cur.i);doneN++;if(r===1)later[cur.i]=doneN+5;else delete later[cur.i];stats();study();window.scrollTo({top:$("#app").offsetTop,behavior:"smooth"})}
+function done(r){if(!cur||!shown)return;rate(cur,r);skipped.delete(cur.i);doneN++;if(r===1)later[cur.i]=doneN+5;else delete later[cur.i];stats();study();window.scrollTo({top:innerWidth>=900?0:$("#app").offsetTop})}
 function skip(){if(!cur)return;skipped.add(cur.i);study()}
 document.addEventListener("keydown",e=>{if(e.target.tagName==="INPUT"||e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key.toLowerCase(),L="abcdefgh";
-  if(tab==="quiz"){const nx=$("#next");if((e.code==="Space"||e.key==="Enter")&&nx&&!$("#qbar").hidden){e.preventDefault();nx.click()}else if(k.length===1&&L.includes(k)){const b=document.querySelectorAll("#quiz .opts button")[L.indexOf(k)];if(b&&!b.disabled)b.click()}return}
+  if(tab==="quiz"){const nx=$("#next");if((e.code==="Space"||e.key==="Enter")&&nx&&!nx.disabled){e.preventDefault();nx.click()}else if(k.length===1&&L.includes(k)){const b=document.querySelectorAll("#quiz .opts button")[L.indexOf(k)];if(b&&!b.disabled)b.click()}return}
   if(tab!=="study"||!cur)return;
   if(e.code==="Space"||e.key==="Enter"){e.preventDefault();shown?done(suggest):show()}
   else if(shown&&"1234".includes(e.key))done(+e.key)
@@ -158,11 +177,12 @@ function quiz(){if(!qz.length||qi>=qz.length){
     $("#quiz").innerHTML=qz.length&&qi>=qz.length?`<div class="card done"><b>Score ${qs} / ${qz.length}</b><p><button class="primary" id="again">New quiz</button></p></div>`:`<div class="card done"><p>15 questions from the selected decks.</p><button class="primary" id="again">Start quiz</button></div>`;
     $("#again").onclick=()=>{makeQuiz();quiz()};return}
   const {c,opts,ans}=qz[qi];
-  $("#quiz").innerHTML=`<div class="card">${meta(c)}<div class="muted" style="font-size:.8rem">Question ${qi+1} of ${qz.length} · score ${qs}</div><div class="front">${c.front}</div>
-   <ol class="opts">${opts.map((o,k)=>`<li><button data-k="${k}"><span class="k">${"ABCDEFGH"[k]}</span><span>${o}</span></button></li>`).join("")}</ol><div id="qa" hidden>${c.why?`<div class="explain"><div class="lbl">Explanation</div>${c.why}</div>`:""}<div class="src">Source: ${c.source||""}</div></div></div>
-   <div class="actionbar" id="qbar" hidden><div class="row"><button class="primary" id="next">${qi+1<qz.length?"Next question ›":"See score"}</button></div></div>`;
+  $("#quiz").innerHTML=`<div class="card" id="qcard"><div class="qcol">${meta(c)}<div class="muted" style="font-size:.8rem">Question ${qi+1} of ${qz.length} · score ${qs}</div><div class="front">${c.front}</div>
+   <ol class="opts">${opts.map((o,k)=>`<li><button data-k="${k}"><span class="k">${"ABCDEFGH"[k]}</span><span>${o}</span></button></li>`).join("")}</ol></div><div id="qa" hidden>${c.why?`<div class="explain"><div class="lbl">Explanation</div>${c.why}</div>`:""}<div class="src">Source: ${c.source||""}</div></div></div>
+   <div class="actionbar" id="qbar"><div class="row"><button class="primary" id="next" disabled>${qi+1<qz.length?"Next question ›":"See score"}</button></div></div>`;
+  $("#next").onclick=()=>{qi++;quiz();window.scrollTo({top:innerWidth>=900?0:$("#app").offsetTop})};
   $("#quiz .opts").onclick=e=>{const b=e.target.closest("button");if(!b||$("#qa").hidden===false)return;const k=+b.dataset.k;
-    $("#quiz .opts").querySelectorAll("button")[ans].classList.add("right");if(k!==ans)b.classList.add("wrong");else qs++;$("#qa").hidden=false;$("#qbar").hidden=false;$("#quiz .opts").querySelectorAll("button").forEach(x=>x.disabled=true);$("#next").onclick=()=>{qi++;quiz();window.scrollTo({top:$("#app").offsetTop})}}}
+    $("#quiz .opts").querySelectorAll("button")[ans].classList.add("right");if(k!==ans)b.classList.add("wrong");else qs++;$("#qa").hidden=false;$("#qcard").classList.add("ans-on");$("#next").disabled=false;$("#quiz .opts").querySelectorAll("button").forEach(x=>x.disabled=true)}}
 function browse(){const t=$("#q").value.toLowerCase();const p=pool().filter(c=>!t||(c.front+" "+c.back+" "+(c.why||"")+" "+(c.source||"")).toLowerCase().includes(t));
   $("#list").innerHTML=`<p class="muted" style="font-size:.85rem">${p.length} cards</p>`+p.map(c=>`<details class="item"><summary>${c.kind==="cloze"?cloze(c.front,false):c.front}</summary>${meta(c)}<div class="back">${answer(c)}</div>${c.why?`<div class="explain"><div class="lbl">Explanation</div>${c.why}</div>`:""}<div class="src">Source: ${c.source||""}</div></details>`).join("")}
 $("#q").oninput=browse;
